@@ -1,0 +1,23 @@
+Google Region Monitor Web Platform — пакет ТЗ и исходного примера
+Дата подготовки: 2026-12-03
+Версия пакета: 1.1
+
+Корневые файлы:
+- README_RU.md
+- CLAUDE.md
+- START_HERE_FOR_CLAUDE_RU.md
+- PACKAGE_CONTENTS.txt
+
+Документы:
+- docs/01_TECHNICAL_SPECIFICATION_RU.md
+- docs/02_SOURCE_EXTENSION_ANALYSIS_RU.md
+- docs/03_DATA_MODEL_AND_API_RU.md
+- docs/04_SECURITY_AND_OPERATIONS_RU.md
+- docs/05_ACCEPTANCE_TESTS_RU.md
+- docs/06_OUT_OF_SCOPE_RU.md
+- deployment/01_MAC_DEVELOPMENT_RU.md
+- deployment/02_WINDOWS_RUN_SERVER_RU.md
+- deployment/03_USER_ACCESS_AND_GO_LIVE_RU.md
+
+Исходный пример:
+- source-extension/ — исходные файлы расширения Google Region Monitor v1.12.0, кроме .git и служебных файлов macOS.

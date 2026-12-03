@@ -1,0 +1,1028 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-03T11:24:22.983Z",
+  "profiles": [
+    {
+      "id": "argentina",
+      "name": "Аргентина",
+      "interfaceLang": "es",
+      "resultLangs": "es",
+      "region": "AR",
+      "excludedDomains": [],
+      "allowedDomains": [
+        ".ar",
+        ".com",
+        "com.ar",
+        "x.com"
+      ],
+      "profileGroup": "Латинская Америка",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom Argentina",
+            "Atucha Argentina"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse energía nuclear Argentina OR EDF energía nuclear Argentina OR Framatome energía nuclear Argentina OR KHNP energía nuclear Argentina OR CNNC energía nuclear Argentina"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "energía nuclear SMR plantas Argentina"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "política nuclear opinión pública Argentina"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom Argentina",
+        "Atucha Argentina",
+        "Westinghouse energía nuclear Argentina OR EDF energía nuclear Argentina OR Framatome energía nuclear Argentina OR KHNP energía nuclear Argentina OR CNNC energía nuclear Argentina",
+        "energía nuclear SMR plantas Argentina",
+        "política nuclear opinión pública Argentina"
+      ]
+    },
+    {
+      "id": "bangladesh",
+      "name": "Бангладеш",
+      "interfaceLang": "en",
+      "resultLangs": "en",
+      "region": "BD",
+      "excludedDomains": [],
+      "allowedDomains": [],
+      "profileGroup": "Южная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR Rooppur OR RNPP OR BAEC Bangladesh -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear Bangladesh"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "nuclear power plant SMR Rooppur Bangladesh"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "nuclear policy public opinion Bangladesh"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR Rooppur OR RNPP OR BAEC Bangladesh -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear Bangladesh",
+        "nuclear power plant SMR Rooppur Bangladesh",
+        "nuclear policy public opinion Bangladesh"
+      ]
+    },
+    {
+      "id": "bolivia",
+      "name": "Боливия",
+      "interfaceLang": "es",
+      "resultLangs": "es",
+      "region": "BO",
+      "excludedDomains": [
+        "es-us.noticias.yahoo.com",
+        "noticias-rt.com",
+        "fronteranoticias.com",
+        "bloomberglinea.com",
+        "elpoliticord.com",
+        "es.investing.com"
+      ],
+      "allowedDomains": [
+        ".bo",
+        ".com",
+        ".org"
+      ],
+      "profileGroup": "Латинская Америка",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom Bolivia"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "energía nuclear Bolivia"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "política nuclear opinión pública Bolivia"
+          ]
+        },
+        {
+          "id": "lithium-sector",
+          "name": "Литиевый сектор Боливии",
+          "queries": [
+            "litio Bolivia"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom Bolivia",
+        "energía nuclear Bolivia",
+        "política nuclear opinión pública Bolivia",
+        "litio Bolivia"
+      ]
+    },
+    {
+      "id": "brazil",
+      "name": "Бразилия",
+      "interfaceLang": "pt-BR",
+      "resultLangs": "pt",
+      "region": "BR",
+      "excludedDomains": [],
+      "allowedDomains": [
+        ".br",
+        ".com",
+        "com.br",
+        ".org"
+      ],
+      "profileGroup": "Латинская Америка",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR Eletronuclear energia nuclear Brasil  OR \"rosatom\""
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse energia nuclear Brasil OR EDF energia nuclear Brasil OR Framatome energia nuclear Brasil OR KHNP energia nuclear Brasil OR CNNC energia nuclear Brasil"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "energia nuclear SMR Eletronuclear Brasil"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "política nuclear opinião pública Brasil"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR Eletronuclear energia nuclear Brasil  OR \"rosatom\"",
+        "Westinghouse energia nuclear Brasil OR EDF energia nuclear Brasil OR Framatome energia nuclear Brasil OR KHNP energia nuclear Brasil OR CNNC energia nuclear Brasil",
+        "energia nuclear SMR Eletronuclear Brasil",
+        "política nuclear opinião pública Brasil"
+      ]
+    },
+    {
+      "id": "vietnam",
+      "name": "Вьетнам",
+      "interfaceLang": "ru",
+      "resultLangs": "vi",
+      "region": "VN",
+      "excludedDomains": [
+        "facebook.com",
+        "instagram.com",
+        "youtube.com",
+        "tiktok.com",
+        "threads.com",
+        "x.com",
+        "vn.linkedin.com"
+      ],
+      "allowedDomains": [
+        ".vn",
+        ".com",
+        ".net",
+        ".org"
+      ],
+      "profileGroup": "Восточная и Юго-Восточная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "rosatom"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC điện hạt nhân Việt Nam"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "điện hạt nhân lò phản ứng mô-đun nhỏ"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "ý kiến công chúng về điện hạt nhân"
+          ]
+        }
+      ],
+      "queries": [
+        "rosatom",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC điện hạt nhân Việt Nam",
+        "điện hạt nhân lò phản ứng mô-đun nhỏ",
+        "ý kiến công chúng về điện hạt nhân"
+      ]
+    },
+    {
+      "id": "india",
+      "name": "Индия",
+      "interfaceLang": "en",
+      "resultLangs": "",
+      "region": "IN",
+      "excludedDomains": [],
+      "allowedDomains": [],
+      "profileGroup": "Южная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR Kudankulam OR TVEL OR Uranium One India -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear India"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "nuclear energy SMR NSR India"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "\"India-Russia relations\" nuclear policy India"
+          ]
+        },
+        {
+          "id": "mx7gsuo0-8s90k8n",
+          "name": "БРИКС ПЛАТФОРМА",
+          "queries": [
+            "\"ब्रिक्स परमाणु ऊर्जा मंच\" OR \"ब्रिक्स परमाणु ऊर्जा प्लेटफॉर्म\" OR \"Elsie Pule\"",
+            "\"ব্রিকস পারমাণবিক শক্তি মঞ্চ\" OR \"ব্রিকস পারমাণবিক শক্তি প্ল্যাটফর্ম\" OR \"Elsie Pule\"",
+            "\"బ్రిక్స్ అణుశక్తి వేదిక\" OR \"బ్రిక్స్ అణు శక్తి ప్లాట్‌ఫారమ్\" OR \"Elsie Pule\""
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR Kudankulam OR TVEL OR Uranium One India -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear India",
+        "nuclear energy SMR NSR India",
+        "\"India-Russia relations\" nuclear policy India",
+        "\"ब्रिक्स परमाणु ऊर्जा मंच\" OR \"ब्रिक्स परमाणु ऊर्जा प्लेटफॉर्म\" OR \"Elsie Pule\"",
+        "\"ব্রিকস পারমাণবিক শক্তি মঞ্চ\" OR \"ব্রিকস পারমাণবিক শক্তি প্ল্যাটফর্ম\" OR \"Elsie Pule\"",
+        "\"బ్రిక్స్ అణుశక్తి వేదిక\" OR \"బ్రిక్స్ అణు శక్తి ప్లాట్‌ఫారమ్\" OR \"Elsie Pule\""
+      ]
+    },
+    {
+      "id": "indoneziya",
+      "name": "Индонезия",
+      "interfaceLang": "id",
+      "resultLangs": "id",
+      "region": "ID",
+      "excludedDomains": [
+        "facebook.com",
+        "instagram.com",
+        "youtube.com",
+        "tiktok.com",
+        "threads.com",
+        "x.com"
+      ],
+      "allowedDomains": [
+        ".com",
+        ".id",
+        ".co",
+        "co.id",
+        "web.id"
+      ],
+      "profileGroup": "Восточная и Юго-Восточная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom PLTN reaktor modular kecil OR \"rosatom\"",
+            "\"rosatom\""
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC PLTN Indonesia"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "PLTN reaktor modular kecil limbah radioaktif"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "kebijakan nuklir opini publik tentang nuklir"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom PLTN reaktor modular kecil OR \"rosatom\"",
+        "\"rosatom\"",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC PLTN Indonesia",
+        "PLTN reaktor modular kecil limbah radioaktif",
+        "kebijakan nuklir opini publik tentang nuklir"
+      ]
+    },
+    {
+      "id": "kitai",
+      "name": "Китай",
+      "interfaceLang": "zh-CN",
+      "resultLangs": "zh-CN",
+      "region": "HK",
+      "excludedDomains": [
+        "facebook.com",
+        "instagram.com",
+        "youtube.com",
+        "tiktok.com",
+        "threads.com",
+        "x.com",
+        ".vn",
+        "mezha.net",
+        ".ru",
+        "ua.news",
+        "com.sg",
+        ".sg",
+        "dailynewshungary.com",
+        "kuku.baidu.com",
+        "zh.arabnews.com",
+        "science-congress.com",
+        "saveecobot.com"
+      ],
+      "allowedDomains": [
+        ".cn",
+        ".com",
+        ".net",
+        ".org",
+        ".news"
+      ],
+      "profileGroup": "Восточная и Юго-Восточная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom 核电 中国 OR \"rosatom\"",
+            "rosatom",
+            "\"rosatom\""
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC 核电 中国"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "核电 小型模块化反应堆 能源规划"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "公众对核电的态度 能源规划"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom 核电 中国 OR \"rosatom\"",
+        "rosatom",
+        "\"rosatom\"",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC 核电 中国",
+        "核电 小型模块化反应堆 能源规划",
+        "公众对核电的态度 能源规划"
+      ]
+    },
+    {
+      "id": "cuba",
+      "name": "Куба",
+      "interfaceLang": "es",
+      "resultLangs": "es",
+      "region": "CU",
+      "excludedDomains": [],
+      "allowedDomains": [
+        ".cu",
+        ".com",
+        ".org"
+      ],
+      "profileGroup": "Латинская Америка",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom energía nuclear Cuba OR \"rosatom\""
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse energía nuclear Cuba OR EDF energía nuclear Cuba OR Framatome energía nuclear Cuba OR KHNP OR CNNC energía nuclear Cuba"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "energía nuclear SMR plantas Cuba"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "política nuclear opinión pública Cuba"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom energía nuclear Cuba OR \"rosatom\"",
+        "Westinghouse energía nuclear Cuba OR EDF energía nuclear Cuba OR Framatome energía nuclear Cuba OR KHNP OR CNNC energía nuclear Cuba",
+        "energía nuclear SMR plantas Cuba",
+        "política nuclear opinión pública Cuba"
+      ]
+    },
+    {
+      "id": "malaysia",
+      "name": "Малайзия",
+      "interfaceLang": "en",
+      "resultLangs": "en, ms",
+      "region": "MY",
+      "profileGroup": "Южная Азия",
+      "queryGroupsRevision": 4,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR \"rosatom\" OR TVEL AEBF Malaysia -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear Malaysia"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "nuclear energy SMR ASEAN Malaysia"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "nuclear policy public opinion Malaysia"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR \"rosatom\" OR TVEL AEBF Malaysia -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear Malaysia",
+        "nuclear energy SMR ASEAN Malaysia",
+        "nuclear policy public opinion Malaysia"
+      ]
+    },
+    {
+      "id": "mexico",
+      "name": "Мексика",
+      "interfaceLang": "es-419",
+      "resultLangs": "es, en",
+      "region": "MX",
+      "excludedDomains": [],
+      "profileGroup": "Латинская Америка",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom energía nuclear México OR \"rosatom\""
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC energía nuclear México"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "energía nuclear SMR plantas México"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "política nuclear opinión pública México"
+          ]
+        },
+        {
+          "id": "github-extra",
+          "name": "Дополнительные запросы",
+          "queries": [
+            "energía nuclear noticias"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom energía nuclear México OR \"rosatom\"",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC energía nuclear México",
+        "energía nuclear SMR plantas México",
+        "política nuclear opinión pública México",
+        "energía nuclear noticias"
+      ]
+    },
+    {
+      "id": "myanmar",
+      "name": "Мьянма",
+      "interfaceLang": "en",
+      "resultLangs": "en",
+      "region": "MM",
+      "excludedDomains": [
+        "facebook.com",
+        "instagram.com",
+        "youtube.com",
+        "tiktok.com",
+        "threads.com",
+        "x.com",
+        ".vn"
+      ],
+      "profileGroup": "Восточная и Юго-Восточная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR Росатом Myanmar -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear Myanmar"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "nuclear energy SMR Myanmar"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "nuclear policy public opinion Myanmar"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR Росатом Myanmar -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear Myanmar",
+        "nuclear energy SMR Myanmar",
+        "nuclear policy public opinion Myanmar"
+      ]
+    },
+    {
+      "id": "paraguay",
+      "name": "Парагвай",
+      "interfaceLang": "es",
+      "resultLangs": "es, en",
+      "region": "PY",
+      "profileGroup": "Латинская Америка",
+      "queryGroupsRevision": 4,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom energía nuclear Paraguay OR \"rosatom\""
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC energía nuclear Paraguay"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "energía nuclear SMR plantas Paraguay"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "política nuclear opinión pública Paraguay"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom energía nuclear Paraguay OR \"rosatom\"",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC energía nuclear Paraguay",
+        "energía nuclear SMR plantas Paraguay",
+        "política nuclear opinión pública Paraguay"
+      ]
+    },
+    {
+      "id": "thailand",
+      "name": "Таиланд",
+      "interfaceLang": "th",
+      "resultLangs": "th, en",
+      "region": "TH",
+      "excludedDomains": [
+        "facebook.com",
+        "instagram.com",
+        "youtube.com",
+        "tiktok.com",
+        "threads.com",
+        "x.com",
+        ".vn"
+      ],
+      "profileGroup": "Восточная и Юго-Восточная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR Росатом โรงไฟฟ้านิวเคลียร์ ประเทศไทย -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC โรงไฟฟ้านิวเคลียร์ ประเทศไทย"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "SMR กากกัมมันตรังสี ประเทศไทย"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "นโยบายพลังงานนิวเคลียร์ ความคิดเห็นสาธารณะ ประเทศไทย"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR Росатом โรงไฟฟ้านิวเคลียร์ ประเทศไทย -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC โรงไฟฟ้านิวเคลียร์ ประเทศไทย",
+        "SMR กากกัมมันตรังสี ประเทศไทย",
+        "นโยบายพลังงานนิวเคลียร์ ความคิดเห็นสาธารณะ ประเทศไทย"
+      ]
+    },
+    {
+      "id": "philippines",
+      "name": "Филиппины",
+      "interfaceLang": "en",
+      "resultLangs": "en",
+      "region": "PH",
+      "excludedDomains": [
+        "facebook.com",
+        "instagram.com",
+        "youtube.com",
+        "tiktok.com",
+        "threads.com",
+        "x.com",
+        ".vn"
+      ],
+      "profileGroup": "Восточная и Юго-Восточная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR Росатом Philippines -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear Philippines"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "nuclear power SMR Philippines"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "nuclear policy public opinion Philippines"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR Росатом Philippines -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear Philippines",
+        "nuclear power SMR Philippines",
+        "nuclear policy public opinion Philippines"
+      ]
+    },
+    {
+      "id": "chile",
+      "name": "Чили",
+      "interfaceLang": "es",
+      "resultLangs": "es, en",
+      "region": "CL",
+      "profileGroup": "Латинская Америка",
+      "queryGroupsRevision": 4,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR SQM energía nuclear Chile OR \"rosatom\""
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC energía nuclear Chile"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "energía nuclear SMR litio Chile"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "política nuclear opinión pública Chile"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR SQM energía nuclear Chile OR \"rosatom\"",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC energía nuclear Chile",
+        "energía nuclear SMR litio Chile",
+        "política nuclear opinión pública Chile"
+      ]
+    },
+    {
+      "id": "sri-lanka",
+      "name": "Шри-Ланка",
+      "interfaceLang": "en",
+      "resultLangs": "en",
+      "region": "LK",
+      "profileGroup": "Южная Азия",
+      "queryGroupsRevision": 4,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR \"rosatom\" OR TVEL \"Sri Lanka\" -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear \"Sri Lanka\""
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "nuclear energy SMR \"Sri Lanka\""
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "nuclear policy public opinion \"Sri Lanka\""
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR \"rosatom\" OR TVEL \"Sri Lanka\" -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC nuclear \"Sri Lanka\"",
+        "nuclear energy SMR \"Sri Lanka\"",
+        "nuclear policy public opinion \"Sri Lanka\""
+      ]
+    },
+    {
+      "id": "south-korea",
+      "name": "Южная Корея",
+      "interfaceLang": "ko",
+      "resultLangs": "ko, en",
+      "region": "KR",
+      "excludedDomains": [
+        "facebook.com",
+        "instagram.com",
+        "youtube.com",
+        "tiktok.com",
+        "threads.com",
+        "x.com",
+        ".vn"
+      ],
+      "profileGroup": "Восточная и Юго-Восточная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR Росатом \"South Korea\" -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC 원자력 한국"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "원자력 SMR 소형모듈원전"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "원자력 정책 여론 한국"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR Росатом \"South Korea\" -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC 원자력 한국",
+        "원자력 SMR 소형모듈원전",
+        "원자력 정책 여론 한국"
+      ]
+    },
+    {
+      "id": "japan",
+      "name": "Япония",
+      "interfaceLang": "ja",
+      "resultLangs": "ja, en",
+      "region": "JP",
+      "excludedDomains": [
+        "facebook.com",
+        "instagram.com",
+        "youtube.com",
+        "tiktok.com",
+        "threads.com",
+        "x.com",
+        ".vn"
+      ],
+      "profileGroup": "Восточная и Юго-Восточная Азия",
+      "queryGroupsRevision": 2,
+      "queryGroups": [
+        {
+          "id": "rosatom-projects",
+          "name": "Росатом и его проекты",
+          "queries": [
+            "Rosatom OR Росатом 日本 -site:.ru"
+          ]
+        },
+        {
+          "id": "competitors",
+          "name": "Конкуренты Росатома",
+          "queries": [
+            "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC 原発 日本"
+          ]
+        },
+        {
+          "id": "energy",
+          "name": "Энергетическая сфера",
+          "queries": [
+            "原発 SMR エネルギー政策 日本"
+          ]
+        },
+        {
+          "id": "public-policy",
+          "name": "Общественно-политическая сфера",
+          "queries": [
+            "原子力政策 世論 日本"
+          ]
+        }
+      ],
+      "queries": [
+        "Rosatom OR Росатом 日本 -site:.ru",
+        "Westinghouse OR EDF OR Framatome OR KHNP OR CNNC 原発 日本",
+        "原発 SMR エネルギー政策 日本",
+        "原子力政策 世論 日本"
+      ]
+    }
+  ]
+}

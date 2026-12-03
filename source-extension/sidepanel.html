@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Google Region Monitor</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand-mark">G</div>
+    <div class="brand-copy">
+      <h1>Google Region Monitor</h1>
+      <p>Профили поиска и мониторинг выдачи</p>
+    </div>
+  </header>
+
+  <nav class="tabs" aria-label="Разделы">
+    <button class="tab active" data-tab="profiles">Профили</button>
+    <button class="tab" data-tab="monitor">Мониторинг</button>
+  </nav>
+
+  <main>
+    <section id="profiles-panel" class="panel active">
+      <div class="section-heading">
+        <div>
+          <h2>Профили регионов</h2>
+          <p>Выберите язык, страну и фильтр языка — настройки уйдут прямо в ссылку поиска.</p>
+        </div>
+        <button id="new-profile" class="button button-secondary button-compact" type="button">+ Профиль</button>
+      </div>
+
+      <label class="field-label" for="profile-select">Выбранный профиль</label>
+      <div class="profile-select-row">
+        <select id="profile-select"></select>
+        <button id="delete-profile" class="icon-button danger" type="button" title="Удалить профиль" aria-label="Удалить профиль">×</button>
+      </div>
+      <p id="profile-kind" class="field-help profile-kind">Стандартные профили загружаются из GitHub; пользовательские хранятся локально.</p>
+      <div class="profile-file-actions">
+        <button id="export-profile" class="button button-secondary button-compact" type="button">Экспорт профиля</button>
+        <button id="import-profile" class="button button-secondary button-compact" type="button">Импорт из файла</button>
+        <input id="profile-import-file" type="file" accept="application/json,.json" hidden>
+      </div>
+
+      <div class="card">
+        <label class="field-label" for="profile-name">Название профиля</label>
+        <input id="profile-name" type="text" placeholder="Например, Вьетнам">
+        <p class="field-help">Название можно менять и у стандартных профилей. Для стандартных профилей переименование сохраняется локально; публикация общего названия выполняется через GitHub.</p>
+
+        <label class="field-label" for="profile-group">Группа профилей</label>
+        <input id="profile-group" type="text" maxlength="80" list="profile-groups-suggestions" placeholder="Например, Южная Азия">
+        <datalist id="profile-groups-suggestions"></datalist>
+        <p class="field-help">Укажите одинаковое название у профилей, которые хотите объединить. Группы создаются и сортируются автоматически.</p>
+
+        <label class="field-label" for="search-region">Страна поиска</label>
+        <select id="search-region"></select>
+        <p class="field-help">Google подбирает выдачу так, как её видят пользователи этой страны.</p>
+
+        <label class="field-label" for="interface-lang">Язык интерфейса Google</label>
+        <select id="interface-lang"></select>
+        <p class="field-help">Язык, на котором Google показывает страницу поиска.</p>
+
+        <label class="field-label" for="results-lang-add">Показывать результаты только на языках</label>
+        <div id="results-langs-chips" class="chip-list" aria-live="polite"></div>
+        <select id="results-lang-add"></select>
+        <input id="results-langs" type="hidden">
+        <p class="field-help">Можно выбрать несколько языков из документированного Google списка фильтра lr. Региональные варианты для интерфейса (например, es-419, pt-BR и fr-CA) задаются отдельно в поле выше. Сохранённые языки без опубликованного кода lr (например, vi, bn, ms и th) не удаляются, но если в профиле есть хотя бы один такой язык, фильтр lr целиком не передаётся — Google определяет языки автоматически, чтобы случайно не исключить часть результатов.</p>
+
+        <label class="field-label" for="excluded-domains">Домены сайтов, исключаемых из итогового отчёта</label>
+        <textarea id="excluded-domains" rows="3" placeholder="facebook.com, instagram.com, .ru, .vn"></textarea>
+        <p class="field-help">Укажите домены по одному на строку (можно также через запятую). Обычный домен (например, example.com) исключает сайт и его поддомены. Доменная зона с точкой в начале (например, .ru или .vn) исключает все сайты в этой зоне. Можно смешивать оба типа в одном поле. Исключения применяются программно и не меняют поисковый запрос Google.</p>
+
+        <label class="field-label" for="allowed-domains">Разрешённые домены сайтов в итоговом отчёте</label>
+        <textarea id="allowed-domains" rows="3" placeholder=".ar, .com, example.org"></textarea>
+        <p class="field-help">Необязательный белый список: если он заполнен, в отчёте останутся только сайты из указанных доменов и зон. Например, .ar и .com разрешают все сайты в этих зонах, а example.org — этот домен и его поддомены. Укажите по одному значению на строку (можно также через запятую). Пустое поле не ограничивает выдачу. Если домен одновременно разрешён и исключён, он будет исключён; результат без определённого домена не пройдёт белый список. Фильтр применяется программно и не меняет поисковый запрос Google.</p>
+      </div>
+
+      <div class="card">
+        <div class="section-heading compact-heading">
+          <div>
+            <h3>Группы поисковых запросов</h3>
+            <p>Названия и состав групп задаются вами. Каждая строка — отдельный запрос Google.</p>
+          </div>
+          <span id="query-count" class="count-pill">0</span>
+        </div>
+        <div id="query-groups-editor" class="query-groups-editor"></div>
+        <button id="add-query-group" class="button button-secondary button-compact" type="button">+ Добавить группу запросов</button>
+        <p class="field-help">Например: «Общие темы», «Проекты компании», «Социальные сети», «Литий». Это только примеры: группы не зашиты в расширение и могут называться как угодно.</p>
+      </div>
+
+      <div class="card update-card">
+        <h3>Стандартные профили из GitHub</h3>
+        <p class="field-help">Стандартные профили автоматически синхронизируются раз в день. Ручная синхронизация выполняется кнопкой «Проверить обновление». Названия и группы профилей можно менять локально, а при наличии токена — публиковать в GitHub.</p>
+        <label class="field-label" for="github-token">GitHub Fine-grained token (для изменения стандартных профилей)</label>
+        <input id="github-token" type="password" autocomplete="off" placeholder="github_pat_…">
+        <p class="field-help">Нужен для добавления, редактирования и удаления стандартных профилей в общем каталоге GitHub. Разрешение: Contents → Read and write только для этого репозитория. Токен хранится локально в Chrome.</p>
+        <div class="button-row">
+          <button id="publish-profile" class="button button-secondary button-compact" type="button" hidden>Добавить мой профиль в GitHub</button>
+          <button id="save-standard-profile" class="button button-primary button-compact" type="button" hidden>Сохранить изменения стандартного профиля в GitHub</button>
+        </div>
+        <div id="standard-sync-status" class="inline-status" role="status"></div>
+      </div>
+
+      <div class="card update-card release-notes-card">
+        <h3>Что нового в установленной версии <span id="installed-release-version" class="version-chip">—</span></h3>
+        <div id="installed-release-notes" class="release-notes" aria-live="polite"></div>
+        <div class="release-notes-divider"></div>
+        <h3 id="available-release-heading">Что нового в последнем GitHub Release</h3>
+        <div class="release-version-line">Версия: <b id="available-release-version">проверка…</b></div>
+        <div id="available-release-notes" class="release-notes remote-release-notes">Проверяю описание последнего релиза GitHub…</div>
+        <a id="available-release-link" class="release-link" target="_blank" rel="noopener noreferrer" hidden>Открыть GitHub Release</a>
+        <div class="button-row">
+          <button id="check-updates" class="button button-secondary button-compact" type="button">Проверить обновление</button>
+          <button id="download-update" class="button button-primary button-compact" type="button" hidden>Скачать обновление</button>
+        </div>
+        <p class="field-help">После скачивания распакуйте ZIP и перезагрузите расширение на chrome://extensions. Само распакованное расширение Chrome автоматически не заменяет.</p>
+        <div id="update-status" class="inline-status" role="status"></div>
+      </div>
+
+      <div class="sticky-actions">
+        <button id="save-profile" class="button button-primary" type="button">Сохранить профиль</button>
+        <span id="save-status" class="save-status" role="status"></span>
+      </div>
+    </section>
+
+    <section id="monitor-panel" class="panel">
+      <div class="section-heading">
+        <div>
+          <h2>Мониторинг</h2>
+          <p>Соберите выдачу Google и сформируйте единый HTML-отчёт.</p>
+        </div>
+      </div>
+
+      <section id="monitor-remote-settings" class="monitor-remote-settings" hidden aria-live="polite" aria-label="Общие настройки мониторинга">
+        <strong id="monitor-remote-settings-heading">Общие настройки</strong>
+        <p id="monitor-remote-settings-status"></p>
+      </section>
+
+      <section id="monitor-announcements" class="monitor-announcements" hidden aria-label="Оповещения" aria-live="polite">
+        <div class="monitor-announcements-heading">
+          <h3>Оповещения</h3>
+          <span id="monitor-announcements-version" class="announcement-version"></span>
+        </div>
+        <div id="monitor-announcements-list" class="monitor-announcements-list"></div>
+      </section>
+
+      <div class="card">
+        <label class="field-label" for="monitor-profile">Профиль региона</label>
+        <select id="monitor-profile"></select>
+
+        <label class="field-label" for="search-backend">Источник поисковой выдачи</label>
+        <select id="search-backend">
+          <option value="browser">Обычный режим — мой браузер</option>
+          <option value="2captcha">2Captcha Google Search API (структурированные результаты)</option>
+          <option value="2captcha-scrape">2Captcha Scrape (HTML каждой страницы)</option>
+          <option value="2captcha+scrape">Google Search API + Scrape одновременно</option>
+        </select>
+        <p id="search-mode-status" class="field-help" aria-live="polite">Режим можно выбрать самостоятельно.</p>
+        <div id="two-captcha-settings" class="api-settings" hidden>
+          <label class="field-label" for="two-captcha-api-key">API-ключ 2Captcha</label>
+          <input id="two-captcha-api-key" type="password" autocomplete="off" placeholder="Введите API key">
+          <button id="save-two-captcha-key" class="button button-secondary button-compact" type="button">Сохранить API-ключ</button>
+          <p class="field-help">Ключ хранится локально в Chrome Storage. При выборе Google Search API + Scrape оба метода запускаются параллельно; общий лимит одновременных заданий применяется к обоим методам вместе. Баланс запрашивается отдельно и только по нажатию кнопки. Не публикуйте ключ и не добавляйте его в GitHub.</p>
+          <label class="field-label" for="two-captcha-max-concurrent-tasks">Максимум одновременных заданий 2Captcha (API + Scrape вместе)</label>
+          <input id="two-captcha-max-concurrent-tasks" type="number" min="1" max="10" step="1" value="3" inputmode="numeric">
+          <p class="field-help">От 1 до 10. Это общий лимит для всех поисковых запросов и страниц отчёта. По умолчанию — 3; увеличивайте постепенно. 2Captcha не публикует единый числовой предел параллельных заданий, поэтому при перегрузке расширение учитывает Retry-After и повторяет безопасные запросы.</p>
+          <div id="two-captcha-google-search-settings" class="google-search-api-settings" hidden>
+            <label class="field-label" for="two-captcha-google-search-type">Тип поиска 2Captcha Google Search API</label>
+            <select id="two-captcha-google-search-type">
+              <option value="web">Обычная веб-выдача</option>
+              <option value="news">Новости Google (News)</option>
+              <option value="web_news">Веб-выдача + Google News (два метода)</option>
+              <option value="ai_mode">Режим Google AI (AI Mode)</option>
+            </select>
+            <p class="field-help">News использует udm=12; AI Mode — udm=50. Режим Web + News запускает два отдельных задания Google Search API и объединяет веб-результаты и новости в одном отчёте. AI Mode возвращает один AI-ответ, поэтому настройка числа страниц для него не применяется.</p>
+            <label class="restore-after-monitor">
+              <input id="two-captcha-google-search-with-ai" type="checkbox">
+              <span>Собирать AI Overview в веб-выдаче (with_ai)</span>
+            </label>
+            <p class="field-help">Параметр with_ai управляет сбором AI Overview, если Google показывает его. В режиме Web + News он применяется к веб-заданию; News запускается отдельно. AI Mode — самостоятельный тип поиска. По умолчанию API использует with_ai=true.</p>
+            <p class="field-help"><b>Похожие результаты (filter=0):</b> 2Captcha Google Search API не поддерживает этот параметр и удаляет его из URL. В браузерном режиме и 2Captcha Scrape параметр filter=0 продолжает передаваться Google.</p>
+          </div>
+          <div class="two-captcha-stats" aria-live="polite">
+            <div class="two-captcha-stat"><span>Баланс аккаунта</span><strong id="two-captcha-balance">—</strong></div>
+            <div class="two-captcha-stat"><span>Доступно API-заданий (оценка)</span><strong id="two-captcha-available">—</strong></div>
+            <div class="two-captcha-stat"><span>Средняя стоимость задания выбранного метода</span><strong id="two-captcha-average-cost">—</strong></div>
+            <div class="two-captcha-stat"><span>Последний отчёт (по истории 2Captcha)</span><strong id="two-captcha-last-report">—</strong></div>
+          </div>
+          <div class="two-captcha-stats-actions">
+            <span id="two-captcha-stats-updated" class="field-help">Статистика ещё не загружена.</span>
+            <button id="refresh-two-captcha-stats" class="button button-secondary button-compact" type="button">Обновить статистику</button>
+          </div>
+          <p class="field-help">По нажатию «Обновить статистику» загружаются баланс и история завершённых заданий обоих методов 2Captcha. Средняя стоимость и оценка доступных заданий рассчитываются для выбранного метода по последним доступным успешным заданиям; стоимость последнего отчёта — по совпадающим response_id. Автоматические запросы статистики не выполняются.</p>
+
+
+        </div>
+
+        <section class="quick-query-box" aria-label="Быстрый пользовательский запрос">
+          <div class="section-heading compact-heading">
+            <div>
+              <h3>Быстрый пользовательский запрос</h3>
+              <p>Сформируйте отдельный отчёт с выбранными настройками профиля, не добавляя запрос в сам профиль.</p>
+            </div>
+          </div>
+          <label class="field-label" for="quick-user-query">Ваш поисковый запрос</label>
+          <textarea id="quick-user-query" rows="3" placeholder='Например: "renewable energy" OR solar OR wind'></textarea>
+          <button id="run-custom-query" class="button button-secondary button-large" type="button">Сформировать отчёт по моему запросу</button>
+          <p class="field-help">Используются регион, языки, исключения доменов, источник выдачи, период, число страниц и фильтры выбранного профиля. Запрос одноразовый: профиль и его списки запросов не меняются и не сохраняются. Быстрый запуск также доступен по Ctrl+Enter.</p>
+        </section>
+
+        <div class="section-heading compact-heading query-heading">
+          <div>
+            <h3>Запросы из профиля</h3>
+            <p>Флажками отметьте запросы для обычного отчёта. Нажмите на текст запроса, чтобы открыть его в Google в новой вкладке без формирования отчёта.</p>
+          </div>
+          <div class="link-buttons">
+            <button id="select-all-queries" class="text-button" type="button">Все</button>
+            <button id="clear-queries" class="text-button" type="button">Снять</button>
+          </div>
+        </div>
+        <div id="monitor-query-list" class="query-list empty-state">Сначала добавьте запросы в профиле.</div>
+
+        <label class="field-label" for="period">Период поиска</label>
+        <select id="period">
+          <option value="h">За последний час</option>
+          <option value="d" selected>За последние 24 часа</option>
+          <option value="w">За последнюю неделю</option>
+          <option value="m">За последний месяц</option>
+          <option value="y">За последний год</option>
+          <option value="all">За всё время</option>
+          <option value="custom">Выбрать диапазон дат…</option>
+        </select>
+        <div id="custom-date-range" class="date-range-fields" hidden>
+          <div class="field-row">
+            <div>
+              <label class="field-label" for="period-start-date">Начальная дата</label>
+              <input id="period-start-date" type="date">
+            </div>
+            <div>
+              <label class="field-label" for="period-end-date">Конечная дата</label>
+              <input id="period-end-date" type="date">
+            </div>
+          </div>
+        </div>
+        <p id="period-status" class="field-help" aria-live="polite">Можно выбрать относительный период или конкретные даты. Конечная дата диапазона включается в фильтр Google.</p>
+
+        <label class="field-label" for="max-pages">Максимум страниц на запрос</label>
+        <select id="max-pages">
+          <option value="1">1 страница</option>
+          <option value="2">2 страницы</option>
+          <option value="3" selected>3 страницы</option>
+          <option value="5">5 страниц</option>
+          <option value="10">10 страниц</option>
+        </select>
+        <label class="field-label" for="google-search-min-interval-seconds">Минимальный интервал между запросами Google (сек.)</label>
+        <input id="google-search-min-interval-seconds" type="number" min="0" max="600" step="1" value="2" inputmode="numeric">
+        <p class="field-help">Один общий интервал для всех поисковых запросов и переходов пагинации, включая первое открытие выдачи. Значение 0 отключает ожидание; настройка действует на все окна расширения.</p>
+        <p class="field-help">CAPTCHA и страницы согласия не обходятся.</p>
+        <label class="restore-after-monitor">
+          <input id="chatgpt-region-filter-enabled" type="checkbox" checked>
+          <span>Проверять региональную принадлежность СМИ через ChatGPT перед созданием отчёта</span>
+        </label>
+        <p class="field-help">Опцию можно отключить. Для каждого пакета ссылок открывается отдельный новый чат ChatGPT. Исключённые ссылки и объяснения сохраняются в раскрываемом разделе отчёта. При ошибке проверки все ссылки остаются в основном отчёте.</p>
+        <label class="restore-after-monitor">
+          <input id="chatgpt-region-reasoning-enabled" type="checkbox">
+          <span>Автоматически настраивать режим размышления ChatGPT перед отправкой запроса</span>
+        </label>
+        <label class="field-label" for="chatgpt-region-reasoning-effort">Уровень размышления (аккаунт с подпиской)</label>
+        <select id="chatgpt-region-reasoning-effort" disabled>
+          <option value="low">Низкий</option>
+          <option value="medium" selected>Средний</option>
+          <option value="high">Высокий</option>
+          <option value="xhigh">Максимальный</option>
+        </select>
+        <p class="field-help">В интерфейсе с подпиской расширение выбирает этот уровень через меню «Выбрать модель ChatGPT» (значения low, medium, high, xhigh). В интерфейсе с одной кнопкой «Размышление» включает её; выбор уровня там недоступен. Если выбранного уровня нет в текущем меню, проверка не будет отправлена и ссылки останутся в отчёте.</p>
+      </div>
+
+      <div class="run-box">
+        <div class="run-actions">
+          <button id="run-report" class="button button-primary button-large" type="button">Сформировать отчёт</button>
+          <button id="stop-monitor" class="button button-secondary button-large" type="button" disabled>Остановить</button>
+        </div>
+        <button id="download-api-log" class="button button-secondary button-large api-log-download" type="button" hidden>Скачать лог запросов и ответов 2Captcha</button>
+        <div id="run-status" class="run-status" role="status">Готово к запуску.</div>
+        <div class="progress-track"><div id="progress-bar" class="progress-bar"></div></div>
+        <div id="run-log" class="run-log" aria-live="polite"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>Данные профилей хранятся локально в Chrome.</span>
+    <span id="app-version">—</span>
+  </footer>
+
+  <script src="github-config.js"></script>
+  <script src="report-storage.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
