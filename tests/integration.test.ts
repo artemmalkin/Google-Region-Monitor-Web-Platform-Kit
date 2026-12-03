@@ -1,3 +1,4 @@
+import { testCollector } from "./collector-cases";
 import { collectionQueue } from "../packages/core/src/tasks";
 import { testMonitoring } from "./monitoring-cases";
 import { testAccessPhase } from "./access-cases";
@@ -263,6 +264,11 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
   });
 
   await testMonitoring(t, base, origin, database, config.REDIS_URL, {
+    email: sampleLogin.email,
+    password: sampleLogin.password,
+  });
+
+  await testCollector(t, base, origin, database, config.REDIS_URL, {
     email: sampleLogin.email,
     password: sampleLogin.password,
   });

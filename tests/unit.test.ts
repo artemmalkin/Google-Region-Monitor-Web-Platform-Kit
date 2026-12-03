@@ -1,3 +1,4 @@
+import "./collector-unit";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readCatalog, validateCatalog } from "../packages/core/src/catalog";
