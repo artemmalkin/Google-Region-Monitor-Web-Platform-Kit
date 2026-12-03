@@ -8,6 +8,15 @@ import {
   type Profile,
   type ProfileDetail,
 } from "./api";
+import { Admin } from "./admin-ui";
+import { ProfileCreate, ProfileEditor } from "./profile-editor";
+import {
+  ErrorNotice,
+  InviteForm,
+  Security,
+  useAction,
+  type Access,
+} from "./security-ui";
 import "./styles.css";
 
 function Brand() {
@@ -19,7 +28,13 @@ function Brand() {
   );
 }
 
-function Login({ onLogin }: { onLogin(account: Account): void }) {
+function Login({
+  onLogin,
+  notice,
+}: {
+  onLogin(account: Account): void;
+  notice?: string;
+}) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
 
@@ -69,6 +84,11 @@ function Login({ onLogin }: { onLogin(account: Account): void }) {
         >
           <h1 id="login-title">Вход в систему</h1>
           <p>Учётные записи выдаёт администратор.</p>
+          {notice && (
+            <p className="success" role="status">
+              {notice}
+            </p>
+          )}
           <label htmlFor="email">Электронная почта</label>
           <input
             id="email"
@@ -113,6 +133,9 @@ function ProfileSheet({ profile }: { profile: ProfileDetail }) {
   return (
     <article className="sheet">
       <h2>{profile.name}</h2>
+      <p className="profile-id">
+        ID профиля <code>{profile.id}</code>
+      </p>
       {config.profileGroup && (
         <p className="profile-group">{config.profileGroup}</p>
       )}
@@ -162,13 +185,7 @@ function ProfileSheet({ profile }: { profile: ProfileDetail }) {
   );
 }
 
-function Catalog({
-  account,
-  onLogout,
-}: {
-  account: Account;
-  onLogout(): void;
-}) {
+function Catalog({ access, onLogout }: { access?: Access; onLogout(): void }) {
   const [profiles, setProfiles] = useState<Profile[] | null>(null);
   const [selected, setSelected] = useState("");
   const [profile, setProfile] = useState<ProfileDetail>();
@@ -176,7 +193,7 @@ function Catalog({
   const [profileError, setProfileError] = useState("");
   const [detailRetry, setDetailRetry] = useState(0);
   const [error, setError] = useState("");
-  const [logoutBusy, setLogoutBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -211,16 +228,18 @@ function Catalog({
     return () => controller.abort();
   }, [selected, detailRetry, onLogout]);
 
-  async function logout() {
-    setLogoutBusy(true);
-    try {
-      await api("account/logout", { method: "POST" });
-      onLogout();
-    } catch (failure) {
-      setError(messageFor(failure));
-    } finally {
-      setLogoutBusy(false);
-    }
+  function updateProfile(updated: Profile) {
+    setProfiles((previous) =>
+      [
+        ...(previous ?? []).filter((item) => item.id !== updated.id),
+        updated,
+      ].sort((a, b) => a.name.localeCompare(b.name, "ru")),
+    );
+    setSelected(updated.id);
+    setCreating(false);
+    setProfileError("");
+    setProfile(undefined);
+    setDetailRetry((attempt) => attempt + 1);
   }
 
   const visible = profiles?.filter(({ id, name }) =>
@@ -231,17 +250,15 @@ function Catalog({
 
   return (
     <>
-      <header className="bar">
-        <Brand />
-        <div>
-          <span>{account.displayName}</span>
-          <button className="secondary" onClick={logout} disabled={logoutBusy}>
-            Выйти
-          </button>
-        </div>
-      </header>
       <main className="catalog">
-        <h1>Профили стран</h1>
+        <div className="page-heading">
+          <h1>Профили стран</h1>
+          {access?.permissions.includes("profiles.create_custom") && (
+            <button onClick={() => setCreating(true)}>
+              Новый личный профиль
+            </button>
+          )}
+        </div>
         {error && (
           <div role="alert" className="error">
             {error}
@@ -268,10 +285,17 @@ function Catalog({
                           setDetailRetry((attempt) => attempt + 1);
                         if (item.id !== selected) setProfile(undefined);
                         setProfileError("");
+                        setCreating(false);
                         setSelected(item.id);
                       }}
                     >
                       {item.name}
+                      {item.visibility === "PRIVATE" && (
+                        <span className="profile-label">Личный</span>
+                      )}
+                      {!item.isActive && (
+                        <span className="profile-label">Архив</span>
+                      )}
                     </button>
                   </li>
                 ))}
@@ -284,16 +308,32 @@ function Catalog({
                 </p>
               )}
             </section>
-            {selected &&
+            {creating ? (
+              <ProfileCreate
+                onCreated={updateProfile}
+                onCancel={() => setCreating(false)}
+              />
+            ) : (
+              selected &&
               (profileError ? (
                 <p role="alert" className="error">
                   {profileError}
                 </p>
               ) : profile?.id === selected ? (
-                <ProfileSheet key={profile.id} profile={profile} />
+                <div className="stack">
+                  <ProfileSheet key={profile.id} profile={profile} />
+                  {profile.canEdit && (
+                    <ProfileEditor
+                      key={profile.id}
+                      profile={profile}
+                      onChanged={updateProfile}
+                    />
+                  )}
+                </div>
               ) : (
                 <p role="status">Загружаем профиль…</p>
-              ))}
+              ))
+            )}
           </div>
         ) : (
           !error && <p role="status">Загружаем профили…</p>
@@ -303,11 +343,104 @@ function Catalog({
   );
 }
 
+function Workspace({
+  account,
+  onSignedOut,
+}: {
+  account: Account;
+  onSignedOut(message?: string): void;
+}) {
+  const [page, setPage] = useState("catalog");
+  const [access, setAccess] = useState<Access>();
+  const [loadError, setLoadError] = useState("");
+  const action = useAction();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Access>("account/access", { signal: controller.signal })
+      .then(setAccess)
+      .catch((failure) => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 401)
+          onSignedOut();
+        else setLoadError(messageFor(failure));
+      });
+    return () => controller.abort();
+  }, [onSignedOut]);
+
+  const admin = access?.permissions.some((key) =>
+    [
+      "admin.users.manage",
+      "admin.groups.manage",
+      "admin.permissions.manage",
+      "admin.logs.view",
+    ].includes(key),
+  );
+
+  return (
+    <>
+      <header className="bar">
+        <Brand />
+        <nav className="workspace-nav" aria-label="Основная навигация">
+          <button
+            className="secondary"
+            aria-pressed={page === "catalog"}
+            onClick={() => setPage("catalog")}
+          >
+            Профили
+          </button>
+          <button
+            className="secondary"
+            aria-pressed={page === "security"}
+            onClick={() => setPage("security")}
+          >
+            Безопасность
+          </button>
+          {admin && (
+            <button
+              className="secondary"
+              aria-pressed={page === "admin"}
+              onClick={() => setPage("admin")}
+            >
+              Администрирование
+            </button>
+          )}
+        </nav>
+        <div>
+          <span>{account.displayName}</span>
+          <button
+            className="secondary"
+            disabled={action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                await api("account/logout", { method: "POST" });
+                onSignedOut();
+              })
+            }
+          >
+            Выйти
+          </button>
+        </div>
+      </header>
+      <ErrorNotice>{loadError || action.error}</ErrorNotice>
+      {page === "catalog" && <Catalog access={access} onLogout={onSignedOut} />}
+      {page === "security" && <Security onSignedOut={onSignedOut} />}
+      {page === "admin" && admin && access && <Admin access={access} />}
+    </>
+  );
+}
+
 function App() {
   const [account, setAccount] = useState<Account | null | undefined>();
+  const [token, setToken] = useState(() =>
+    new URLSearchParams(location.hash.slice(1)).get("invite"),
+  );
+  const [notice, setNotice] = useState("");
   const [connectionError, setConnectionError] = useState("");
 
   useEffect(() => {
+    if (token !== null) return;
+    if (account !== undefined) return;
     const controller = new AbortController();
     void api<Account>("account/me", { signal: controller.signal })
       .then(setAccount)
@@ -318,17 +451,31 @@ function App() {
         else setConnectionError(messageFor(failure));
       });
     return () => controller.abort();
+  }, [token, account]);
+
+  const onSignedOut = useCallback((message = "") => {
+    setAccount(null);
+    setNotice(message);
   }, []);
 
-  const onLogout = useCallback(() => setAccount(null), []);
-  if (connectionError) {
+  if (token !== null)
+    return (
+      <InviteForm
+        token={token}
+        onDone={() => {
+          history.replaceState(null, "", location.pathname + location.search);
+          setToken(null);
+          onSignedOut("Пароль установлен. Войдите в систему.");
+        }}
+      />
+    );
+  if (connectionError)
     return (
       <main className="status-page">
         <p role="alert">{connectionError}</p>
         <button onClick={() => location.reload()}>Повторить</button>
       </main>
     );
-  }
   if (account === undefined)
     return (
       <main className="status-page" role="status">
@@ -336,9 +483,15 @@ function App() {
       </main>
     );
   return account ? (
-    <Catalog account={account} onLogout={onLogout} />
+    <Workspace account={account} onSignedOut={onSignedOut} />
   ) : (
-    <Login onLogin={setAccount} />
+    <Login
+      notice={notice}
+      onLogin={(next) => {
+        setNotice("");
+        setAccount(next);
+      }}
+    />
   );
 }
 

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import Ajv2020 from "ajv/dist/2020";
 import { z } from "zod";
+import { profileLock } from "./access";
 
 const sourceDirectory = resolve(
   __dirname,
@@ -68,7 +69,7 @@ export async function importCatalog(database: PrismaClient, input: unknown) {
   const catalog = await validateCatalog(input);
   return database.$transaction(
     async (transaction) => {
-      await transaction.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(190482, 1)`;
+      await profileLock(transaction);
       let created = 0;
       let revised = 0;
 
@@ -90,7 +91,9 @@ export async function importCatalog(database: PrismaClient, input: unknown) {
               name: entry.name,
               profileType: "STANDARD",
               visibility: "SHARED",
-              revisions: { create: { ...snapshot, revision: 1 } },
+              revisions: {
+                create: { ...snapshot, revision: 1, publishedAt: new Date() },
+              },
             },
           });
           created++;
@@ -102,7 +105,13 @@ export async function importCatalog(database: PrismaClient, input: unknown) {
             "Catalog ID conflicts with a custom profile: " + entry.id,
           );
         }
-        const previous = await transaction.profileRevision.findUniqueOrThrow({
+        const previousImport = await transaction.profileRevision.findFirst({
+          where: { profileId: entry.id, catalogVersion: { not: null } },
+          orderBy: { revision: "desc" },
+        });
+        if (isDeepStrictEqual(previousImport?.configJson, configJson)) continue;
+
+        const active = await transaction.profileRevision.findUniqueOrThrow({
           where: {
             profileId_revision: {
               profileId: entry.id,
@@ -110,15 +119,25 @@ export async function importCatalog(database: PrismaClient, input: unknown) {
             },
           },
         });
-        if (isDeepStrictEqual(previous.configJson, configJson)) continue;
-
-        const revision = current.currentRevision + 1;
+        const newest = await transaction.profileRevision.aggregate({
+          where: { profileId: entry.id },
+          _max: { revision: true },
+        });
+        const revision = (newest._max.revision ?? current.currentRevision) + 1;
+        const publish =
+          active.catalogVersion !== null && active.createdById === null;
         await transaction.profile.update({
           where: { id: entry.id },
           data: {
-            name: entry.name,
-            currentRevision: revision,
-            revisions: { create: { ...snapshot, revision } },
+            ...(publish && { name: entry.name, currentRevision: revision }),
+            revisions: {
+              create: {
+                ...snapshot,
+                revision,
+                baseRevision: current.currentRevision,
+                publishedAt: publish ? new Date() : null,
+              },
+            },
           },
         });
         revised++;

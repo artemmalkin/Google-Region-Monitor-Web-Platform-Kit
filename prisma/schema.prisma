@@ -39,10 +39,13 @@ model User {
   createdAt    DateTime   @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
 
-  groupAssignment UserGroupAssignment?
-  overrides       UserPermissionOverride[]
-  sessions        UserSession[]
-  profiles        Profile[]
+  groupAssignment  UserGroupAssignment?
+  overrides        UserPermissionOverride[]
+  sessions         UserSession[]
+  profiles         Profile[]
+  invitations      Invitation[]
+  auditEvents      AuditEvent[]
+  profileRevisions ProfileRevision[]
 }
 
 model PermissionGroup {
@@ -136,11 +139,42 @@ model ProfileRevision {
   profileId      String
   revision       Int
   configJson     Json
-  catalogVersion Int
+  catalogVersion Int?
+  baseRevision   Int?
+  createdById    String?   @db.Uuid
+  publishedAt    DateTime? @db.Timestamptz(3)
   catalogDate    String?
-  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
 
-  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  createdBy User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
 
   @@id([profileId, revision])
+}
+
+model Invitation {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model AuditEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String
+  targetId    String
+  details     Json?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt, id])
 }

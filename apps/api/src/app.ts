@@ -11,19 +11,31 @@ import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import type { NextFunction, Request, Response } from "express";
 import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import helmet from "helmet";
-import {
-  AccountController,
-  HealthController,
-  ProfilePolicy,
-  ProfilesController,
-} from "./controllers";
+import { AccountController, HealthController } from "./controllers";
 import { Runtime } from "./runtime";
+import { ProfilesController, ProfileService } from "./profiles";
+import { AdminController, AdminService } from "./admin";
+import { AccountSecurity, AccountSecurityController } from "./account";
 import { SessionGuard, Sessions } from "./session";
 
 @Module({
-  controllers: [AccountController, HealthController, ProfilesController],
-  providers: [Runtime, Sessions, SessionGuard, ProfilePolicy],
+  controllers: [
+    AccountController,
+    HealthController,
+    ProfilesController,
+    AdminController,
+    AccountSecurityController,
+  ],
+  providers: [
+    Runtime,
+    Sessions,
+    SessionGuard,
+    ProfileService,
+    AdminService,
+    AccountSecurity,
+  ],
 })
 class AppModule {}
 
@@ -32,6 +44,7 @@ const errorCodes: Record<number, string> = {
   401: "UNAUTHENTICATED",
   403: "FORBIDDEN",
   404: "NOT_FOUND",
+  409: "CONFLICT",
   413: "PAYLOAD_TOO_LARGE",
   429: "RATE_LIMITED",
   503: "UNAVAILABLE",
@@ -51,6 +64,11 @@ class SafeErrors {
     const response = host.switchToHttp().getResponse<Response>();
     if (error instanceof HttpException) {
       writeError(response, error.getStatus());
+    } else if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      writeError(response, 409);
     } else {
       writeError(response, 500);
     }
@@ -80,7 +98,7 @@ export async function makeApp() {
     }
     next();
   });
-  app.useBodyParser("json", { limit: "8kb" });
+  app.useBodyParser("json", { limit: "128kb" });
   app.useGlobalPipes(
     new ValidationPipe({
       transform: true,
@@ -93,7 +111,7 @@ export async function makeApp() {
 
   const description = new DocumentBuilder()
     .setTitle("Google Region Monitor")
-    .setVersion("0.1.0")
+    .setVersion("0.2.0")
     .addCookieAuth(app.get(Sessions).cookieName, { type: "apiKey" }, "session")
     .build();
   SwaggerModule.setup(

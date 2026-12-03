@@ -1,17 +1,26 @@
 export type Account = { id: string; email: string; displayName: string };
-export type Profile = { id: string; name: string; revision: number };
-export type ProfileDetail = Profile & {
-  config: {
-    region?: string;
-    interfaceLang?: string;
-    resultLangs?: string | string[];
-    profileGroup?: string;
-    allowedDomains?: string[];
-    excludedDomains?: string[];
-    queries?: string[];
-    queryGroups?: { id?: string; name: string; queries: string[] }[];
-  };
+export type Profile = {
+  id: string;
+  name: string;
+  revision: number;
+  type: "STANDARD" | "CUSTOM";
+  visibility: "SHARED" | "PRIVATE";
+  isActive: boolean;
+  canEdit: boolean;
+  canChangeVisibility: boolean;
 };
+export type ProfileConfig = {
+  name: string;
+  region?: string;
+  interfaceLang?: string;
+  resultLangs?: string | string[];
+  profileGroup?: string;
+  allowedDomains?: string[];
+  excludedDomains?: string[];
+  queries?: string[];
+  queryGroups?: { id?: string; name: string; queries: string[] }[];
+};
+export type ProfileDetail = Profile & { config: ProfileConfig };
 
 export class ApiError extends Error {
   constructor(readonly status: number) {
@@ -29,14 +38,29 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export function messageFor(error: unknown) {
+export function messageFor(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 401) return "Проверьте email и пароль.";
     if (error.status === 429)
       return "Слишком много попыток. Попробуйте через 15 минут.";
     if (error.status === 400) return "Проверьте заполнение полей.";
+    if (error.status === 409)
+      return "Изменение конфликтует с текущими данными. Проверьте значения и обновите страницу.";
     if (error.status === 403 || error.status === 404)
       return "Нет доступа к запрошенным данным.";
   }
   return "Не удалось связаться с сервером. Попробуйте ещё раз.";
+}
+
+export function write<T>(
+  path: string,
+  method: "POST" | "PATCH" | "PUT",
+  body?: unknown,
+) {
+  return api<T>(path, {
+    method,
+    headers:
+      body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
 }

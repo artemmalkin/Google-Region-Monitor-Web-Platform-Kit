@@ -56,14 +56,14 @@ export class Sessions {
     );
   }
 
-  private async checkRate(source: string, email: string) {
+  async checkRate(source: string, subject: string, operation = "login") {
     let sourceCount: unknown;
     let accountCount: unknown;
     try {
       sourceCount = await this.runtime.redis.eval(
         incrementAttempts,
         1,
-        "grm:login:source:" + tokenHash(source),
+        "grm:" + operation + ":source:" + tokenHash(source),
         rateWindow,
       );
       if (typeof sourceCount !== "number")
@@ -72,7 +72,7 @@ export class Sessions {
         accountCount = await this.runtime.redis.eval(
           incrementAttempts,
           1,
-          "grm:login:pair:" + tokenHash(source + "\0" + email),
+          "grm:" + operation + ":pair:" + tokenHash(source + "\0" + subject),
           rateWindow,
         );
         if (typeof accountCount !== "number")

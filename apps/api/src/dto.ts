@@ -39,6 +39,21 @@ export class ProfileSummary {
 
   @ApiProperty()
   revision!: number;
+
+  @ApiProperty({ enum: ["STANDARD", "CUSTOM"] })
+  type!: string;
+
+  @ApiProperty({ enum: ["SHARED", "PRIVATE"] })
+  visibility!: string;
+
+  @ApiProperty()
+  isActive!: boolean;
+
+  @ApiProperty()
+  canEdit!: boolean;
+
+  @ApiProperty()
+  canChangeVisibility!: boolean;
 }
 
 export class ProfileView extends ProfileSummary {

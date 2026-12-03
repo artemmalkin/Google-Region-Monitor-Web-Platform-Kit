@@ -2,7 +2,14 @@ import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { type PrismaClient, type PermissionEffect } from "@prisma/client";
 import { z } from "zod";
 
-export const viewProfiles = "profiles.view";
+import {
+  defaultGroupKeys,
+  identityLock,
+  permissionCatalog,
+  permissionKeys,
+  recordAudit,
+} from "./access";
+export { viewProfiles } from "./access";
 
 const emailSchema = z.email().max(254);
 const passwordSchema = z.string().min(15).max(128);
@@ -81,21 +88,23 @@ export async function bootstrapAdmin(
   }
   const passwordHash = await hashPassword(password.data);
   return database.$transaction(async (transaction) => {
-    await transaction.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(190482, 2)`;
+    await identityLock(transaction);
     if (await transaction.user.count()) {
       throw new Error(
         "Первичный администратор уже создан. Команда доступна при пустой таблице пользователей.",
       );
     }
-    await transaction.permission.upsert({
-      where: { key: viewProfiles },
-      create: {
-        key: viewProfiles,
-        description: "Просмотр профилей",
-        category: "profiles",
-      },
-      update: {},
-    });
+    for (const key of permissionKeys) {
+      await transaction.permission.upsert({
+        where: { key },
+        create: {
+          key,
+          description: permissionCatalog[key],
+          category: key.split(".")[0],
+        },
+        update: {},
+      });
+    }
     let adminGroupId = "";
     for (const [groupName, description] of systemGroups) {
       const group = await transaction.permissionGroup.create({
@@ -104,14 +113,17 @@ export async function bootstrapAdmin(
           description,
           isSystem: groupName === "Super Admin",
           permissions: {
-            create: { permissionKey: viewProfiles, enabled: true },
+            create: defaultGroupKeys[groupName].map((permissionKey) => ({
+              permissionKey,
+              enabled: true,
+            })),
           },
         },
       });
       if (groupName === "Super Admin") adminGroupId = group.id;
     }
 
-    return transaction.user.create({
+    const user = await transaction.user.create({
       data: {
         email: email.data,
         displayName: name.data,
@@ -121,5 +133,7 @@ export async function bootstrapAdmin(
       },
       select: { id: true },
     });
+    await recordAudit(transaction, user.id, "account.bootstrap", user.id);
+    return user;
   });
 }
