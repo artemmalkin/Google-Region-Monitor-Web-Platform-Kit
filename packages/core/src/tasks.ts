@@ -214,32 +214,41 @@ export async function startTask(
 ) {
   return db.$transaction(async (tx) => {
     await taskLock(tx);
-    const task = await tx.task.findUnique({ where: { id: taskId } });
-    if (
-      !task ||
-      !pendingTaskStatuses.includes(task.status) ||
-      task.attemptNo + 1 !== attempt ||
-      task.readyAt > now
-    )
-      return null;
-
-    const started = await tx.task.update({
-      where: { id: task.id },
-      data: {
-        status: "RUNNING",
-        attemptNo: attempt,
-        startedAt: task.startedAt ?? now,
-        errorCode: null,
-        attempts: {
-          create: { number: attempt, status: "RUNNING", startedAt: now },
-        },
-      },
-    });
-    await tx.taskDispatch.deleteMany({ where: { taskId } });
-    await scheduleTimestamps(tx, taskId, "lastStartedAt", now);
-    await event(tx, started, "task.started");
-    return started;
+    return startTaskInTransaction(tx, taskId, attempt, now);
   });
+}
+
+export async function startTaskInTransaction(
+  tx: Prisma.TransactionClient,
+  taskId: string,
+  attempt: number,
+  now: Date,
+) {
+  const task = await tx.task.findUnique({ where: { id: taskId } });
+  if (
+    !task ||
+    !pendingTaskStatuses.includes(task.status) ||
+    task.attemptNo + 1 !== attempt ||
+    task.readyAt > now
+  )
+    return null;
+
+  const started = await tx.task.update({
+    where: { id: task.id },
+    data: {
+      status: "RUNNING",
+      attemptNo: attempt,
+      startedAt: task.startedAt ?? now,
+      errorCode: null,
+      attempts: {
+        create: { number: attempt, status: "RUNNING", startedAt: now },
+      },
+    },
+  });
+  await tx.taskDispatch.deleteMany({ where: { taskId } });
+  await scheduleTimestamps(tx, taskId, "lastStartedAt", now);
+  await event(tx, started, "task.started");
+  return started;
 }
 
 export async function cancelTask(
@@ -274,15 +283,23 @@ export async function cancelTask(
   return updated;
 }
 
-type Outcome =
+export type Outcome =
   | {
       kind: "success" | "partial";
       content: Prisma.InputJsonValue;
       summary?: Prisma.InputJsonValue;
+      html?: string;
     }
   | {
       kind: "failure";
-      error: "PROVIDER_UNAVAILABLE" | "PROVIDER_REJECTED" | "COLLECTION_ERROR";
+      error:
+        | "PROVIDER_UNAVAILABLE"
+        | "PROVIDER_REJECTED"
+        | "COLLECTION_ERROR"
+        | "PROVIDER_UNSUPPORTED"
+        | "COLLECTION_LIMIT"
+        | "PROVIDER_AUTH_OR_BALANCE"
+        | "GOOGLE_BLOCKED";
       retryAfterSeconds?: number;
       safelyRetryable?: boolean;
     }
@@ -327,6 +344,9 @@ async function saveVersion(
             ? "SUCCESS"
             : "PARTIAL",
       content: outcome.kind === "failure" ? undefined : outcome.content,
+      html: outcome.kind === "failure" ? undefined : outcome.html,
+      rendererVersion:
+        outcome.kind !== "failure" && outcome.html ? "html-v1" : undefined,
       summary: outcome.kind === "failure" ? undefined : outcome.summary,
     },
   });
@@ -348,88 +368,98 @@ export async function finishTask(
 ) {
   return db.$transaction(async (tx) => {
     await taskLock(tx);
-    const task = await tx.task.findUnique({ where: { id: taskId } });
+    return finishTaskInTransaction(tx, taskId, attempt, outcome, now);
+  });
+}
+
+export async function finishTaskInTransaction(
+  tx: Prisma.TransactionClient,
+  taskId: string,
+  attempt: number,
+  outcome: Outcome,
+  now: Date,
+) {
+  const task = await tx.task.findUnique({ where: { id: taskId } });
+  if (
+    !task ||
+    task.attemptNo !== attempt ||
+    !["RUNNING", "WAITING", "CANCELLING"].includes(task.status)
+  )
+    return null;
+
+  let status: TaskStatus;
+  let errorCode: string | null = null;
+  let readyAt = task.readyAt;
+  if (outcome.kind === "unknown") {
+    status = task.status === "CANCELLING" ? "CANCELLING" : "WAITING";
+    errorCode = "PROVIDER_OUTCOME_UNKNOWN";
+    if (task.status === status && task.errorCode === errorCode) return task;
+  } else if (outcome.kind === "cancelled" || task.status === "CANCELLING") {
+    status = "CANCELLED";
+  } else if (outcome.kind === "failure") {
+    errorCode = outcome.error;
     if (
-      !task ||
-      task.attemptNo !== attempt ||
-      !["RUNNING", "WAITING", "CANCELLING"].includes(task.status)
-    )
-      return null;
-
-    let status: TaskStatus;
-    let errorCode: string | null = null;
-    let readyAt = task.readyAt;
-    if (outcome.kind === "unknown") {
-      status = task.status === "CANCELLING" ? "CANCELLING" : "WAITING";
-      errorCode = "PROVIDER_OUTCOME_UNKNOWN";
-      if (task.status === status && task.errorCode === errorCode) return task;
-    } else if (outcome.kind === "cancelled" || task.status === "CANCELLING") {
-      status = "CANCELLED";
-    } else if (outcome.kind === "failure") {
-      errorCode = outcome.error;
-      if (
-        outcome.safelyRetryable &&
-        task.status === "RUNNING" &&
-        attempt < maxAttempts
-      ) {
-        status = "RETRY_SCHEDULED";
-        const delay = Math.max(
-          1000 * 2 ** attempt + Math.floor(Math.random() * 1000),
-          (outcome.retryAfterSeconds ?? 0) * 1000,
-        );
-        readyAt = new Date(now.getTime() + delay);
-        await tx.taskDispatch.upsert({
-          where: { taskId },
-          create: { taskId, availableAt: readyAt },
-          update: { availableAt: readyAt, leaseId: null, failures: 0 },
-        });
-      } else {
-        status = "FAILED";
-      }
-    } else {
-      status =
-        outcome.kind === "partial" ? "COMPLETED_WITH_WARNINGS" : "COMPLETED";
-    }
-
-    const terminal = !activeStatuses.includes(status);
-    if (terminal && status !== "CANCELLED")
-      await saveVersion(tx, task, outcome, now);
-    if (terminal && status !== "COMPLETED") {
-      const schedules = await tx.scheduleRun.findMany({
+      outcome.safelyRetryable &&
+      task.status === "RUNNING" &&
+      attempt < maxAttempts
+    ) {
+      status = "RETRY_SCHEDULED";
+      const delay = Math.max(
+        1000 * 2 ** attempt + Math.floor(Math.random() * 1000),
+        (outcome.retryAfterSeconds ?? 0) * 1000,
+      );
+      readyAt = new Date(now.getTime() + delay);
+      await tx.taskDispatch.upsert({
         where: { taskId },
-        distinct: ["scheduleId"],
-        select: { scheduleId: true, scheduledAt: true },
-        orderBy: { scheduledAt: "desc" },
+        create: { taskId, availableAt: readyAt },
+        update: { availableAt: readyAt, leaseId: null, failures: 0 },
       });
-      for (const slot of schedules)
-        await tx.profileSchedule.updateMany({
-          where: { id: slot.scheduleId, lastRunAt: slot.scheduledAt },
-          data: { lastError: errorCode ?? status },
-        });
+    } else {
+      status = "FAILED";
     }
-    if (terminal) await tx.taskDispatch.deleteMany({ where: { taskId } });
+  } else {
+    status =
+      outcome.kind === "partial" ? "COMPLETED_WITH_WARNINGS" : "COMPLETED";
+  }
 
-    const recorded = await tx.task.update({
-      where: { id: taskId },
-      data: {
-        status,
-        errorCode,
-        readyAt,
-        ...(status === "RETRY_SCHEDULED" && { priority: 15 }),
-        ...(terminal && { finishedAt: now, activeKey: null }),
-        attempts: {
-          update: {
-            where: { taskId_number: { taskId, number: attempt } },
-            data: {
-              status,
-              errorCode,
-              finishedAt: terminal || status === "RETRY_SCHEDULED" ? now : null,
-            },
+  const terminal = !activeStatuses.includes(status);
+  if (terminal && status !== "CANCELLED")
+    await saveVersion(tx, task, outcome, now);
+  if (terminal && status !== "COMPLETED") {
+    const schedules = await tx.scheduleRun.findMany({
+      where: { taskId },
+      distinct: ["scheduleId"],
+      select: { scheduleId: true, scheduledAt: true },
+      orderBy: { scheduledAt: "desc" },
+    });
+    for (const slot of schedules)
+      await tx.profileSchedule.updateMany({
+        where: { id: slot.scheduleId, lastRunAt: slot.scheduledAt },
+        data: { lastError: errorCode ?? status },
+      });
+  }
+  if (terminal) await tx.taskDispatch.deleteMany({ where: { taskId } });
+
+  const recorded = await tx.task.update({
+    where: { id: taskId },
+    data: {
+      status,
+      errorCode,
+      readyAt,
+      ...(status === "RETRY_SCHEDULED" && { priority: 15 }),
+      ...(terminal && { finishedAt: now, activeKey: null }),
+      attempts: {
+        update: {
+          where: { taskId_number: { taskId, number: attempt } },
+          data: {
+            status,
+            errorCode,
+            finishedAt: terminal || status === "RETRY_SCHEDULED" ? now : null,
           },
         },
       },
-    });
-    await event(tx, recorded, "task." + status.toLowerCase());
-    return recorded;
+    },
   });
+  await event(tx, recorded, "task." + status.toLowerCase());
+  return recorded;
 }

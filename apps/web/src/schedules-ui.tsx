@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
-import { modeLabels, PeriodSelect } from "./monitoring-ui";
+import { apiLabels, modeLabels, PeriodSelect } from "./monitoring-ui";
 import { dateLabel, ErrorNotice, useAction } from "./security-ui";
 
 type Schedule = {
@@ -25,11 +25,17 @@ type Schedule = {
     period?: string;
     maxPages?: number;
     searchType?: string;
+    withAi?: boolean;
     groupIds?: string[];
   };
 };
 type Choice = { id: string; name: string; profileType: string };
-type ScheduleData = { schedules: Schedule[]; profiles: Choice[] };
+type ProviderSettings = { searchTypes: string[]; withAi: boolean };
+type ScheduleData = {
+  schedules: Schedule[];
+  profiles: Choice[];
+  provider: ProviderSettings;
+};
 
 const errorLabels: Record<string, string> = {
   INVALID_PROFILE: "Некорректная конфигурация профиля",
@@ -44,10 +50,12 @@ const errorLabels: Record<string, string> = {
 function ScheduleForm({
   profile,
   schedule,
+  provider,
   onSaved,
 }: {
   profile?: Choice;
   schedule?: Schedule;
+  provider: ProviderSettings;
   onSaved(result: Schedule): void;
 }) {
   const allowsInherit = profile?.profileType === "STANDARD";
@@ -56,6 +64,11 @@ function ScheduleForm({
   );
   const [kind, setKind] = useState(schedule?.kind ?? "INTERVAL");
   const [mode, setMode] = useState(schedule?.settings.mode ?? "google_api");
+  const [searchType, setSearchType] = useState(
+    provider.searchTypes.includes(schedule?.settings.searchType ?? "")
+      ? (schedule?.settings.searchType ?? "web")
+      : provider.searchTypes[0],
+  );
   const action = useAction();
   const [notice, setNotice] = useState("");
 
@@ -77,6 +90,7 @@ function ScheduleForm({
         period: text("period") || schedule?.settings.period || "day",
         maxPages: Number(text("maxPages") || schedule?.settings.maxPages || 1),
         searchType: text("searchType") || "web",
+        withAi: data.has("withAi"),
         groupIds: text("groups")
           .split(/[\n,]+/)
           .map((part) => part.trim())
@@ -211,15 +225,31 @@ function ScheduleForm({
                 Тип поиска
                 <select
                   name="searchType"
-                  defaultValue={schedule?.settings.searchType ?? "web"}
+                  value={searchType}
+                  onChange={(event) => setSearchType(event.target.value)}
                 >
-                  <option value="web">Веб-поиск</option>
-                  <option value="news">Новости</option>
-                  <option value="web_news">Веб-поиск и новости</option>
-                  <option value="ai_mode">Google AI Mode</option>
+                  {provider.searchTypes.map((key) => (
+                    <option value={key} key={key}>
+                      {apiLabels[key]}
+                    </option>
+                  ))}
                 </select>
               </label>
             )}
+            {provider.withAi &&
+              mode !== "2captcha_scrape" &&
+              ["web", "web_news"].includes(searchType) && (
+                <div className="check-list">
+                  <label>
+                    <input
+                      type="checkbox"
+                      name="withAi"
+                      defaultChecked={schedule?.settings.withAi}
+                    />
+                    AI Overview для Web
+                  </label>
+                </div>
+              )}
             <label>
               Период результатов
               <PeriodSelect value={schedule?.settings.period} />
@@ -377,6 +407,7 @@ export function Schedules() {
             key={selected}
             profile={profile}
             schedule={schedule}
+            provider={data.provider}
             onSaved={(result) => {
               setData({
                 ...data,

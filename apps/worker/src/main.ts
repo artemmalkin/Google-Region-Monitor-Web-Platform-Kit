@@ -14,7 +14,17 @@ import {
 
 import { scheduleDueProfiles } from "../../../packages/core/src/scheduler";
 import { deliverPending } from "../../../packages/core/src/task-outbox";
-import { collectionQueue } from "../../../packages/core/src/tasks";
+import {
+  collectProfile,
+  collectionQueue,
+} from "../../../packages/core/src/tasks";
+
+import {
+  requeueInterruptedCollections,
+  type CollectionJob,
+} from "../../../packages/core/src/collection/store";
+import { createCollectionProcessor } from "../../../packages/core/src/collection/run";
+import { twoCaptchaProvider } from "../../../packages/core/src/collection/provider";
 
 async function main() {
   const config = readWorkerConfig();
@@ -86,6 +96,37 @@ async function main() {
   dispatchQueue.on("error", () =>
     console.error("Collection queue connection error."),
   );
+  const processor = config.COLLECTION_ENABLED
+    ? createCollectionProcessor(
+        database,
+        twoCaptchaProvider(config.TWO_CAPTCHA_API_KEY),
+        {
+          concurrency: config.COLLECTION_CONCURRENCY,
+          maxOperations: config.COLLECTION_MAX_OPERATIONS,
+          searchTypes: config.TWO_CAPTCHA_GOOGLE_TYPES,
+          withAi: config.TWO_CAPTCHA_WITH_AI,
+          secret: config.TWO_CAPTCHA_API_KEY,
+        },
+      )
+    : null;
+  const collectionWorker = processor
+    ? new Worker<CollectionJob>(
+        collectionQueue,
+        async (job) => {
+          if (job.name !== collectProfile)
+            throw new Error("Unrecognized collection job");
+          await processor(job.data);
+        },
+        { connection, concurrency: config.COLLECTION_CONCURRENCY },
+      )
+    : null;
+  collectionWorker?.on("error", () =>
+    console.error("Collection worker connection error."),
+  );
+  collectionWorker?.on("failed", () =>
+    console.error("Collection worker execution interrupted."),
+  );
+
   let working: Promise<void> | undefined;
   let queueConfigured = false;
   probe.on("close", () => {
@@ -106,6 +147,7 @@ async function main() {
           );
           queueConfigured = true;
         }
+        if (processor) await requeueInterruptedCollections(database);
         await deliverPending(database, dispatchQueue);
       } catch {
         console.error("Collection dispatch failed.");
@@ -135,6 +177,7 @@ async function main() {
         registered &&
         queueConfigured &&
         worker.isRunning() &&
+        (!collectionWorker || collectionWorker.isRunning()) &&
         connection.status === "ready"
       ) {
         reply(200, "ready");
@@ -151,8 +194,7 @@ async function main() {
     health.close();
     const timeout = setTimeout(() => process.exit(1), 10000);
     timeout.unref();
-    void worker
-      .close()
+    void Promise.all([worker.close(), collectionWorker?.close()])
       .then(() => Promise.all([queue.close(), working]))
       .then(() => dispatchQueue.close())
       .then(async () => {

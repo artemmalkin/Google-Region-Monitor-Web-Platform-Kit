@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { apiTypes } from "./generation";
 
 export const databaseUrlSchema = z.url({ protocol: /^postgres(?:ql)?$/ });
 
@@ -19,16 +20,56 @@ const servicesSchema = z.object({
 });
 const port = z.coerce.number().int().min(1).max(65535);
 
+const collectionSettings = {
+  COLLECTION_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  TWO_CAPTCHA_GOOGLE_TYPES: z
+    .string()
+    .default("web,news,web_news")
+    .transform((value) => [
+      ...new Set(
+        value
+          .split(",")
+          .map((part) => part.trim())
+          .filter(Boolean),
+      ),
+    ])
+    .pipe(z.array(z.enum(apiTypes)).min(1)),
+  TWO_CAPTCHA_WITH_AI: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+};
 const apiSchema = servicesSchema.extend({
+  ...collectionSettings,
   APP_BASE_URL: baseUrlSchema,
   API_PORT: port.default(3000),
   TRUST_PROXY_HOPS: z.enum(["0", "1"]).default("0"),
   SESSION_HOURS: z.coerce.number().int().min(1).max(168).default(24),
 });
-const workerSchema = servicesSchema.extend({
-  WORKER_HEALTH_PORT: port.default(3001),
-  COLLECTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
-});
+const workerSchema = servicesSchema
+  .extend({
+    ...collectionSettings,
+    WORKER_HEALTH_PORT: port.default(3001),
+    COLLECTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
+    COLLECTION_MAX_OPERATIONS: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(200)
+      .default(100),
+    TWO_CAPTCHA_API_KEY: z.string().trim().max(256).default(""),
+  })
+  .refine(
+    (value) =>
+      !value.COLLECTION_ENABLED ||
+      /^[A-Za-z0-9._-]{12,256}$/.test(value.TWO_CAPTCHA_API_KEY),
+    {
+      path: ["TWO_CAPTCHA_API_KEY"],
+    },
+  );
 
 function readConfig<T>(schema: z.ZodType<T>, env: NodeJS.ProcessEnv): T {
   const result = schema.safeParse(env);

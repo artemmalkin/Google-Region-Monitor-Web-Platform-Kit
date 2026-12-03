@@ -1,0 +1,305 @@
+import type { CollectionOperation, PrismaClient } from "@prisma/client";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { CollectionProvider } from "./provider";
+import { collectionPlan, collectionRequest, operationSchema } from "./plan";
+import { collectionResultSchema, object, parseProviderResult } from "./results";
+import { compileReport, renderReport } from "./report";
+import type { RedirectServices } from "./links";
+import { resolveGoogleGoto } from "./links";
+import {
+  claimCollection,
+  collectionTransaction,
+  finishCollection,
+  renewCollection,
+  reserveSubmission,
+  savePlan,
+  suspendCollection,
+  updateCollection,
+  type Claim,
+  type CollectionJob,
+} from "./store";
+
+type Settings = {
+  concurrency: number;
+  maxOperations: number;
+  searchTypes: string[];
+  withAi: boolean;
+  secret: string;
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
+  redirects?: RedirectServices;
+};
+
+const defaultPoll = 3500;
+const defaultTimeout = 6 * 60_000;
+
+export function createCollectionProcessor(
+  db: PrismaClient,
+  provider: CollectionProvider,
+  settings: Settings,
+) {
+  const pollMs = settings.pollIntervalMs ?? defaultPoll;
+  const maxPollMs = settings.pollTimeoutMs ?? defaultTimeout;
+
+  async function rememberResult(
+    claim: Claim,
+    row: CollectionOperation,
+    payload: unknown,
+    providerRef: string,
+  ) {
+    const operation = operationSchema.parse(row.spec);
+    const result = parseProviderResult(operation, payload, settings.secret);
+    await updateCollection(db, claim, row.position, {
+      status: result.pages.length ? "DONE" : "FAILED",
+      result,
+      providerRef,
+      errorCode: result.pages.length
+        ? null
+        : (result.warnings[0] ?? "PROVIDER_RESULT_ERROR"),
+    });
+  }
+
+  async function submit(claim: Claim, row: CollectionOperation) {
+    const operation = operationSchema.parse(row.spec);
+    const outcome = await provider.submit(operation);
+    if (outcome.kind === "accepted") {
+      // Preserve the reference before additional parsing or any subsequent call.
+      await updateCollection(db, claim, row.position, {
+        status: "PENDING",
+        providerRef: outcome.reference,
+        nextActionAt: new Date(Date.now() + pollMs),
+        expiresAt: new Date(Date.now() + maxPollMs),
+      });
+      if (outcome.result !== undefined)
+        await rememberResult(claim, row, outcome.result, outcome.reference);
+      return;
+    }
+    if (outcome.kind === "overloaded" && row.submissions + 1 < 3) {
+      await updateCollection(db, claim, row.position, {
+        status: "READY",
+        nextActionAt: new Date(Date.now() + outcome.delayMs),
+      });
+      return;
+    }
+    await updateCollection(
+      db,
+      claim,
+      row.position,
+      outcome.kind === "unknown"
+        ? { status: "UNKNOWN", errorCode: "PROVIDER_OUTCOME_UNKNOWN" }
+        : {
+            status: "FAILED",
+            errorCode:
+              outcome.kind === "rejected"
+                ? outcome.code
+                : "PROVIDER_OVERLOADED",
+          },
+    );
+  }
+
+  async function poll(claim: Claim, row: CollectionOperation) {
+    if (!row.providerRef || !row.expiresAt || row.expiresAt <= new Date()) {
+      await updateCollection(db, claim, row.position, {
+        status: "UNKNOWN",
+        errorCode: "PROVIDER_POLL_TIMEOUT",
+      });
+      return;
+    }
+    const outcome = await provider.poll(row.providerRef);
+    if (outcome.kind === "result") {
+      await rememberResult(claim, row, outcome.result, row.providerRef);
+    } else {
+      await updateCollection(
+        db,
+        claim,
+        row.position,
+        outcome.kind === "failed"
+          ? { status: "FAILED", errorCode: outcome.code }
+          : {
+              nextActionAt: new Date(
+                Math.min(
+                  row.expiresAt.getTime(),
+                  Date.now() + Math.max(pollMs, outcome.delayMs),
+                ),
+              ),
+            },
+      );
+    }
+  }
+
+  return async (job: CollectionJob) => {
+    const started = await claimCollection(db, job);
+    if (!started) return;
+    const { task, claim } = started;
+    const heartbeat = setInterval(() => {
+      void renewCollection(db, claim).catch(() => undefined);
+    }, 25_000);
+    try {
+      const prepared = collectionRequest.safeParse(task.requestConfig);
+      if (!prepared.success) {
+        await finishCollection(db, claim, {
+          kind: "failure",
+          error: "COLLECTION_ERROR",
+        });
+        return;
+      }
+      const config = prepared.data;
+      if (
+        !(await db.collectionOperation.count({ where: { taskId: task.id } }))
+      ) {
+        if (
+          config.mode !== "2captcha_scrape" &&
+          (!settings.searchTypes.includes(config.searchType) ||
+            (config.withAi && !settings.withAi))
+        ) {
+          await finishCollection(db, claim, {
+            kind: "failure",
+            error: "PROVIDER_UNSUPPORTED",
+          });
+          return;
+        }
+        const plan = collectionPlan(config, settings.maxOperations);
+        if (!plan) {
+          await finishCollection(db, claim, {
+            kind: "failure",
+            error: "COLLECTION_LIMIT",
+          });
+          return;
+        }
+        await savePlan(db, claim, plan);
+      }
+
+      while (await renewCollection(db, claim)) {
+        const [current, rows] = await Promise.all([
+          db.task.findUniqueOrThrow({
+            where: { id: task.id },
+            select: { status: true },
+          }),
+          db.collectionOperation.findMany({
+            where: { taskId: task.id },
+            orderBy: { position: "asc" },
+          }),
+        ]);
+        const cancelling = current.status === "CANCELLING";
+        const unknown = rows.some((row) => row.status === "UNKNOWN");
+        const authFailure = rows.some(
+          (row) => row.errorCode === "PROVIDER_AUTH_OR_BALANCE",
+        );
+        const scrapeBlocked = rows.some(
+          (row) => row.errorCode === "GOOGLE_BLOCKED",
+        );
+        const inFlight = rows.filter((row) => row.status === "PENDING");
+
+        if (cancelling || unknown || authFailure || scrapeBlocked) {
+          const skip = rows.filter(
+            (row) =>
+              row.status === "READY" &&
+              (cancelling ||
+                unknown ||
+                authFailure ||
+                operationSchema.parse(row.spec).source === "scrape"),
+          );
+          if (skip.length) {
+            await collectionTransaction(db, claim, async (tx) => {
+              await tx.collectionOperation.updateMany({
+                where: {
+                  taskId: task.id,
+                  status: "READY",
+                  position: { in: skip.map((row) => row.position) },
+                },
+                data: {
+                  status: "SKIPPED",
+                  errorCode: scrapeBlocked ? "GOOGLE_BLOCKED_SKIP" : null,
+                },
+              });
+            });
+            continue;
+          }
+        }
+
+        const ready = rows.filter((row) => row.status === "READY");
+        if (!ready.length && !inFlight.length) {
+          if (unknown) await finishCollection(db, claim, { kind: "unknown" });
+          else if (cancelling)
+            await finishCollection(db, claim, { kind: "cancelled" });
+          else {
+            const profileName = object(task.revision.configJson).name;
+            const compiled = await compileReport(
+              typeof profileName === "string" ? profileName : task.profileId,
+              config,
+              rows.map((row) => ({
+                operation: operationSchema.parse(row.spec),
+                result: row.result
+                  ? collectionResultSchema.parse(row.result)
+                  : null,
+                errorCode: row.errorCode,
+              })),
+              new Date(),
+              (url) => resolveGoogleGoto(url, settings.redirects),
+              settings.secret,
+            );
+            if (!compiled.summary.pages) {
+              await finishCollection(db, claim, {
+                kind: "failure",
+                error: authFailure
+                  ? "PROVIDER_AUTH_OR_BALANCE"
+                  : scrapeBlocked
+                    ? "GOOGLE_BLOCKED"
+                    : "PROVIDER_UNAVAILABLE",
+              });
+            } else {
+              await finishCollection(db, claim, {
+                kind: compiled.summary.diagnostics ? "partial" : "success",
+                content: compiled.content,
+                summary: compiled.summary,
+                html: renderReport(compiled.content),
+              });
+            }
+          }
+          return;
+        }
+
+        const now = Date.now();
+        const duePoll = inFlight.find(
+          (row) => row.nextActionAt.getTime() <= now,
+        );
+        if (duePoll) {
+          await poll(claim, duePoll);
+          continue;
+        }
+        const dueSubmit = ready.find(
+          (row) => row.nextActionAt.getTime() <= now,
+        );
+        if (
+          dueSubmit &&
+          (await reserveSubmission(
+            db,
+            claim,
+            dueSubmit.position,
+            settings.concurrency,
+          ))
+        ) {
+          await submit(claim, dueSubmit);
+          continue;
+        }
+        if (!inFlight.length) {
+          const retryAt = Math.min(
+            ...ready.map((row) => row.nextActionAt.getTime()),
+          );
+          await suspendCollection(
+            db,
+            claim,
+            new Date(Math.max(now + 1000, retryAt)),
+          );
+          return;
+        }
+        const dueAt = Math.min(
+          ...inFlight.map((row) => row.nextActionAt.getTime()),
+        );
+        await sleep(Math.min(1000, Math.max(10, dueAt - now)));
+      }
+    } finally {
+      clearInterval(heartbeat);
+    }
+  };
+}

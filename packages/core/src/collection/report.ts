@@ -1,0 +1,329 @@
+import { domainToASCII } from "node:url";
+import { containsSecret, publicLink, resolveGoogleGoto } from "./links";
+import {
+  resultLanguageFilter,
+  type CollectionRequest,
+  type Operation,
+} from "./plan";
+import type { CollectionResult } from "./results";
+
+type Collected = {
+  operation: Operation;
+  result: CollectionResult | null;
+  errorCode: string | null;
+};
+type Source = { source: Operation["source"]; queryIndex: number; page: number };
+type Entry = {
+  title: string;
+  snippet: string;
+  url: string | null;
+  display: string;
+  sources: Source[];
+};
+type Compilation = Awaited<ReturnType<typeof compileReport>>["content"];
+const sources: Record<Source["source"], string> = {
+  web: "Google Search API · Web",
+  news: "Google Search API · News",
+  ai_mode: "Google Search API · AI Mode",
+  scrape: "2Captcha Scrape",
+};
+
+const messages: Record<string, string> = {
+  GOOGLE_BLOCKED: "Google ограничил выдачу или запросил подтверждение.",
+  TARGET_UNAVAILABLE: "Поисковая страница недоступна.",
+  UNRECOGNIZED_PAGE: "Формат поисковой страницы не распознан.",
+  PROVIDER_WARNING: "Провайдер вернул предупреждение.",
+  PROVIDER_RESULT_ERROR: "Провайдер завершил запрос с ошибкой.",
+  PROVIDER_OVERLOADED: "Провайдер временно не принимает новые задания.",
+  PROVIDER_AUTH_OR_BALANCE:
+    "Провайдер отклонил запрос из-за доступа или баланса.",
+  PROVIDER_REJECTED: "Провайдер отклонил параметры запроса.",
+  MISSING_PAGES: "Часть запрошенных страниц отсутствует.",
+  RESULT_EXPIRED: "Срок хранения результата у провайдера истёк.",
+  INVALID_PROVIDER_REFERENCE: "Некорректный идентификатор задачи провайдера.",
+  GOOGLE_BLOCKED_SKIP:
+    "Оставшиеся страницы Scrape пропущены после ограничения Google.",
+};
+
+function domainRule(input: string) {
+  const clean = input.trim().toLowerCase().replace(/^\*\./, ".");
+  try {
+    const host = clean.includes("://")
+      ? new URL(clean).hostname
+      : clean.split(/[/:]/)[0];
+    const value = domainToASCII(host.replace(/^\./, "").replace(/\.$/, ""));
+    return (value.includes(".") || clean.startsWith(".")) &&
+      /^[a-z0-9.-]+$/.test(value)
+      ? value
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function matches(host: string, rules: string[]) {
+  return rules.some((rule) => host === rule || host.endsWith("." + rule));
+}
+
+export async function compileReport(
+  profileName: string,
+  config: CollectionRequest,
+  operations: Collected[],
+  generatedAt: Date,
+  resolve = resolveGoogleGoto,
+  secret = "",
+) {
+  const exclude = config.excludedDomains.map(domainRule).filter(Boolean);
+  const allow = config.allowedDomains.map(domainRule).filter(Boolean);
+  const redirectCandidates = new Set<string>();
+  for (const { result } of operations) {
+    for (const { items } of result?.pages ?? []) {
+      for (const item of items) {
+        if (!item.url && item.redirect && redirectCandidates.size < 30)
+          redirectCandidates.add(item.redirect);
+      }
+    }
+  }
+
+  const pending = [...redirectCandidates];
+  const resolved = new Map<string, string | null>();
+  for (let index = 0; index < pending.length; index += 5) {
+    await Promise.all(
+      pending.slice(index, index + 5).map(async (url) => {
+        resolved.set(url, await resolve(url));
+      }),
+    );
+  }
+
+  const entries = new Map<string, Entry>();
+  const pages = [];
+  const diagnostics = [];
+  const answers: {
+    queryIndex: number;
+    source: Operation["source"];
+    text: string;
+  }[] = [];
+  let filtered = 0;
+  let unresolved = 0;
+  for (const row of operations) {
+    const { queryIndex, source, firstPage, lastPage } = row.operation;
+    const warnings = new Set(row.result?.warnings ?? []);
+    if (row.errorCode) warnings.add(row.errorCode);
+    for (const warning of warnings)
+      diagnostics.push({
+        queryIndex,
+        source,
+        firstPage,
+        lastPage,
+        code: warning,
+        message: messages[warning] ?? "Сбор завершён с предупреждением.",
+      });
+
+    for (const page of row.result?.pages ?? []) {
+      pages.push({
+        queryIndex,
+        source,
+        page: page.page,
+        count: page.items.length,
+      });
+      if (page.answer) answers.push({ queryIndex, source, text: page.answer });
+      for (const [index, item] of page.items.entries()) {
+        const candidate =
+          item.url ?? (item.redirect ? resolved.get(item.redirect) : null);
+        const destination =
+          candidate && !containsSecret(candidate, secret)
+            ? publicLink(candidate)
+            : null;
+        if (!destination && item.redirect) unresolved++;
+        const host =
+          destination?.hostname.replace(/\.$/, "") || domainRule(item.display);
+        if (
+          (host && matches(host, exclude)) ||
+          (config.allowedDomains.some((value) => value.trim()) &&
+            (!destination || !matches(host, allow)))
+        ) {
+          filtered++;
+          continue;
+        }
+        const scope = { queryIndex, source, page: page.page };
+        const key =
+          destination?.href ?? item.redirect ?? JSON.stringify([scope, index]);
+        const found = entries.get(key);
+        if (found) {
+          if (
+            !found.sources.some(
+              (from) =>
+                from.queryIndex === queryIndex &&
+                from.source === source &&
+                from.page === page.page,
+            )
+          )
+            found.sources.push(scope);
+          continue;
+        }
+        entries.set(key, {
+          title: item.title,
+          snippet: item.snippet,
+          url: destination?.href ?? null,
+          display: destination?.hostname ?? item.display,
+          sources: [scope],
+        });
+      }
+    }
+  }
+
+  const summary = {
+    requests: operations.length,
+    pages: pages.length,
+    expectedPages: operations.reduce(
+      (sum, { operation }) =>
+        sum + operation.lastPage - operation.firstPage + 1,
+      0,
+    ),
+    links: entries.size,
+    filtered,
+    unresolved,
+    diagnostics: diagnostics.length,
+  };
+  const clean = (value: string) =>
+    secret ? value.replaceAll(secret, "[скрыто]") : value;
+  const cleanName = clean(profileName).slice(0, 100);
+  const cleanQueries = config.queries.map(({ text, groupId }) => ({
+    text: secret ? text.replaceAll(secret, "[скрыто]") : text,
+    groupId:
+      secret && groupId ? groupId.replaceAll(secret, "[скрыто]") : groupId,
+  }));
+  const content = {
+    profileName: cleanName,
+    generatedAt: generatedAt.toISOString(),
+    mode: config.mode,
+    period: config.period,
+    options: {
+      interfaceLang: clean(config.interfaceLang),
+      region: clean(config.region),
+      resultLanguageFilter: resultLanguageFilter(config.resultLangs),
+      pagesPerQuery: config.maxPages,
+      searchType: config.searchType,
+      allowedDomains: config.allowedDomains.map(clean),
+      excludedDomains: config.excludedDomains.map(clean),
+    },
+    summary,
+    queries: cleanQueries,
+    pages,
+    diagnostics,
+    answers,
+    entries: [...entries.values()],
+  };
+  return { summary, content };
+}
+
+function escape(value: string) {
+  return value.replace(
+    /[&<>"']/g,
+    (character) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[character] ?? "",
+  );
+}
+
+export function renderReport(report: Compilation) {
+  const { summary, generatedAt, profileName, options } = report;
+  const queryLabel = (index: number) =>
+    escape(report.queries[index]?.text ?? "");
+  const entries = report.entries
+    .map((entry) => {
+      const target = entry.url && publicLink(entry.url);
+      const heading = target
+        ? '<a href="' +
+          escape(target.href) +
+          '" rel="noopener noreferrer">' +
+          escape(entry.title) +
+          "</a>"
+        : escape(entry.title);
+      const origins = entry.sources
+        .map(
+          (item) =>
+            "<li>" +
+            escape(sources[item.source]) +
+            " · стр. " +
+            item.page +
+            " · " +
+            queryLabel(item.queryIndex) +
+            "</li>",
+        )
+        .join("");
+      return (
+        "<li><article><h3>" +
+        heading +
+        "</h3><p>" +
+        escape(entry.snippet) +
+        "</p><small>" +
+        escape(entry.display || "Адрес не разрешён") +
+        "</small><ul>" +
+        origins +
+        "</ul></article></li>"
+      );
+    })
+    .join("");
+  const answers = report.answers
+    .map(
+      (answer) =>
+        "<li><strong>" +
+        queryLabel(answer.queryIndex) +
+        "</strong><p>" +
+        escape(answer.text) +
+        "</p></li>",
+    )
+    .join("");
+  const pages = report.pages
+    .map(
+      (page) =>
+        "<tr><td>" +
+        queryLabel(page.queryIndex) +
+        "</td><td>" +
+        escape(sources[page.source]) +
+        "</td><td>" +
+        page.page +
+        "</td><td>" +
+        page.count +
+        "</td></tr>",
+    )
+    .join("");
+  const warnings = report.diagnostics
+    .map(
+      (item) =>
+        "<li>" +
+        queryLabel(item.queryIndex) +
+        " · " +
+        escape(sources[item.source]) +
+        " · стр. " +
+        item.firstPage +
+        "–" +
+        item.lastPage +
+        " · " +
+        escape(item.message) +
+        "</li>",
+    )
+    .join("");
+
+  return `<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>${escape(profileName)} — Google Region Monitor</title>
+<style>body{margin:2rem auto;max-width:70rem;padding:0 1.2rem;font:1rem/1.5 system-ui,sans-serif;color:#172338}
+a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;border-bottom:1px solid #cbd6e6}article p{margin:.25rem 0}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;text-align:left;border-bottom:1px solid #cbd6e6}main{overflow-wrap:anywhere}</style></head>
+<body><main><h1>${escape(profileName)} — поисковая выдача</h1>
+<p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${escape(report.mode)}</p>
+<p>Период ${escape(report.period)} · Страниц на запрос ${options.pagesPerQuery} · Регион ${escape(options.region || "—")} · Язык интерфейса ${escape(options.interfaceLang || "—")} · Фильтр языка результатов ${escape(options.resultLanguageFilter || "—")}</p>
+<p>Разрешённые домены ${escape(options.allowedDomains.join(", ") || "—")} · Исключённые домены ${escape(options.excludedDomains.join(", ") || "—")}</p>
+<p>Страниц ${summary.pages} из ${summary.expectedPages} · Ссылок ${summary.links} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
+${warnings && "<h2>Диагностика</h2><ul>" + warnings + "</ul>"}
+${answers && "<h2>Ответы Google AI</h2><ul>" + answers + "</ul>"}
+<h2>Результаты</h2>${entries ? "<ol>" + entries + "</ol>" : "<p>В выдаче нет доступных ссылок.</p>"}
+${pages && "<h2>Статистика страниц</h2><table><thead><tr><th>Запрос</th><th>Источник</th><th>Страница</th><th>Ссылок</th></tr></thead><tbody>" + pages + "</tbody></table>"}</main></body></html>`;
+}

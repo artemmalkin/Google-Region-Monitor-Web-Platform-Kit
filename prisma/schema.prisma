@@ -242,9 +242,9 @@ model Task {
   finishedAt      DateTime?  @db.Timestamptz(3)
   errorCode       String?
 
-  profile       Profile          @relation(fields: [profileId], references: [id], onDelete: Restrict)
-  revision      ProfileRevision  @relation(fields: [profileId, profileRevision], references: [profileId, revision], onDelete: Restrict)
-  initiator     User?            @relation(fields: [initiatedById], references: [id], onDelete: Restrict)
+  profile       Profile               @relation(fields: [profileId], references: [id], onDelete: Restrict)
+  revision      ProfileRevision       @relation(fields: [profileId, profileRevision], references: [profileId, revision], onDelete: Restrict)
+  initiator     User?                 @relation(fields: [initiatedById], references: [id], onDelete: Restrict)
   subscribers   TaskSubscriber[]
   requests      TaskRequest[]
   dispatch      TaskDispatch?
@@ -252,6 +252,8 @@ model Task {
   attempts      TaskAttempt[]
   slots         ScheduleRun[]
   reportVersion ReportVersion?
+  collectionRun CollectionRun?
+  collections   CollectionOperation[]
 
   @@index([status, priority, createdAt])
   @@index([profileId, status])
@@ -363,17 +365,56 @@ model Report {
 }
 
 model ReportVersion {
-  id          String       @id @default(uuid()) @db.Uuid
-  reportId    String       @db.Uuid
-  taskId      String       @unique @db.Uuid
-  version     Int
-  status      ReportStatus
-  generatedAt DateTime     @db.Timestamptz(3)
-  content     Json?
-  summary     Json?
-  report      Report       @relation("ReportVersions", fields: [reportId], references: [id], onDelete: Restrict)
-  task        Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  latestOf    Report?      @relation("LatestReport")
+  id              String       @id @default(uuid()) @db.Uuid
+  reportId        String       @db.Uuid
+  taskId          String       @unique @db.Uuid
+  version         Int
+  status          ReportStatus
+  generatedAt     DateTime     @db.Timestamptz(3)
+  content         Json?
+  html            String?
+  rendererVersion String?
+  summary         Json?
+  report          Report       @relation("ReportVersions", fields: [reportId], references: [id], onDelete: Restrict)
+  task            Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  latestOf        Report?      @relation("LatestReport")
 
   @@unique([reportId, version])
+}
+
+enum CollectionOperationStatus {
+  READY
+  SENDING
+  PENDING
+  DONE
+  FAILED
+  UNKNOWN
+  SKIPPED
+}
+
+model CollectionRun {
+  taskId     String   @id @db.Uuid
+  attempt    Int
+  lease      String   @db.Uuid
+  leaseUntil DateTime @db.Timestamptz(3)
+  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([leaseUntil])
+}
+
+model CollectionOperation {
+  taskId       String                    @db.Uuid
+  position     Int
+  spec         Json
+  status       CollectionOperationStatus @default(READY)
+  submissions  Int                       @default(0)
+  nextActionAt DateTime                  @default(now()) @db.Timestamptz(3)
+  expiresAt    DateTime?                 @db.Timestamptz(3)
+  providerRef  String?                   @unique
+  errorCode    String?
+  result       Json?
+  task         Task                      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, position])
+  @@index([status, nextActionAt])
 }

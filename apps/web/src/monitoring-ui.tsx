@@ -7,7 +7,7 @@ export const modeLabels: Record<string, string> = {
   "2captcha_scrape": "2Captcha Scrape",
   combined: "Оба источника",
 };
-const apiLabels: Record<string, string> = {
+export const apiLabels: Record<string, string> = {
   web: "Веб-поиск",
   news: "Новости",
   web_news: "Веб-поиск и новости",
@@ -48,6 +48,7 @@ type Version = {
   version: number;
   status: string;
   generatedAt: string;
+  hasHtml: boolean;
 };
 type Reports = {
   latest: (Omit<Version, "status"> & { summary?: unknown }) | null;
@@ -70,6 +71,7 @@ export function ProfileMonitoring({
     (mode) => mode === "2captcha_scrape" || panel.searchTypes.length > 0,
   );
   const [mode, setMode] = useState(validModes[0] ?? "");
+  const [searchType, setSearchType] = useState(panel.searchTypes[0] ?? "web");
   const action = useAction();
   const nextRequest = useRef<{ payload: string; key: string } | undefined>(
     undefined,
@@ -95,6 +97,7 @@ export function ProfileMonitoring({
       period: fields.get("period"),
       maxPages: Number(fields.get("maxPages")),
       searchType: fields.get("searchType") ?? "web",
+      withAi: fields.has("withAi"),
       groupIds: fields.getAll("groupIds"),
       forceRefresh: fields.has("forceRefresh"),
     });
@@ -140,6 +143,34 @@ export function ProfileMonitoring({
                   <time dateTime={entry.generatedAt}>
                     {dateLabel(entry.generatedAt)}
                   </time>
+                  {entry.hasHtml && (
+                    <div className="actions">
+                      <a
+                        href={
+                          "/api/v1/" +
+                          path +
+                          "/report/" +
+                          entry.version +
+                          "/html"
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Открыть отчёт
+                      </a>
+                      <a
+                        href={
+                          "/api/v1/" +
+                          path +
+                          "/report/" +
+                          entry.version +
+                          "/html?download=1"
+                        }
+                      >
+                        Скачать HTML
+                      </a>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -150,8 +181,9 @@ export function ProfileMonitoring({
         <form className="stack" onSubmit={submit}>
           <h3>Запросить генерацию</h3>
           <p className="muted">
-            Задание сохранится в очереди. Сбор начнётся после подключения
-            провайдера.
+            {panel.collectorEnabled
+              ? "Worker возьмёт задание из очереди."
+              : "Задание останется в очереди до включения сбора."}
           </p>
           <div className="field-grid">
             <label>
@@ -171,7 +203,11 @@ export function ProfileMonitoring({
             {mode !== "2captcha_scrape" && (
               <label>
                 Тип поиска
-                <select name="searchType">
+                <select
+                  name="searchType"
+                  value={searchType}
+                  onChange={(event) => setSearchType(event.target.value)}
+                >
                   {panel.searchTypes.map((item) => (
                     <option key={item} value={item}>
                       {apiLabels[item]}
@@ -214,6 +250,16 @@ export function ProfileMonitoring({
               ))}
             </fieldset>
           )}
+          {panel.withAi &&
+            mode !== "2captcha_scrape" &&
+            ["web", "web_news"].includes(searchType) && (
+              <div className="check-list">
+                <label>
+                  <input type="checkbox" name="withAi" />
+                  Включить AI Overview для Web
+                </label>
+              </div>
+            )}
           {panel.canForceRefresh && (
             <div className="check-list">
               <label>

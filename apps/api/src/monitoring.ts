@@ -12,6 +12,8 @@ import {
   Post,
   Put,
   Req,
+  Res,
+  Query,
   UseGuards,
   BadRequestException,
   HttpException,
@@ -19,6 +21,7 @@ import {
 import { ApiCookieAuth, ApiHeader, ApiTags } from "@nestjs/swagger";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import type { Response } from "express";
 import {
   identityLock,
   profileLock,
@@ -183,6 +186,16 @@ export class MonitoringService {
     });
   }
 
+  private checkProvider(options: ReturnType<typeof normalizedOptions>) {
+    const config = this.runtime.config;
+    if (
+      options.mode !== "2captcha_scrape" &&
+      (!config.TWO_CAPTCHA_GOOGLE_TYPES.includes(options.searchType) ||
+        (options.withAi && !config.TWO_CAPTCHA_WITH_AI))
+    )
+      throw new BadRequestException();
+  }
+
   generate(
     request: SessionRequest,
     id: string,
@@ -195,6 +208,7 @@ export class MonitoringService {
       if (!profile.isActive) throw new ConflictException();
       const scope = "profile:" + id;
       const options = normalizedOptions(body);
+      this.checkProvider(options);
       requireGeneration(access, id, options);
       if (body.forceRefresh) access.require("reports.force_refresh", scope);
       const revision = await tx.profileRevision.findUniqueOrThrow({
@@ -326,6 +340,7 @@ export class MonitoringService {
       const options = normalizedOptions(
         input(storedOptions, task.requestConfig),
       );
+      this.checkProvider(options);
       requireGeneration(access, task.profileId, options);
       return submitProfile(tx, {
         profileId: task.profileId,
@@ -356,6 +371,7 @@ export class MonitoringService {
             generatedAt: true,
             summary: true,
             content: true,
+            rendererVersion: true,
           },
         },
         versions: {
@@ -367,14 +383,38 @@ export class MonitoringService {
             status: true,
             generatedAt: true,
             summary: true,
+            rendererVersion: true,
           },
         },
       },
     });
+    const withHtml = <T extends { rendererVersion: string | null }>({
+      rendererVersion,
+      ...entry
+    }: T) => ({
+      ...entry,
+      hasHtml: Boolean(rendererVersion),
+    });
     return {
-      latest: report?.latestSuccessfulVersion ?? null,
-      versions: report?.versions ?? [],
+      latest: report?.latestSuccessfulVersion
+        ? withHtml(report.latestSuccessfulVersion)
+        : null,
+      versions: report?.versions.map(withHtml) ?? [],
     };
+  }
+
+  async reportHtml(request: SessionRequest, id: string, version: number) {
+    const db = this.runtime.database;
+    const userId = request.account.id;
+    const access = await readAccess(db, userId, request.sessionId);
+    await visibleProfile(db, access, userId, id);
+    access.require("reports.view", "profile:" + id);
+    const report = await db.reportVersion.findFirst({
+      where: { version, report: { key: "profile:" + id } },
+      select: { html: true },
+    });
+    if (!report?.html) throw new NotFoundException();
+    return report.html;
   }
 
   async schedules(request: SessionRequest) {
@@ -392,6 +432,10 @@ export class MonitoringService {
       readProfile(access, profile, request.account.id),
     );
     return {
+      provider: {
+        searchTypes: this.runtime.config.TWO_CAPTCHA_GOOGLE_TYPES,
+        withAi: this.runtime.config.TWO_CAPTCHA_WITH_AI,
+      },
       schedules: all.filter(
         (schedule) =>
           !schedule.profileId ||
@@ -438,6 +482,8 @@ export class MonitoringService {
         activeFrom: body.activeFrom ? new Date(body.activeFrom) : null,
         activeUntil: body.activeUntil ? new Date(body.activeUntil) : null,
       };
+      if (body.policy === "CUSTOM")
+        this.checkProvider(normalizedOptions(body.options));
       const now = new Date();
       const nextRunAt =
         body.policy === "CUSTOM" ? nextSchedule(rule, now) : null;
@@ -519,6 +565,37 @@ export class MonitoringController {
   @Get("profiles/:id/report")
   report(@Req() request: SessionRequest, @Param("id") id: string) {
     return this.service.reports(request, input(profileId, id));
+  }
+
+  @Get("profiles/:id/report/:version/html")
+  async htmlReport(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Param("version") version: string,
+    @Query("download") download: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const safeId = input(profileId, id);
+    const safeVersion = input(
+      z.coerce.number().int().positive().max(2147483647),
+      version,
+    );
+    const html = await this.service.reportHtml(request, safeId, safeVersion);
+    response.type("html");
+    response.setHeader(
+      "Content-Disposition",
+      (download === "1" ? "attachment" : "inline") +
+        '; filename="report-' +
+        safeId +
+        "-" +
+        safeVersion +
+        '.html"',
+    );
+    response.setHeader(
+      "Content-Security-Policy",
+      "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    );
+    return html;
   }
 
   @Get("admin/schedules")

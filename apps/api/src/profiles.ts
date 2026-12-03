@@ -22,6 +22,7 @@ import {
   recordAudit,
   viewProfiles,
 } from "../../../packages/core/src/access";
+import type { ApiConfig } from "../../../packages/core/src/config";
 import { readAccess, type Access } from "./access";
 import {
   apiTypes,
@@ -108,7 +109,12 @@ function canEdit(access: Access, profile: Profile, userId: string) {
   return access.allows("admin.profiles.manage", scope);
 }
 
-function view(profile: Profile, access: Access, userId: string) {
+function view(
+  profile: Profile,
+  access: Access,
+  userId: string,
+  config: ApiConfig,
+) {
   return {
     id: profile.id,
     name: profile.name,
@@ -118,6 +124,8 @@ function view(profile: Profile, access: Access, userId: string) {
     isActive: profile.isActive,
     canEdit: canEdit(access, profile, userId),
     monitoring: {
+      collectorEnabled: config.COLLECTION_ENABLED,
+      withAi: config.TWO_CAPTCHA_WITH_AI,
       canReadReports: access.allows("reports.view", "profile:" + profile.id),
       canGenerate:
         profile.isActive &&
@@ -129,11 +137,13 @@ function view(profile: Profile, access: Access, userId: string) {
       modes: collectionModes.filter((mode) =>
         access.allows(`collection.mode.${mode}`, "profile:" + profile.id),
       ),
-      searchTypes: apiTypes.filter((type) =>
-        access.allows(
-          `collection.google_api_type.${type}`,
-          "profile:" + profile.id,
-        ),
+      searchTypes: apiTypes.filter(
+        (type) =>
+          config.TWO_CAPTCHA_GOOGLE_TYPES.includes(type) &&
+          access.allows(
+            `collection.google_api_type.${type}`,
+            "profile:" + profile.id,
+          ),
       ),
     },
     canChangeVisibility:
@@ -198,7 +208,7 @@ export class ProfileService {
     });
     return profiles
       .filter((profile) => readProfile(access, profile, userId))
-      .map((profile) => view(profile, access, userId));
+      .map((profile) => view(profile, access, userId, this.runtime.config));
   }
 
   async get(request: Request, id: string) {
@@ -214,7 +224,10 @@ export class ProfileService {
         },
       },
     });
-    return { ...view(profile, access, userId), config: snapshot.configJson };
+    return {
+      ...view(profile, access, userId, this.runtime.config),
+      config: snapshot.configJson,
+    };
   }
 
   async revisions(request: Request, id: string) {
@@ -278,7 +291,7 @@ export class ProfileService {
         select: summary,
       });
       await recordAudit(tx, userId, "profile.created", id);
-      return view(profile, access, userId);
+      return view(profile, access, userId, this.runtime.config);
     });
   }
 
@@ -314,7 +327,7 @@ export class ProfileService {
       const userId = request.account.id;
       const profile = await this.editable(tx, access, userId, id);
       if (profile.currentRevision === revision)
-        return view(profile, access, userId);
+        return view(profile, access, userId, this.runtime.config);
       const draft = await tx.profileRevision.findUnique({
         where: { profileId_revision: { profileId: id, revision } },
       });
@@ -337,7 +350,7 @@ export class ProfileService {
         select: summary,
       });
       await recordAudit(tx, userId, "profile.published", id, { revision });
-      return view(published, access, userId);
+      return view(published, access, userId, this.runtime.config);
     });
   }
 
@@ -358,7 +371,7 @@ export class ProfileService {
         visibility: updated.visibility,
         active: updated.isActive,
       });
-      return view(updated, access, userId);
+      return view(updated, access, userId, this.runtime.config);
     });
   }
 }

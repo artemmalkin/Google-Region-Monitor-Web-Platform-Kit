@@ -33,8 +33,11 @@ export async function deliverPending(
       SELECT d."taskId"
       FROM "TaskDispatch" d
       JOIN "Task" t ON t.id = d."taskId"
-      WHERE d."availableAt" <= ${now} AND t."readyAt" <= ${now}
-        AND t.status IN ('QUEUED', 'RETRY_SCHEDULED', 'CANCELLED')
+      LEFT JOIN "CollectionRun" r ON r."taskId" = t.id
+      WHERE d."availableAt" <= ${now} AND (
+        (t."readyAt" <= ${now} AND t.status IN ('QUEUED', 'RETRY_SCHEDULED', 'CANCELLED'))
+        OR (t.status IN ('RUNNING', 'CANCELLING') AND r."leaseUntil" <= ${now})
+      )
       ORDER BY d."availableAt", t.priority, t."createdAt"
       LIMIT 10
       FOR UPDATE OF d SKIP LOCKED
@@ -50,7 +53,10 @@ export async function deliverPending(
   for (const row of claimed) {
     const where = { taskId: row.taskId, leaseId };
     try {
-      const task = await db.task.findUnique({ where: { id: row.taskId } });
+      const task = await db.task.findUnique({
+        where: { id: row.taskId },
+        include: { collectionRun: true },
+      });
       if (!task) continue;
       if (task.status === "CANCELLED") {
         const job = await queue.getJob(task.id + "-" + (task.attemptNo + 1));
@@ -58,9 +64,16 @@ export async function deliverPending(
         await db.taskDispatch.deleteMany({ where });
         continue;
       }
-      if (!pendingTaskStatuses.includes(task.status) || task.readyAt > now)
+      const resuming =
+        ["RUNNING", "CANCELLING"].includes(task.status) &&
+        task.collectionRun !== null &&
+        task.collectionRun.leaseUntil <= now;
+      if (
+        !resuming &&
+        (!pendingTaskStatuses.includes(task.status) || task.readyAt > now)
+      )
         continue;
-      const attempt = task.attemptNo + 1;
+      const attempt = task.attemptNo + (resuming ? 0 : 1);
       const jobId = task.id + "-" + attempt;
       const priority = deliveryPriority(task.priority, task.readyAt, now);
       const existing = await queue.getJob(jobId);
@@ -93,7 +106,9 @@ export async function deliverPending(
         where,
         data: {
           deliveredAt: now,
-          availableAt: new Date(now.getTime() + reconcileMs),
+          availableAt: new Date(
+            now.getTime() + (resuming ? 5000 : reconcileMs),
+          ),
           leaseId: null,
           failures: 0,
         },

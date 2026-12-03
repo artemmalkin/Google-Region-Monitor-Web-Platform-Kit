@@ -59,6 +59,8 @@ export class ProfileSummary {
     type: "object",
     properties: {
       canReadReports: { type: "boolean" },
+      collectorEnabled: { type: "boolean" },
+      withAi: { type: "boolean" },
       canGenerate: { type: "boolean" },
       canForceRefresh: { type: "boolean" },
       modes: { type: "array", items: { type: "string" } },
