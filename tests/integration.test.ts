@@ -1,3 +1,4 @@
+import { testAccessPhase } from "./access-cases";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -251,17 +252,28 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
           .findFirst()
           .then((session) => session?.revokedAt),
       );
-
-      let limited = false;
-      for (let attempt = 0; attempt < 11 && !limited; attempt++) {
-        const response = await login({ ...credentials, password: "wrong" });
-        limited = response.status === 429;
-        if (limited) assert.equal(response.headers.get("retry-after"), "900");
-        else assert.equal(response.status, 401);
-      }
-      assert.ok(limited);
     },
   );
+
+  await testAccessPhase(t, base, origin, database, {
+    email: sampleLogin.email,
+    password: sampleLogin.password,
+  });
+
+  await t.test("login rate limit remains enforced", async () => {
+    const credentials = {
+      email: sampleLogin.email,
+      password: sampleLogin.password,
+    };
+    let limited = false;
+    for (let attempt = 0; attempt < 11 && !limited; attempt++) {
+      const response = await login({ ...credentials, password: "wrong" });
+      limited = response.status === 429;
+      if (limited) assert.equal(response.headers.get("retry-after"), "900");
+      else assert.equal(response.status, 401);
+    }
+    assert.ok(limited);
+  });
 
   await t.test(
     "BullMQ worker removes an expired database session",
