@@ -46,6 +46,7 @@ import {
   enqueueProfile,
   taskLock,
 } from "../../../packages/core/src/tasks";
+import { exportReportCsv } from "../../../packages/core/src/collection/export";
 import { readAccess, type Access } from "./access";
 import { ApiInput, input, profileId, uuid } from "./inputs";
 import { readProfile } from "./profiles";
@@ -139,9 +140,13 @@ function requireGeneration(
   access: Access,
   id: string,
   options: ReturnType<typeof normalizedOptions>,
+  quick = false,
 ) {
   const scope = "profile:" + id;
-  access.require("reports.generate_profile", scope);
+  access.require(
+    quick ? "reports.generate_custom_query" : "reports.generate_profile",
+    scope,
+  );
   access.require(`collection.mode.${options.mode}`, scope);
   if (options.mode !== "2captcha_scrape")
     access.require(`collection.google_api_type.${options.searchType}`, scope);
@@ -162,6 +167,12 @@ async function submitProfile(
     throw new BadRequestException();
   }
 }
+
+const quickQueryBody = generationOptions
+  .omit({ groupIds: true, forceRefresh: true })
+  .extend({
+    query: z.string().trim().min(1).max(2048),
+  });
 
 const storedOptions = z.object(generationOptions.shape);
 
@@ -201,6 +212,7 @@ export class MonitoringService {
     id: string,
     key: string,
     body: z.infer<typeof generationOptions>,
+    quickQuery?: string,
   ) {
     return this.mutate(request, async (tx, access) => {
       const userId = request.account.id;
@@ -209,7 +221,7 @@ export class MonitoringService {
       const scope = "profile:" + id;
       const options = normalizedOptions(body);
       this.checkProvider(options);
-      requireGeneration(access, id, options);
+      requireGeneration(access, id, options, quickQuery !== undefined);
       if (body.forceRefresh) access.require("reports.force_refresh", scope);
       const revision = await tx.profileRevision.findUniqueOrThrow({
         where: {
@@ -221,6 +233,9 @@ export class MonitoringService {
       });
 
       return submitProfile(tx, {
+        ...(quickQuery === undefined
+          ? {}
+          : { quickQuery, initiatedById: userId }),
         profileId: id,
         profileRevision: profile.currentRevision,
         profileConfig: revision.configJson,
@@ -230,7 +245,12 @@ export class MonitoringService {
         now: new Date(),
         idempotency: {
           key,
-          intent: hashGeneration([id, options, body.forceRefresh]),
+          intent: hashGeneration([
+            id,
+            options,
+            body.forceRefresh,
+            ...(quickQuery ? [quickQuery] : []),
+          ]),
         },
       });
     });
@@ -403,18 +423,132 @@ export class MonitoringService {
     };
   }
 
-  async reportHtml(request: SessionRequest, id: string, version: number) {
+  async reportHtml(
+    request: SessionRequest,
+    id: string,
+    version: number,
+    download: boolean,
+  ) {
     const db = this.runtime.database;
     const userId = request.account.id;
     const access = await readAccess(db, userId, request.sessionId);
     await visibleProfile(db, access, userId, id);
     access.require("reports.view", "profile:" + id);
+    if (download) access.require("reports.export", "profile:" + id);
     const report = await db.reportVersion.findFirst({
       where: { version, report: { key: "profile:" + id } },
       select: { html: true },
     });
     if (!report?.html) throw new NotFoundException();
     return report.html;
+  }
+
+  async history(request: SessionRequest, offset: number) {
+    const db = this.runtime.database;
+    const userId = request.account.id;
+    const access = await readAccess(db, userId, request.sessionId);
+    const profiles = (await db.profile.findMany()).filter(
+      (profile) =>
+        readProfile(access, profile, userId) &&
+        access.allows("reports.view", "profile:" + profile.id),
+    );
+    const readable = profiles.map(({ id }) => id);
+    const privateAccess = readable.filter((id) =>
+      access.allows("reports.view_all", "profile:" + id),
+    );
+    const pageSize = 25;
+    const rows = await db.reportVersion.findMany({
+      where: {
+        task: {
+          profileId: { in: readable },
+          OR: [
+            { type: { not: "CUSTOM_QUERY" } },
+            { initiatedById: userId },
+            { profileId: { in: privateAccess } },
+          ],
+        },
+      },
+      orderBy: [{ generatedAt: "desc" }, { id: "desc" }],
+      skip: offset,
+      take: pageSize + 1,
+      select: {
+        id: true,
+        version: true,
+        status: true,
+        generatedAt: true,
+        rendererVersion: true,
+        task: {
+          select: {
+            id: true,
+            type: true,
+            profileId: true,
+            profile: { select: { name: true } },
+          },
+        },
+      },
+    });
+    return {
+      items: rows
+        .slice(0, pageSize)
+        .map(({ task, rendererVersion, ...row }) => ({
+          ...row,
+          taskId: task.id,
+          profileName: task.profile.name,
+          private: task.type === "CUSTOM_QUERY",
+          hasHtml: Boolean(rendererVersion),
+          canExport: access.allows(
+            "reports.export",
+            "profile:" + task.profileId,
+          ),
+        })),
+      nextOffset: rows.length > pageSize ? offset + pageSize : null,
+    };
+  }
+
+  async versionContent(
+    request: SessionRequest,
+    id: string,
+    format: "html" | "json" | "csv",
+    download: boolean,
+  ) {
+    const db = this.runtime.database;
+    const userId = request.account.id;
+    const access = await readAccess(db, userId, request.sessionId);
+    const version = await db.reportVersion.findUnique({
+      where: { id },
+      include: { task: { include: { profile: true } } },
+    });
+    if (!version) throw new NotFoundException();
+    const { task } = version;
+    const scope = "profile:" + task.profileId;
+    if (
+      !readProfile(access, task.profile, userId) ||
+      !access.allows("reports.view", scope) ||
+      (task.type === "CUSTOM_QUERY" &&
+        task.initiatedById !== userId &&
+        !access.allows("reports.view_all", scope))
+    )
+      throw new NotFoundException();
+    if (download || format !== "html") access.require("reports.export", scope);
+    if (format === "html" && version.html) return version.html;
+    if (format === "json" && version.content !== null)
+      return JSON.stringify(
+        {
+          id,
+          version: version.version,
+          status: version.status,
+          generatedAt: version.generatedAt,
+          summary: version.summary,
+          content: version.content,
+        },
+        null,
+        2,
+      );
+    if (format === "csv") {
+      const csv = exportReportCsv(version.content);
+      if (csv !== null) return csv;
+    }
+    throw new NotFoundException();
   }
 
   async schedules(request: SessionRequest) {
@@ -535,6 +669,26 @@ export class MonitoringController {
     );
   }
 
+  @Post("profiles/:id/search")
+  @HttpCode(202)
+  @ApiHeader({ name: "Idempotency-Key", required: true })
+  @ApiInput(quickQueryBody)
+  search(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Headers("idempotency-key") key: string,
+    @Body() value: unknown,
+  ) {
+    const { query, ...options } = input(quickQueryBody, value);
+    return this.service.generate(
+      request,
+      input(profileId, id),
+      input(keySchema, key),
+      { ...options, groupIds: [], forceRefresh: false },
+      query,
+    );
+  }
+
   @Get("tasks")
   tasks(@Req() request: SessionRequest) {
     return this.service.list(request);
@@ -580,7 +734,12 @@ export class MonitoringController {
       z.coerce.number().int().positive().max(2147483647),
       version,
     );
-    const html = await this.service.reportHtml(request, safeId, safeVersion);
+    const html = await this.service.reportHtml(
+      request,
+      safeId,
+      safeVersion,
+      download === "1",
+    );
     response.type("html");
     response.setHeader(
       "Content-Disposition",
@@ -596,6 +755,52 @@ export class MonitoringController {
       "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     );
     return html;
+  }
+
+  @Get("reports")
+  history(
+    @Req() request: SessionRequest,
+    @Query("offset") offset: string | undefined,
+  ) {
+    return this.service.history(
+      request,
+      input(z.coerce.number().int().min(0).max(100000), offset ?? "0"),
+    );
+  }
+
+  @Get("reports/:id/content")
+  async versionContent(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Query("format") format: string | undefined,
+    @Query("download") download: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const version = input(uuid, id);
+    const kind = input(z.enum(["html", "json", "csv"]), format ?? "html");
+    const attachment = kind !== "html" || download === "1";
+    const content = await this.service.versionContent(
+      request,
+      version,
+      kind,
+      attachment,
+    );
+    response.type(kind);
+    response.setHeader(
+      "Content-Disposition",
+      (attachment ? "attachment" : "inline") +
+        '; filename="report-' +
+        version +
+        "." +
+        kind +
+        '"',
+    );
+    if (kind === "html")
+      response.setHeader(
+        "Content-Security-Policy",
+        "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      );
+    return content;
   }
 
   @Get("admin/schedules")

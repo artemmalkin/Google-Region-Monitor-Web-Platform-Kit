@@ -17,7 +17,7 @@ import {
   useAction,
   type Access,
 } from "./security-ui";
-import { ProfileMonitoring, Tasks } from "./monitoring-ui";
+import { ProfileMonitoring, ReportHistory, Tasks } from "./monitoring-ui";
 import { Schedules } from "./schedules-ui";
 import "./styles.css";
 
@@ -418,6 +418,13 @@ function Workspace({
           >
             Задания
           </button>
+          <button
+            className="secondary"
+            aria-pressed={page === "reports"}
+            onClick={() => setPage("reports")}
+          >
+            Отчёты
+          </button>
           {access?.permissions.includes("admin.schedules.manage") && (
             <button
               className="secondary"
@@ -462,6 +469,7 @@ function Workspace({
         />
       )}
       {page === "tasks" && <Tasks />}
+      {page === "reports" && <ReportHistory />}
       {page === "schedules" && <Schedules />}
       {page === "security" && <Security onSignedOut={onSignedOut} />}
       {page === "admin" && admin && access && <Admin access={access} />}

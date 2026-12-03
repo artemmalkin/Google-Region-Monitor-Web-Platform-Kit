@@ -66,6 +66,9 @@ export function ProfileMonitoring({
   const panel = profile.monitoring;
   const [reports, setReports] = useState<Reports>();
   const [loadError, setLoadError] = useState("");
+  const [quick, setQuick] = useState(
+    !panel.canGenerate && panel.canQuickSearch,
+  );
   const [submitted, setSubmitted] = useState<Submitted>();
   const validModes = panel.modes.filter(
     (mode) => mode === "2captcha_scrape" || panel.searchTypes.length > 0,
@@ -98,27 +101,35 @@ export function ProfileMonitoring({
       maxPages: Number(fields.get("maxPages")),
       searchType: fields.get("searchType") ?? "web",
       withAi: fields.has("withAi"),
-      groupIds: fields.getAll("groupIds"),
-      forceRefresh: fields.has("forceRefresh"),
+      ...(quick
+        ? { query: fields.get("query") }
+        : {
+            groupIds: fields.getAll("groupIds"),
+            forceRefresh: fields.has("forceRefresh"),
+          }),
     });
     if (nextRequest.current?.payload !== payload)
       nextRequest.current = { payload, key: crypto.randomUUID() };
     const submission = nextRequest.current;
     void action.run(async () => {
-      const result = await api<Submitted>(path + "/generate", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": submission.key,
+      const result = await api<Submitted>(
+        path + (quick ? "/search" : "/generate"),
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": submission.key,
+          },
+          body: payload,
         },
-        body: payload,
-      });
+      );
       setSubmitted(result);
       nextRequest.current = undefined;
     });
   }
 
-  if (!panel.canReadReports && !panel.canGenerate) return null;
+  if (!panel.canReadReports && !panel.canGenerate && !panel.canQuickSearch)
+    return null;
   return (
     <section className="sheet stack" aria-label="Отчёты и генерация">
       <h2>Отчёты</h2>
@@ -143,43 +154,48 @@ export function ProfileMonitoring({
                   <time dateTime={entry.generatedAt}>
                     {dateLabel(entry.generatedAt)}
                   </time>
-                  {entry.hasHtml && (
-                    <div className="actions">
-                      <a
-                        href={
-                          "/api/v1/" +
-                          path +
-                          "/report/" +
-                          entry.version +
-                          "/html"
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        Открыть отчёт
-                      </a>
-                      <a
-                        href={
-                          "/api/v1/" +
-                          path +
-                          "/report/" +
-                          entry.version +
-                          "/html?download=1"
-                        }
-                      >
-                        Скачать HTML
-                      </a>
-                    </div>
-                  )}
+                  <ReportLinks
+                    id={entry.id}
+                    hasHtml={entry.hasHtml}
+                    canExport={panel.canExport}
+                    status={entry.status}
+                  />
                 </li>
               ))}
             </ul>
           )}
         </>
       )}
-      {panel.canGenerate && validModes.length > 0 && (
+      {(panel.canGenerate || panel.canQuickSearch) && validModes.length > 0 && (
         <form className="stack" onSubmit={submit}>
-          <h3>Запросить генерацию</h3>
+          <h3>{quick ? "Одноразовый поиск" : "Запросить генерацию"}</h3>
+          {panel.canGenerate && panel.canQuickSearch && (
+            <label>
+              Тип задания
+              <select
+                value={quick ? "quick" : "profile"}
+                onChange={(event) => {
+                  setQuick(event.target.value === "quick");
+                  setSubmitted(undefined);
+                }}
+              >
+                <option value="profile">Отчёт по профилю</option>
+                <option value="quick">Приватный одноразовый поиск</option>
+              </select>
+            </label>
+          )}
+          {quick && (
+            <label>
+              Поисковый запрос
+              <textarea name="query" maxLength={2048} required />
+            </label>
+          )}
+          {quick && (
+            <p className="muted">
+              Поиск использует настройки профиля. Результат доступен вам и
+              администраторам с правом просмотра личных отчётов.
+            </p>
+          )}
           <p className="muted">
             {panel.collectorEnabled
               ? "Worker возьмёт задание из очереди."
@@ -232,7 +248,7 @@ export function ProfileMonitoring({
               />
             </label>
           </div>
-          {(profile.config.queryGroups ?? []).length > 0 && (
+          {!quick && (profile.config.queryGroups ?? []).length > 0 && (
             <fieldset className="check-list">
               <legend>Группы запросов</legend>
               <span className="muted">
@@ -260,7 +276,7 @@ export function ProfileMonitoring({
                 </label>
               </div>
             )}
-          {panel.canForceRefresh && (
+          {!quick && panel.canForceRefresh && (
             <div className="check-list">
               <label>
                 <input type="checkbox" name="forceRefresh" />
@@ -297,7 +313,111 @@ type Task = {
   canCancel: boolean;
   canRetry: boolean;
   profile: { name: string };
+  reportVersion?: { id: string; status: string };
 };
+
+export function ReportLinks({
+  id,
+  hasHtml,
+  canExport,
+  status,
+}: {
+  id: string;
+  hasHtml: boolean;
+  canExport: boolean;
+  status: string;
+}) {
+  const path = "/api/v1/reports/" + encodeURIComponent(id) + "/content?format=";
+  return (
+    <div className="actions">
+      {hasHtml && (
+        <a href={path + "html"} target="_blank" rel="noopener noreferrer">
+          Открыть отчёт
+        </a>
+      )}
+      {canExport && status !== "FAILED" && (
+        <>
+          {hasHtml && <a href={path + "html&download=1"}>Скачать HTML</a>}
+          <a href={path + "json"}>Скачать JSON</a>
+          {hasHtml && <a href={path + "csv"}>Скачать CSV</a>}
+        </>
+      )}
+    </div>
+  );
+}
+
+type History = {
+  items: (Version & {
+    profileName: string;
+    private: boolean;
+    canExport: boolean;
+  })[];
+  nextOffset: number | null;
+};
+
+export function ReportHistory() {
+  const [offset, setOffset] = useState(0);
+  const [data, setData] = useState<History>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<History>("reports?offset=" + offset, { signal: controller.signal })
+      .then((items) => {
+        if (!controller.signal.aborted) setData(items);
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) setError(messageFor(failure));
+      });
+    return () => controller.abort();
+  }, [offset]);
+  function changePage(next: number) {
+    setData(undefined);
+    setError("");
+    setOffset(next);
+  }
+  return (
+    <main className="catalog">
+      <h1>История отчётов</h1>
+      <section className="panel stack">
+        <ErrorNotice>{error}</ErrorNotice>
+        {!data && !error && <p role="status">Загружаем историю…</p>}
+        {data?.items.length === 0 && <p>Доступных отчётов пока нет.</p>}
+        <ul className="record-list">
+          {data?.items.map((entry) => (
+            <li key={entry.id}>
+              <div className="stack compact">
+                <strong>{entry.profileName}</strong>
+                <span>
+                  {entry.private ? "Приватный поиск" : "Отчёт по профилю"} ·
+                  версия {entry.version} · {reportLabels[entry.status]}
+                </span>
+                <time dateTime={entry.generatedAt}>
+                  {dateLabel(entry.generatedAt)}
+                </time>
+              </div>
+              <ReportLinks {...entry} />
+            </li>
+          ))}
+        </ul>
+        <div className="actions">
+          {offset > 0 && (
+            <button className="outline" onClick={() => changePage(offset - 25)}>
+              Предыдущая страница
+            </button>
+          )}
+          {data?.nextOffset != null && (
+            <button
+              className="outline"
+              onClick={() => changePage(data.nextOffset!)}
+            >
+              Следующая страница
+            </button>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}
 
 export function Tasks() {
   const [tasks, setTasks] = useState<Task[]>();
@@ -347,6 +467,9 @@ export function Tasks() {
                   {taskLabels[task.status] ?? task.status} · ревизия профиля{" "}
                   {task.profileRevision} · {dateLabel(task.createdAt)}
                 </span>
+                {task.type === "CUSTOM_QUERY" && (
+                  <span className="muted">Приватный поиск</span>
+                )}
                 {task.type === "SCHEDULED_REPORT" && (
                   <span className="muted">Запуск по расписанию</span>
                 )}

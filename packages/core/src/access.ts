@@ -26,6 +26,8 @@ export const permissionCatalog = {
   "reports.force_refresh": "Запрос обновления отчёта",
   "reports.generate_profile": "Постановка отчёта в очередь",
   "reports.view_all": "Просмотр личных отчётов пользователей",
+  "reports.generate_custom_query": "Запуск одноразового поиска",
+  "reports.export": "Скачивание отчётов",
   "reports.view": "Просмотр отчётов",
 } as const;
 
@@ -52,6 +54,7 @@ export const personalProfileKeys: PermissionKey[] = [
   "profiles.create_custom",
   "profiles.edit_custom",
   "reports.view",
+  "reports.export",
   "tasks.view_own",
 ];
 
@@ -59,7 +62,8 @@ const premiumKeys = permissionKeys.filter(
   (key) =>
     key.startsWith("collection.") ||
     key === "tasks.cancel_own" ||
-    key === "reports.generate_profile",
+    key === "reports.generate_profile" ||
+    key === "reports.generate_custom_query",
 );
 
 export const defaultGroupKeys: Record<string, PermissionKey[]> = {

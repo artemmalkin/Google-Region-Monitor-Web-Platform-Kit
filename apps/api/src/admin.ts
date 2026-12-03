@@ -409,6 +409,8 @@ export class AdminService {
               "profiles.manage_standard",
               "reports.view",
               "reports.generate_profile",
+              "reports.generate_custom_query",
+              "reports.export",
               "reports.force_refresh",
               "tasks.view_own",
               "tasks.cancel_own",

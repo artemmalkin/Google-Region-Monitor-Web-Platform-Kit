@@ -10,6 +10,8 @@ export type Profile = {
   canChangeVisibility: boolean;
   monitoring: {
     canReadReports: boolean;
+    canQuickSearch: boolean;
+    canExport: boolean;
     collectorEnabled: boolean;
     withAi: boolean;
     canGenerate: boolean;

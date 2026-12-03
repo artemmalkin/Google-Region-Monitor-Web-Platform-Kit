@@ -28,12 +28,14 @@ export async function taskLock(tx: Prisma.TransactionClient) {
   await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(190482, 3)`;
 }
 
-type Request = {
+type Request = (
+  | { quickQuery: string; initiatedById: string }
+  | { quickQuery?: never; initiatedById?: string }
+) & {
   profileId: string;
   profileRevision: number;
   profileConfig: Prisma.JsonValue;
   options: GenerationOptions;
-  initiatedById?: string;
   priority: number;
   now: Date;
   idempotency?: { key: string; intent: string };
@@ -97,11 +99,13 @@ export async function enqueueProfile(
   const requestConfig = prepareGeneration(
     request.profileConfig,
     request.options,
+    request.quickQuery,
   );
   const dedupeKey = hashGeneration([
     request.profileId,
     request.profileRevision,
     requestConfig,
+    ...(request.quickQuery ? ["CUSTOM_QUERY", request.initiatedById] : []),
   ]);
   const existing = await tx.task.findUnique({
     where: { activeKey: dedupeKey },
@@ -166,7 +170,11 @@ export async function enqueueProfile(
 
   const task = await tx.task.create({
     data: {
-      type: request.initiatedById ? "PROFILE_REPORT" : "SCHEDULED_REPORT",
+      type: request.quickQuery
+        ? "CUSTOM_QUERY"
+        : request.initiatedById
+          ? "PROFILE_REPORT"
+          : "SCHEDULED_REPORT",
       profileId: request.profileId,
       profileRevision: request.profileRevision,
       initiatedById: request.initiatedById,

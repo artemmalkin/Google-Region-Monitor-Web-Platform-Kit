@@ -126,6 +126,10 @@ function view(
     monitoring: {
       collectorEnabled: config.COLLECTION_ENABLED,
       withAi: config.TWO_CAPTCHA_WITH_AI,
+      canQuickSearch:
+        profile.isActive &&
+        access.allows("reports.generate_custom_query", "profile:" + profile.id),
+      canExport: access.allows("reports.export", "profile:" + profile.id),
       canReadReports: access.allows("reports.view", "profile:" + profile.id),
       canGenerate:
         profile.isActive &&

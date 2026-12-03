@@ -1,3 +1,4 @@
+import { finishTask, startTask } from "../packages/core/src/tasks";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
@@ -350,6 +351,126 @@ export async function testCollector(
           .latestSuccessfulVersionId,
         previous.latestSuccessfulVersionId,
       );
+    },
+  );
+  await t.test(
+    "one-off search preserves the profile and isolates history and every export format",
+    async () => {
+      const owner = await login({
+        email: "premium-monitoring@example.test",
+        password: "fixture-premium-secret",
+      });
+      const viewer = await login({
+        email: "viewer@example.test",
+        password: "example-viewer-password",
+      });
+      const search = { query: "private fixture query", maxPages: 1 };
+      const status = await request(
+        path + "/search",
+        "POST",
+        viewer,
+        search,
+        "viewer-quick-key",
+      );
+      assert.equal(status.status, 403);
+      async function submit(actor: string, key: string) {
+        const response = await request(
+          path + "/search",
+          "POST",
+          actor,
+          search,
+          key,
+        );
+        assert.equal(response.status, 202);
+        return (await response.json()).taskId as string;
+      }
+      const task = await submit(owner, "private-owner-key");
+      assert.equal(await submit(owner, "private-owner-key"), task);
+      assert.notEqual(await submit(cookie, "private-admin-key"), task);
+      const stored = await db.task.findUniqueOrThrow({ where: { id: task } });
+      assert.equal(stored.type, "CUSTOM_QUERY");
+      assert.deepEqual(
+        (stored.requestConfig as { queries: unknown[] }).queries,
+        [{ text: search.query, groupId: null }],
+      );
+      assert.equal(
+        (await db.profile.findUniqueOrThrow({ where: { id: profile.id } }))
+          .currentRevision,
+        profile.currentRevision,
+      );
+      assert.equal((await request("tasks/" + task, "GET", viewer)).status, 404);
+
+      assert.ok(await startTask(db, task, 1));
+      await finishTask(db, task, 1, {
+        kind: "success",
+        html: "<h1>Private fixture</h1>",
+        content: {
+          queries: [{ text: search.query, groupId: null }],
+          entries: [
+            {
+              title: "  =1+1",
+              snippet: 'a,"b"',
+              url: "https://example.org",
+              display: "example.org",
+              sources: [
+                { source: "web", queryIndex: 0, page: 1 },
+                { source: "scrape", queryIndex: 0, page: 1 },
+              ],
+            },
+          ],
+        },
+      });
+      const version = await db.reportVersion.findUniqueOrThrow({
+        where: { taskId: task },
+      });
+      for (const actor of [owner, cookie, viewer]) {
+        const history = await request("reports", "GET", actor);
+        assert.equal(history.status, 200);
+        const items = (await history.json()).items as {
+          id: string;
+          private: boolean;
+        }[];
+        assert.equal(
+          items.some((item) => item.id === version.id && item.private),
+          actor !== viewer,
+        );
+      }
+      const direct = "reports/" + version.id + "/content?format=";
+      for (const format of ["html", "json", "csv"]) {
+        assert.equal(
+          (await request(direct + format, "GET", viewer)).status,
+          404,
+        );
+        const allowed = await request(direct + format, "GET", owner);
+        assert.equal(allowed.status, 200);
+        if (format === "csv") {
+          const csv = await allowed.text();
+          assert.ok(csv.includes("'  =1+1"));
+          assert.ok(csv.includes('"a,""b"""'));
+          assert.equal(csv.split("\r\n").length, 4);
+        }
+        if (format === "json")
+          assert.equal((await allowed.json()).id, version.id);
+      }
+      const latest = await request(path + "/report", "GET", owner);
+      assert.notEqual((await latest.json()).latest.id, version.id);
+      assert.equal(
+        (
+          await request(
+            "admin/users/" + stored.initiatedById + "/permission",
+            "PUT",
+            cookie,
+            {
+              permission: "reports.export",
+              profileId: profile.id,
+              effect: "DENY",
+            },
+          )
+        ).status,
+        204,
+      );
+      assert.equal((await request(direct + "html", "GET", owner)).status, 200);
+      assert.equal((await request(direct + "csv", "GET", owner)).status, 403);
     },
   );
 }

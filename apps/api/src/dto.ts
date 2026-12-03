@@ -58,6 +58,8 @@ export class ProfileSummary {
   @ApiProperty({
     type: "object",
     properties: {
+      canQuickSearch: { type: "boolean" },
+      canExport: { type: "boolean" },
       canReadReports: { type: "boolean" },
       collectorEnabled: { type: "boolean" },
       withAi: { type: "boolean" },

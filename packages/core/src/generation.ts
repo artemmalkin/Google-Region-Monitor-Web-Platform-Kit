@@ -70,7 +70,11 @@ export class GenerationError extends Error {
   }
 }
 
-export function prepareGeneration(config: unknown, options: GenerationOptions) {
+export function prepareGeneration(
+  config: unknown,
+  options: GenerationOptions,
+  quickQuery?: string,
+) {
   const parsed = source.safeParse(config);
   if (!parsed.success) throw new GenerationError("INVALID_PROFILE");
 
@@ -79,19 +83,23 @@ export function prepareGeneration(config: unknown, options: GenerationOptions) {
     ...group,
     id: group.id || "group-" + (index + 1),
   }));
-  const selected = options.groupIds.length
-    ? groups.filter((group) => options.groupIds.includes(group.id))
-    : groups;
+  const selected = quickQuery
+    ? []
+    : options.groupIds.length
+      ? groups.filter((group) => options.groupIds.includes(group.id))
+      : groups;
 
   if (options.groupIds.some((id) => !selected.some((group) => group.id === id)))
     throw new GenerationError("UNKNOWN_QUERY_GROUP");
 
   const queries = (
-    selected.length
-      ? selected.flatMap((group) =>
-          group.queries.map((text) => ({ text, groupId: group.id })),
-        )
-      : (profile.queries ?? []).map((text) => ({ text, groupId: null }))
+    quickQuery
+      ? [{ text: quickQuery, groupId: null }]
+      : selected.length
+        ? selected.flatMap((group) =>
+            group.queries.map((text) => ({ text, groupId: group.id })),
+          )
+        : (profile.queries ?? []).map((text) => ({ text, groupId: null }))
   ).filter((query) => query.text.trim());
   if (!queries.length) throw new GenerationError("NO_QUERIES");
 
