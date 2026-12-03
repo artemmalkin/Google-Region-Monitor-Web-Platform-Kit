@@ -18,6 +18,7 @@ import {
   type Access,
 } from "./security-ui";
 import { ProfileMonitoring, ReportHistory, Tasks } from "./monitoring-ui";
+import { Integration } from "./integration-ui";
 import { Schedules } from "./schedules-ui";
 import "./styles.css";
 
@@ -425,6 +426,13 @@ function Workspace({
           >
             Отчёты
           </button>
+          <button
+            className="secondary"
+            aria-pressed={page === "integration"}
+            onClick={() => setPage("integration")}
+          >
+            API и расходы
+          </button>
           {access?.permissions.includes("admin.schedules.manage") && (
             <button
               className="secondary"
@@ -470,6 +478,9 @@ function Workspace({
       )}
       {page === "tasks" && <Tasks />}
       {page === "reports" && <ReportHistory />}
+      {page === "integration" && access && (
+        <Integration permissions={access.permissions} />
+      )}
       {page === "schedules" && <Schedules />}
       {page === "security" && <Security onSignedOut={onSignedOut} />}
       {page === "admin" && admin && access && <Admin access={access} />}

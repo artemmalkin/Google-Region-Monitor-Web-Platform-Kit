@@ -1,6 +1,9 @@
 import { finishTask, startTask } from "../packages/core/src/tasks";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { reconcileTwoCaptcha } from "../packages/core/src/collection/costs";
+import { twoCaptchaHistory } from "../packages/core/src/collection/provider";
 import type { TestContext } from "node:test";
 import type { PrismaClient } from "@prisma/client";
 import { Queue, QueueEvents, Worker } from "bullmq";
@@ -471,6 +474,389 @@ export async function testCollector(
       );
       assert.equal((await request(direct + "html", "GET", owner)).status, 200);
       assert.equal((await request(direct + "csv", "GET", owner)).status, 403);
+    },
+  );
+  await t.test(
+    "external API scopes, replay, rate limits, revocation and sanitized audit",
+    async () => {
+      const tokenBody = {
+        name: "Test integration",
+        scopes: ["api.reports.read"],
+        expiresInDays: 2,
+      };
+      async function issue(scopes: string[], actor = cookie) {
+        const response = await request("account/api-tokens", "POST", actor, {
+          ...tokenBody,
+          scopes,
+        });
+        assert.equal(response.status, 201);
+        return (await response.json()) as { id: string; token: string };
+      }
+      function external(
+        path: string,
+        token?: string,
+        value?: unknown,
+        key?: string,
+        from?: string,
+      ) {
+        return fetch(base + "/api/v1/" + path, {
+          method: value === undefined ? "GET" : "POST",
+          headers: {
+            ...(token && { Authorization: "Bearer " + token }),
+            ...(from && { Origin: from }),
+            ...(key && { "Idempotency-Key": key }),
+            ...(value !== undefined && { "Content-Type": "application/json" }),
+          },
+          body: value === undefined ? undefined : JSON.stringify(value),
+        });
+      }
+      const read = await issue(["api.reports.read"]);
+      const generated = await issue(["api.reports.generate", "api.tasks.read"]);
+      const replacement = await issue(["api.reports.generate"]);
+      const latestPath = "reports/" + profile.id + "/latest";
+      const generatePath = "reports/" + profile.id + "/generate";
+      const latest = await external(latestPath, read.token);
+      assert.equal(latest.status, 200);
+      const { contentUrl } = (await latest.json()) as { contentUrl: string };
+      assert.match(contentUrl, /^\/api\/v1\/external\/report-versions\//);
+      assert.equal(
+        (await external(contentUrl.slice("/api/v1/".length), read.token))
+          .status,
+        200,
+      );
+      assert.equal(
+        (await external("external/profiles/" + profile.id, read.token)).status,
+        200,
+      );
+      assert.equal((await external(latestPath, generated.token)).status, 403);
+      assert.equal(
+        (await external(generatePath, read.token, {}, "external-replay"))
+          .status,
+        403,
+      );
+      assert.equal(
+        (await external(generatePath, generated.token, {}, undefined)).status,
+        400,
+      );
+      assert.equal(
+        (await external(generatePath, undefined, {}, "external-replay")).status,
+        401,
+      );
+      assert.equal(
+        (
+          await external(
+            generatePath,
+            generated.token,
+            {},
+            "external-replay",
+            "https://example.invalid",
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (await external("account/api-tokens", read.token)).status,
+        401,
+      );
+
+      const list = await request("account/api-tokens", "GET", cookie);
+      assert.equal(list.status, 200);
+      assert.ok(!(await list.text()).includes(read.token));
+      assert.notEqual(
+        (await db.apiToken.findUniqueOrThrow({ where: { id: read.id } }))
+          .tokenHash,
+        read.token,
+      );
+      const payload = { mode: "google_api", maxPages: 9, period: "hour" };
+      const accepted = await external(
+        generatePath,
+        generated.token,
+        payload,
+        "external-replay",
+      );
+      assert.equal(accepted.status, 202);
+      const initial = (await accepted.json()) as {
+        taskId: string;
+        statusUrl: string;
+        deduplicated: boolean;
+      };
+      assert.equal(initial.deduplicated, false);
+      assert.equal(
+        (
+          await external(
+            initial.statusUrl.slice("/api/v1/".length),
+            generated.token,
+          )
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await external(
+            initial.statusUrl.slice("/api/v1/".length),
+            replacement.token,
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await external(
+            generatePath,
+            generated.token,
+            { ...payload, maxPages: 10 },
+            "external-replay",
+          )
+        ).status,
+        409,
+      );
+      assert.ok(await startTask(db, initial.taskId, 1));
+      await finishTask(db, initial.taskId, 1, {
+        kind: "failure",
+        error: "COLLECTION_ERROR",
+      });
+      const replay = await external(
+        generatePath,
+        replacement.token,
+        payload,
+        "external-replay",
+      );
+      assert.equal(replay.status, 202);
+      assert.deepEqual(await replay.json(), initial);
+
+      const viewerCookie = await login({
+        email: "viewer@example.test",
+        password: "example-viewer-password",
+      });
+      assert.equal(
+        (
+          await request("account/api-tokens", "POST", viewerCookie, {
+            ...tokenBody,
+            scopes: ["api.reports.generate"],
+          })
+        ).status,
+        403,
+      );
+      const viewerToken = await issue(["api.reports.read"], viewerCookie);
+      const viewer = await db.user.findUniqueOrThrow({
+        where: { email: "viewer@example.test" },
+      });
+      assert.equal(
+        (
+          await request(
+            "admin/users/" + viewer.id + "/permission",
+            "PUT",
+            cookie,
+            {
+              permission: "reports.view",
+              profileId: profile.id,
+              effect: "DENY",
+            },
+          )
+        ).status,
+        204,
+      );
+      assert.equal((await external(latestPath, viewerToken.token)).status, 403);
+      assert.equal(
+        (
+          await request("admin/users/" + viewer.id, "PATCH", cookie, {
+            status: "BLOCKED",
+          })
+        ).status,
+        200,
+      );
+      assert.ok(
+        (await db.apiToken.findUniqueOrThrow({ where: { id: viewerToken.id } }))
+          .revokedAt,
+      );
+      assert.equal((await external(latestPath, viewerToken.token)).status, 401);
+
+      const limited = await issue(["api.reports.read"]);
+      for (let index = 0; index < 60; index++) {
+        const response = await external(latestPath, limited.token);
+        assert.equal(response.status, 200);
+        await response.arrayBuffer();
+      }
+      const throttled = await external(latestPath, limited.token);
+      assert.equal(throttled.status, 429);
+      assert.equal(throttled.headers.get("retry-after"), "60");
+
+      const revoked = await request(
+        "account/api-tokens/" + read.id,
+        "DELETE",
+        cookie,
+      );
+      assert.equal(revoked.status, 204);
+      assert.equal((await external(latestPath, read.token)).status, 401);
+      await db.apiToken.update({
+        where: { id: replacement.id },
+        data: { expiresAt: new Date(0) },
+      });
+      assert.equal(
+        (
+          await external(
+            generatePath,
+            replacement.token,
+            payload,
+            "external-replay",
+          )
+        ).status,
+        401,
+      );
+
+      const catalog = await external(
+        latestPath + "?test=secret-value",
+        limited.token,
+      );
+      const requestId = catalog.headers.get("x-request-id")!;
+      let audit = await db.apiRequestLog.findUnique({ where: { requestId } });
+      for (let attempt = 0; !audit && attempt < 20; attempt++) {
+        await delay(20);
+        audit = await db.apiRequestLog.findUnique({ where: { requestId } });
+      }
+      assert.equal(audit?.statusCode, 429);
+      assert.equal(audit?.pathTemplate, "/api/v1/reports/:profileId/latest");
+      assert.equal(audit?.apiTokenId, limited.id);
+      assert.ok(!JSON.stringify(audit).includes("secret-value"));
+    },
+  );
+
+  await t.test(
+    "provider costs reconcile by reference and keep attribution, estimates and unknowns separate",
+    async () => {
+      const actor = await db.user.findUniqueOrThrow({
+        where: { email: root.email },
+      });
+      const own = await db.task.findFirstOrThrow({
+        where: {
+          initiatedById: actor.id,
+          requests: { some: { key: "external:external-replay" } },
+        },
+      });
+      const jobForSchedule = await db.task.findFirstOrThrow({
+        where: { type: "SCHEDULED_REPORT" },
+      });
+      const premium = await login({
+        email: "premium-monitoring@example.test",
+        password: "fixture-premium-secret",
+      });
+      await db.collectionOperation.createMany({
+        data: [
+          {
+            taskId: own.id,
+            position: 0,
+            status: "DONE",
+            spec: { source: "web" },
+            providerRef: "cost-paid-web",
+            estimatedAmount: "0.5",
+          },
+          {
+            taskId: own.id,
+            position: 1,
+            status: "DONE",
+            spec: { source: "news" },
+            providerRef: "cost-paid-news",
+          },
+          {
+            taskId: own.id,
+            position: 2,
+            status: "UNKNOWN",
+            spec: { source: "scrape" },
+          },
+          {
+            taskId: own.id,
+            position: 3,
+            status: "DONE",
+            spec: { source: "scrape" },
+            providerRef: "cost-estimate-only",
+            estimatedAmount: "0.0045",
+          },
+          {
+            taskId: jobForSchedule.id,
+            position: 99,
+            status: "DONE",
+            spec: { source: "scrape" },
+            providerRef: "cost-system-scrape",
+          },
+        ],
+      });
+      let calls = 0;
+      const history: Parameters<typeof twoCaptchaHistory>[4] = async (
+        target,
+        options,
+      ) => {
+        calls++;
+        const url = new URL(String(target));
+        assert.equal(
+          url.origin + url.pathname,
+          "https://scraper.2captcha.com/task_history",
+        );
+        assert.equal(options?.method, undefined);
+        assert.equal(
+          new Headers(options?.headers).get("authorization"),
+          "Bearer " + secret,
+        );
+        assert.equal(url.searchParams.get("offset"), "0");
+        return Response.json(
+          url.searchParams.get("task_type") === "scrape"
+            ? [
+                {
+                  response_id: "cost-system-scrape",
+                  status: "done",
+                  price: 0.0000001,
+                },
+                {
+                  response_id: "cost-estimate-only",
+                  status: "done",
+                  price: null,
+                },
+                { response_id: "cost-paid-news", status: "done", price: "99" },
+              ]
+            : [
+                {
+                  response_id: "cost-paid-web",
+                  status: "done",
+                  price: "0.00101",
+                },
+                { response_id: "cost-paid-news", status: "done", price: 0 },
+                {
+                  response_id: "foreign-provider-ref",
+                  status: "done",
+                  price: 999,
+                },
+              ],
+        );
+      };
+      const fetchHistory: Parameters<typeof reconcileTwoCaptcha>[3] = (
+        key,
+        type,
+        offset,
+        limit,
+      ) => twoCaptchaHistory(key, type, offset, limit, history);
+      const synced = await reconcileTwoCaptcha(db, secret, 0, fetchHistory);
+      assert.deepEqual(synced, { confirmed: 3, unavailableTypes: 0 });
+      assert.equal(
+        (await reconcileTwoCaptcha(db, secret, 0, fetchHistory)).confirmed,
+        0,
+      );
+      assert.equal(calls, 4);
+      const summary = await request("account/usage", "GET", cookie);
+      assert.equal(summary.status, 200);
+      const ownCosts = (await summary.json()).costs;
+      assert.equal(ownCosts.actual, "0.00101");
+      assert.equal(ownCosts.actualCount, 2);
+      assert.equal(ownCosts.currency, "USD");
+      assert.equal(ownCosts.estimated, "0.0045");
+      assert.ok(ownCosts.unknownCount > 0);
+      const all = await request("admin/costs", "GET", cookie);
+      assert.equal(all.status, 200);
+      const totals = await all.json();
+      assert.equal(totals.actual, "0.0010101");
+      assert.equal(totals.system.actual, "0.0000001");
+      assert.equal((await request("admin/costs", "GET", premium)).status, 403);
+      const otherUsage = await request("account/usage", "GET", premium);
+      assert.equal(otherUsage.status, 200);
+      assert.equal((await otherUsage.json()).costs.actual, null);
     },
   );
 }

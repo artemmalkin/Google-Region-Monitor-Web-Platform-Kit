@@ -10,17 +10,26 @@ export async function readAccess(
   db: Prisma.TransactionClient,
   userId: string,
   sessionId?: string,
+  apiTokenId?: string,
 ) {
+  const activeCredential = { revokedAt: null, expiresAt: { gt: new Date() } };
   const account = await db.user.findFirst({
     where: {
       id: userId,
       status: "ACTIVE",
+      apiTokens: apiTokenId
+        ? {
+            some: {
+              id: apiTokenId,
+              ...activeCredential,
+            },
+          }
+        : undefined,
       sessions: sessionId
         ? {
             some: {
               id: sessionId,
-              revokedAt: null,
-              expiresAt: { gt: new Date() },
+              ...activeCredential,
             },
           }
         : undefined,

@@ -4,7 +4,7 @@
 
 ## Запуск на Windows и Linux
 
-Нужны Docker Desktop с WSL 2 на Windows или Docker Engine с Compose на Linux. На MacBook Air 2017 проект можно редактировать в VS Code, а контейнеры и проверки запускать на Windows или удалённом Linux.
+Нужны Docker Desktop с WSL 2 на Windows или Docker Engine с Compose на Linux. Для локального запуска на MacBook Air 13″ 2017 с VS Code используйте [инструкцию для виртуальной машины Debian](deployment/01_MAC_DEVELOPMENT_RU.md).
 
 Создайте локальный .env из .env.example. Запишите в POSTGRES_PASSWORD случайное значение из 48 шестнадцатеричных символов. Формат нужен, потому что Compose подставляет значение в URL PostgreSQL.
 
@@ -47,7 +47,7 @@ API применяет миграции при запуске. Worker и Nginx �
 
 Loopback по умолчанию подходит для проверки с самого хоста. При смене порта или hostname измените APP_BASE_URL так, чтобы он совпадал с адресом браузера. Для HTTPS cookie автоматически получает Secure. Для доступа с других устройств применяется отдельный HTTPS reverse proxy или защищённая сеть согласно инструкции запуска. Встроенный Nginx рассчитан на проксирование к API из того же origin. При внешнем proxy понадобится настроить передачу IP доверенным способом перед эксплуатацией.
 
-Инструкции из пакета — [разработка на Mac](deployment/01_MAC_DEVELOPMENT_RU.md), [запуск на Windows](deployment/02_WINDOWS_RUN_SERVER_RU.md) и [доступ пользователей](deployment/03_USER_ACCESS_AND_GO_LIVE_RU.md). Команды и порты текущего среза приведены в этом README.
+Дополнительные инструкции по [запуску на Windows](deployment/02_WINDOWS_RUN_SERVER_RU.md) и [доступу пользователей](deployment/03_USER_ACCESS_AND_GO_LIVE_RU.md).
 
 ## Работа с доступом и профилями
 
@@ -73,6 +73,49 @@ Loopback по умолчанию подходит для проверки с с�
 На карточке профиля выберите «Приватный одноразовый поиск», введите запрос и поставьте его в очередь. Требуется право `reports.generate_custom_query`. Сбор использует регион, языки и доменные фильтры текущей ревизии профиля. Запрос и результат принадлежат инициатору и доступны администраторам с правом `reports.view_all` и доступом к профилю. Дедупликация действует внутри аккаунта. Ревизия и последний успешный отчёт профиля сохраняются отдельно.
 
 Раздел «Отчёты» содержит доступные версии обычных и личных отчётов с разбивкой по страницам. CSV содержит одну строку на ссылку и контекст обнаружения, с указанием источника, запроса, группы и страницы. JSON сохраняет структуру отчёта.
+
+## Внешний API и расходы
+
+В разделе «API и расходы» создайте токен с нужными разрешениями. Скопируйте его при создании. В PostgreSQL хранится хеш. Отзыв и истечение срока действия закрывают доступ. При блокировке аккаунта отзываются его токены. Операции проверяют разрешения токена и актуальные права владельца, включая ограничения профиля.
+
+Пути ниже начинаются с `/api/v1`. Внешние клиенты передают `Authorization: Bearer …`. Используйте HTTPS, кроме локальной проверки через loopback.
+
+| Метод и путь | Разрешение токена |
+|---|---|
+| `GET /external/profiles` и `GET /external/profiles/:id` | `api.reports.read` |
+| `GET /reports/:profileId/latest` | `api.reports.read`, возвращает последний успешный отчёт или HTTP 404 |
+| `GET /external/report-versions/:id` | `api.reports.read`, HTML по защищённому `contentUrl` из предыдущего ответа |
+| `POST /reports/:profileId/generate` | `api.reports.generate`, возвращает HTTP 202 |
+| `GET /external/tasks/:id` | `api.tasks.read`, путь в `statusUrl` |
+| `POST /external/tasks/:id/cancel` | `api.reports.generate` и право на отмену самого задания |
+
+Браузерный сеанс используется для `GET/POST /account/api-tokens`, `DELETE /account/api-tokens/:id` и `GET /account/usage`. Полная сводка расходов доступна через `GET /admin/costs`, журнал внешних запросов через `GET /admin/api-requests`. Ограничение для Bearer API составляет 60 запросов в минуту на токен и 240 на IP. При превышении возвращается HTTP 429 с `Retry-After`. Журнал хранит шаблон маршрута, статус, длительность и идентификаторы. Заголовки, строка запроса и тело в журнал не записываются.
+
+Отправка генерации требует `Idempotency-Key` из 8–128 символов `A–Z a–z 0–9 . _ -`. Повтор в рамках того же аккаунта возвращает первоначальный ответ HTTP 202 даже после смены статуса или ротации токена. Новое нормализованное тело с тем же ключом возвращает HTTP 409. Текущий статус проверяйте через `statusUrl`. Ключ для нового запуска создавайте отдельно.
+
+```bash
+read -r -s GRM_API_TOKEN
+curl --fail-with-body --header "Authorization: Bearer $GRM_API_TOKEN" \
+  http://localhost:8080/api/v1/reports/argentina/latest
+curl --fail-with-body --request POST \
+  --header "Authorization: Bearer $GRM_API_TOKEN" \
+  --header 'Idempotency-Key: demo-generation-001' \
+  --header 'Content-Type: application/json' \
+  --data '{"mode":"google_api","searchType":"web","maxPages":1}' \
+  http://localhost:8080/api/v1/reports/argentina/generate
+unset GRM_API_TOKEN
+```
+
+Сверка расходов выполняется на сервере в Worker. Она читает только историю 2Captcha и обновляет суммы для операций с совпадающими идентификаторами провайдера.
+
+```bash
+docker compose exec worker npm run costs:reconcile
+docker compose exec worker npm run costs:reconcile -- 1000
+```
+
+Второй пример проверяет предыдущую часть истории. За один прогон просматривается до 1000 записей каждого типа, начиная с указанного смещения. Повторный запуск безопасен. Если история одного типа недоступна, импорт другого сохраняется, а команда завершится с ненулевым кодом.
+
+Подтверждённые суммы берутся из `price` завершённых записей истории и хранятся десятичными числами в USD. `TWO_CAPTCHA_ESTIMATED_GOOGLE_USD` и `TWO_CAPTCHA_ESTIMATED_SCRAPE_USD` позволяют отдельно задать оценку в USD за операцию. Оценка учитывается до появления подтверждения. Без подтверждения и оценки операция учитывается как неизвестная стоимость. Суммы начисляются инициатору задания либо системе при запуске по расписанию. [Документация истории 2Captcha](https://2captcha.com/scraper/scraper-api/api#9-task-history)
 
 ## Включение сбора
 
@@ -100,4 +143,4 @@ npm run test:extension
 
 Для Vite в режиме разработки установите APP_BASE_URL в http://localhost:5173, задайте DATABASE_URL и REDIS_URL и соберите сервер через `npm run build:server`. Запустите `npm run start:api` и `npm run dev:web` в разных терминалах. По умолчанию Vite пересылает API-запросы на порт 3000, значение GRM_DEV_API_URL позволяет заменить адрес.
 
-Подробности находятся в [аудите расширения](SOURCE_FEATURE_MATRIX.md), [архитектуре](ARCHITECTURE.md), [плане](IMPLEMENTATION_PLAN.md) и [открытых решениях](OPEN_DECISIONS.md). Следующий этап включает API-токены, внешний API и учёт подтверждённых расходов.
+Подробности находятся в [аудите расширения](SOURCE_FEATURE_MATRIX.md), [архитектуре](ARCHITECTURE.md), [плане](IMPLEMENTATION_PLAN.md) и [открытых решениях](OPEN_DECISIONS.md). Следующий этап охватывает эксплуатацию, присутствие и проверку восстановления из резервной копии.

@@ -20,6 +20,7 @@ import {
 } from "./store";
 
 type Settings = {
+  estimates?: import("./costs").Estimates;
   concurrency: number;
   maxOperations: number;
   searchTypes: string[];
@@ -166,7 +167,7 @@ export function createCollectionProcessor(
           });
           return;
         }
-        await savePlan(db, claim, plan);
+        await savePlan(db, claim, plan, settings.estimates);
       }
 
       while (await renewCollection(db, claim)) {

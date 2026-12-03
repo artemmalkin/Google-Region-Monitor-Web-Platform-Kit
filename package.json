@@ -26,7 +26,8 @@
     "admin:create": "node --env-file-if-exists=.env dist/apps/api/src/create-admin.js",
     "start:api": "node --env-file-if-exists=.env dist/apps/api/src/main.js",
     "start:worker": "node --env-file-if-exists=.env dist/apps/worker/src/main.js",
-    "dev:web": "npm run dev --workspace @grm/web"
+    "dev:web": "npm run dev --workspace @grm/web",
+    "costs:reconcile": "node --env-file-if-exists=.env dist/apps/worker/src/reconcile-costs.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",

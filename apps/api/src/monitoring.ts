@@ -53,7 +53,7 @@ import { readProfile } from "./profiles";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
 
-const keySchema = z.string().regex(/^[A-Za-z0-9._-]{8,128}$/);
+export const keySchema = z.string().regex(/^[A-Za-z0-9._-]{8,128}$/);
 
 const taskView = {
   id: true,
@@ -176,12 +176,18 @@ const quickQueryBody = generationOptions
 
 const storedOptions = z.object(generationOptions.shape);
 
+type MonitoringActor = {
+  account: { id: string };
+  sessionId?: string;
+  apiTokenId?: string;
+};
+
 @Injectable()
 export class MonitoringService {
   constructor(private readonly runtime: Runtime) {}
 
   private mutate<T>(
-    request: SessionRequest,
+    request: MonitoringActor,
     operation: (tx: Prisma.TransactionClient, access: Access) => Promise<T>,
   ) {
     return this.runtime.database.$transaction(async (tx) => {
@@ -192,6 +198,7 @@ export class MonitoringService {
         tx,
         request.account.id,
         request.sessionId,
+        request.apiTokenId,
       );
       return operation(tx, access);
     });
@@ -208,7 +215,7 @@ export class MonitoringService {
   }
 
   generate(
-    request: SessionRequest,
+    request: MonitoringActor,
     id: string,
     key: string,
     body: z.infer<typeof generationOptions>,
@@ -219,6 +226,7 @@ export class MonitoringService {
       const profile = await visibleProfile(tx, access, userId, id);
       if (!profile.isActive) throw new ConflictException();
       const scope = "profile:" + id;
+      if (request.apiTokenId) access.require("api.reports.generate", scope);
       const options = normalizedOptions(body);
       this.checkProvider(options);
       requireGeneration(access, id, options, quickQuery !== undefined);
@@ -232,7 +240,8 @@ export class MonitoringService {
         },
       });
 
-      return submitProfile(tx, {
+      const storageKey = request.apiTokenId ? "external:" + key : key;
+      const result = await submitProfile(tx, {
         ...(quickQuery === undefined
           ? {}
           : { quickQuery, initiatedById: userId }),
@@ -244,7 +253,7 @@ export class MonitoringService {
         priority: access.allows("tasks.view_all", scope) ? 1 : 5,
         now: new Date(),
         idempotency: {
-          key,
+          key: storageKey,
           intent: hashGeneration([
             id,
             options,
@@ -253,6 +262,20 @@ export class MonitoringService {
           ]),
         },
       });
+      if (!request.apiTokenId) return result;
+      const where = { userId_key: { userId, key: storageKey } };
+      const stored = await tx.taskRequest.findUniqueOrThrow({
+        where,
+        select: { response: true },
+      });
+      if (stored.response !== null) return stored.response;
+      const response = {
+        success: true,
+        ...result,
+        statusUrl: "/api/v1/external/tasks/" + result.taskId,
+      };
+      await tx.taskRequest.update({ where, data: { response } });
+      return response;
     });
   }
 
@@ -284,10 +307,15 @@ export class MonitoringService {
     }));
   }
 
-  async task(request: SessionRequest, id: string) {
+  async task(request: MonitoringActor, id: string) {
     const db = this.runtime.database;
     const userId = request.account.id;
-    const access = await readAccess(db, userId, request.sessionId);
+    const access = await readAccess(
+      db,
+      userId,
+      request.sessionId,
+      request.apiTokenId,
+    );
     const task = await db.task.findUnique({
       where: { id },
       select: {
@@ -308,10 +336,14 @@ export class MonitoringService {
       }))
     )
       throw new NotFoundException();
+    if (request.apiTokenId) {
+      access.require("api.tasks.read", "profile:" + task.profileId);
+      if (task.type === "CUSTOM_QUERY") throw new NotFoundException();
+    }
     return { ...task, profile: { name: task.profile.name } };
   }
 
-  cancel(request: SessionRequest, id: string) {
+  cancel(request: MonitoringActor, id: string) {
     return this.mutate(request, async (tx, access) => {
       const userId = request.account.id;
       const task = await tx.task.findUnique({
@@ -327,6 +359,10 @@ export class MonitoringService {
         }))
       )
         throw new NotFoundException();
+      if (request.apiTokenId) {
+        if (task.type === "CUSTOM_QUERY") throw new NotFoundException();
+        access.require("api.reports.generate", "profile:" + task.profileId);
+      }
       if (!cancellationAllowed(access, userId, task))
         throw new ForbiddenException();
       const result = await cancelTask(tx, task);
@@ -375,12 +411,18 @@ export class MonitoringService {
     });
   }
 
-  async reports(request: SessionRequest, id: string) {
+  async reports(request: MonitoringActor, id: string) {
     const db = this.runtime.database;
     const userId = request.account.id;
-    const access = await readAccess(db, userId, request.sessionId);
+    const access = await readAccess(
+      db,
+      userId,
+      request.sessionId,
+      request.apiTokenId,
+    );
     await visibleProfile(db, access, userId, id);
     access.require("reports.view", "profile:" + id);
+    if (request.apiTokenId) access.require("api.reports.read", "profile:" + id);
     const report = await db.report.findUnique({
       where: { key: "profile:" + id },
       select: {
@@ -420,6 +462,49 @@ export class MonitoringService {
         ? withHtml(report.latestSuccessfulVersion)
         : null,
       versions: report?.versions.map(withHtml) ?? [],
+    };
+  }
+
+  async externalProfiles(request: MonitoringActor, id?: string) {
+    const db = this.runtime.database;
+    const userId = request.account.id;
+    const access = await readAccess(
+      db,
+      userId,
+      request.sessionId,
+      request.apiTokenId,
+    );
+    const profiles = await db.profile.findMany({
+      where: { id },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    });
+    const data = profiles
+      .filter(
+        (profile) =>
+          readProfile(access, profile, userId) &&
+          access.allows("api.reports.read", "profile:" + profile.id),
+      )
+      .map(({ id, name, profileType, currentRevision, isActive }) => ({
+        id,
+        name,
+        type: profileType,
+        revision: currentRevision,
+        isActive,
+      }));
+    if (!id) return data;
+    if (!data.length) throw new NotFoundException();
+    return data[0];
+  }
+
+  async externalLatest(request: MonitoringActor, id: string) {
+    const { latest } = await this.reports(request, id);
+    if (!latest) throw new NotFoundException();
+    return {
+      profileId: id,
+      report: latest,
+      contentUrl: latest.hasHtml
+        ? "/api/v1/external/report-versions/" + latest.id
+        : null,
     };
   }
 
@@ -506,14 +591,19 @@ export class MonitoringService {
   }
 
   async versionContent(
-    request: SessionRequest,
+    request: MonitoringActor,
     id: string,
     format: "html" | "json" | "csv",
     download: boolean,
   ) {
     const db = this.runtime.database;
     const userId = request.account.id;
-    const access = await readAccess(db, userId, request.sessionId);
+    const access = await readAccess(
+      db,
+      userId,
+      request.sessionId,
+      request.apiTokenId,
+    );
     const version = await db.reportVersion.findUnique({
       where: { id },
       include: { task: { include: { profile: true } } },
@@ -529,6 +619,10 @@ export class MonitoringService {
         !access.allows("reports.view_all", scope))
     )
       throw new NotFoundException();
+    if (request.apiTokenId) {
+      if (task.type === "CUSTOM_QUERY") throw new NotFoundException();
+      access.require("api.reports.read", scope);
+    }
     if (download || format !== "html") access.require("reports.export", scope);
     if (format === "html" && version.html) return version.html;
     if (format === "json" && version.content !== null)

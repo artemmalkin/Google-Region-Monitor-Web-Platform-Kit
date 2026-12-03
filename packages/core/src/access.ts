@@ -1,6 +1,11 @@
 import type { Prisma } from "@prisma/client";
 
 export const permissionCatalog = {
+  "api.tokens.manage_self": "Управление собственными токенами API",
+  "api.tasks.read": "Просмотр заданий через внешний API",
+  "api.reports.read": "Чтение отчётов через внешний API",
+  "api.reports.generate": "Генерация через внешний API",
+  "admin.costs.view": "Просмотр всех расходов",
   "profiles.view": "Просмотр профилей",
   "profiles.create_custom": "Создание личных профилей",
   "profiles.edit_custom": "Изменение личных профилей",
@@ -54,6 +59,9 @@ export const personalProfileKeys: PermissionKey[] = [
   "profiles.create_custom",
   "profiles.edit_custom",
   "reports.view",
+  "api.reports.read",
+  "api.tokens.manage_self",
+  "api.tasks.read",
   "reports.export",
   "tasks.view_own",
 ];
@@ -63,6 +71,7 @@ const premiumKeys = permissionKeys.filter(
     key.startsWith("collection.") ||
     key === "tasks.cancel_own" ||
     key === "reports.generate_profile" ||
+    key === "api.reports.generate" ||
     key === "reports.generate_custom_query",
 );
 

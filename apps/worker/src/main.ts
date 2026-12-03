@@ -106,6 +106,10 @@ async function main() {
           searchTypes: config.TWO_CAPTCHA_GOOGLE_TYPES,
           withAi: config.TWO_CAPTCHA_WITH_AI,
           secret: config.TWO_CAPTCHA_API_KEY,
+          estimates: {
+            google: config.TWO_CAPTCHA_ESTIMATED_GOOGLE_USD,
+            scrape: config.TWO_CAPTCHA_ESTIMATED_SCRAPE_USD,
+          },
         },
       )
     : null;

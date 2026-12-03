@@ -1,127 +1,78 @@
-# Инструкция: разработка на MacBook Air 13-inch 2017
+# Запуск на MacBook Air 13″ 2017 с Visual Studio Code
 
-## 1. Важное ограничение именно этой модели
+Apple указывает macOS Monterey как последнюю официально совместимую систему для MacBook Air 13″ 2017. Для локального запуска используйте виртуальную машину Debian x86-64. VS Code, Docker Engine, Node.js и сервисы будут работать в Linux на вашем Mac. Редактор открывает файлы внутри виртуальной машины. [Модели MacBook Air и совместимость macOS](https://support.apple.com/en-us/102869)
 
-По официальной таблице Apple MacBook Air (13-inch, 2017; Model Identifier `MacBookAir7,2`) максимально совместим с **macOS Monterey**. Docker Desktop for Mac в актуальной документации поддерживает только текущий крупный выпуск macOS и два предыдущих. Поэтому нельзя рассчитывать, что актуальный Docker Desktop будет официально поддерживаться на этом Mac. Visual Studio Code также ограничивает поддержку версиями macOS, для которых Apple выпускает обновления безопасности; последняя совместимая с ноутбуком Monterey может оказаться слишком старой для последнего VS Code.
+## 1. Создать виртуальную машину
 
-**Рекомендуемая схема:** Mac — редактор, Git и работа с Claude Code; Docker, PostgreSQL, Redis и полное интеграционное тестирование — на Windows-ноутбуке. Позже Windows заменяется Linux-сервером.
+1. В терминале macOS выполните `sw_vers` и `uname -m`. Для этого ноутбука ожидается `x86_64`.
+2. Установите UTM для macOS с официального сайта. В UTM выберите **Create a New Virtual Machine → Virtualize → Linux** и подключите установочный ISO Debian **amd64**. Для начала выделите 2 процессора, 4 ГБ памяти и 35–40 ГБ на виртуальном диске. Оставьте сетевой режим **Shared Network**. [Установка UTM](https://docs.getutm.app/installation/macos/) · [Установочные образы Debian](https://www.debian.org/distrib/)
+3. В установщике Debian выберите среду **Xfce**, стандартные системные утилиты и **SSH server** для переноса ZIP и доступа из браузера macOS. Оставьте пароль root пустым, чтобы первый обычный пользователь получил доступ к `sudo`. Запомните его имя. После установки извлеките ISO в настройках VM и загрузитесь с виртуального диска.
 
-Официальные страницы:
-- Apple model support: https://support.apple.com/en-us/102869
-- Docker Desktop Mac requirements: https://docs.docker.com/desktop/setup/install/mac-install/
-- VS Code requirements: https://code.visualstudio.com/docs/supporting/requirements
+## 2. Установить инструменты в Debian
 
-## 2. Проверить macOS и процессор
-
-Откройте **Applications → Utilities → Terminal** и выполните:
+Откройте браузер Xfce и скачайте **Linux .deb x64** для Visual Studio Code. В терминале Debian перейдите в каталог загрузок и выполните `sudo apt install ./code_…_amd64.deb`, подставив полное имя скачанного файла. Установите Git, curl, unzip и OpenSSL командой ниже. [Скачать Visual Studio Code](https://code.visualstudio.com/Download)
 
 ```bash
-sw_vers
-uname -m
-system_profiler SPHardwareDataType
+sudo apt update
+sudo apt install git curl unzip openssl
 ```
 
-Для MacBook Air 2017 ожидается Intel `x86_64`. Запишите версию macOS и объём RAM.
-
-## 3. Установить/проверить Git
+По инструкции Docker добавьте официальный репозиторий APT и установите Docker Engine, Buildx и Compose plugin. Для запуска команд от обычного пользователя можно добавить его в группу `docker` и заново войти в сеанс Debian. Группа `docker` даёт полномочия уровня root внутри этой VM. [Docker Engine для Debian](https://docs.docker.com/engine/install/debian/) · [Доступ к Docker без sudo](https://docs.docker.com/engine/install/linux-postinstall/)
 
 ```bash
-git --version
+sudo usermod -aG docker "$(id -un)"
 ```
 
-Если Git отсутствует, установите Apple Command Line Tools:
+После повторного входа проверьте `docker info` и `docker compose version`. Для следующих шагов отдельная установка Node.js в Debian не требуется. Версия Node зафиксирована в Dockerfile и `.nvmrc`.
+
+## 3. Открыть и запустить проект
+
+Если проект уже находится в вашем GitHub, клонируйте свой репозиторий в Debian. Для переноса ZIP узнайте IPv4 виртуальной машины командой `hostname -I` в Debian. В терминале macOS выполните команду, подставив путь к архиву, имя пользователя и адрес VM:
 
 ```bash
-xcode-select --install
+scp "/путь/к/архиву.zip" user@VM_IP:~/grm.zip
 ```
 
-После установки снова проверьте `git --version`.
+В терминале Debian распакуйте архив командой `unzip ~/grm.zip -d ~/projects`. В VS Code выберите **File → Open Folder** и откройте папку, в которой лежит `docker-compose.yml`. Затем выберите **Terminal → New Terminal**.
 
-Настройте Git (используйте свои имя и email):
+При первом запуске создайте файл окружения. В существующей установке сохраните текущий `.env` и пароль базы данных.
 
 ```bash
-git config --global user.name "Your Name"
-git config --global user.email "your-email@example.com"
-git config --global init.defaultBranch main
+cp -n .env.example .env
+openssl rand -hex 24
 ```
 
-Для GitHub предпочтителен SSH-ключ или официальный GitHub credential manager/безопасная авторизация. Не вставляйте Personal Access Token в исходники или URL репозитория.
-
-## 4. Visual Studio Code
-
-1. Откройте официальную страницу: https://code.visualstudio.com/Download
-2. Проверьте раздел требований для macOS.
-3. Если текущая версия не поддерживает macOS Monterey, не пытайтесь обходить системные проверки случайными модификациями. Используйте совместимую архивную версию VS Code из официального архива Microsoft, если она доступна и подходит для вашей системы, либо работайте на актуальном редакторе/IDE на удалённом Windows/Linux-хосте.
-4. Учитывайте, что старая версия VS Code может не получать исправления безопасности и обновления расширений. Не открывайте ей недоверенные проекты.
-5. После установки откройте папку проекта через **File → Open Folder**. Если доступна команда `code`, можно выполнить `code .`.
-
-Рекомендуемые расширения для совместимой версии VS Code:
-- ESLint;
-- Prettier;
-- Prisma;
-- Docker (только для просмотра/удалённой работы, если поддерживается);
-- GitLens (по желанию);
-- Remote - SSH (только если версия расширения совместима с VS Code на Monterey).
-
-## 5. Получить проект из GitHub
-
-Когда Claude Code создаст новый репозиторий и владелец отправит его в GitHub:
+В VS Code откройте `.env` и вставьте выведенное значение в `POSTGRES_PASSWORD`. Для локальной проверки оставьте `GRM_BIND_HOST=127.0.0.1`, `GRM_WEB_PORT=8080`, `APP_BASE_URL=http://localhost:8080` и `COLLECTION_ENABLED=false`. После сохранения выполните:
 
 ```bash
-mkdir -p ~/Projects
-cd ~/Projects
-git clone <YOUR_GITHUB_REPOSITORY_URL>
-cd <REPOSITORY_FOLDER>
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose exec api npm run profiles:import
+docker compose exec api npm run admin:create
+curl --fail http://localhost:8080/ready
 ```
 
-Открыть в VS Code:
+Команда `admin:create` на пустой базе запрашивает email, имя и пароль от 15 символов. В браузере Debian откройте `http://localhost:8080` и войдите. После импорта проверьте, что в каталоге есть 19 стандартных профилей.
+
+## 4. Открыть приложение в браузере macOS
+
+Если в Debian установлен SSH server, в терминале Debian выполните `hostname -I` и возьмите IPv4-адрес виртуальной машины. В терминале macOS подставьте имя Linux-пользователя и этот адрес:
 
 ```bash
-code .
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:8080 user@VM_IP
 ```
 
-Если `code` не найден, используйте File → Open Folder и укажите папку репозитория.
+Пока команда работает, откройте `http://localhost:8080` в браузере macOS. Если порт 8080 уже занят на Mac, выберите свободный порт и используйте его в `GRM_WEB_PORT`, `APP_BASE_URL` и обеих частях параметра `-L`. Примените изменения командой `docker compose up -d --wait` в Debian.
 
-Для последующих обновлений:
+## 5. Повседневные команды в VS Code
 
 ```bash
-git status
-git pull
+docker compose ps
+docker compose logs -f api worker
+docker compose up -d --build --wait
+docker compose stop
 ```
 
-Для отправки своих изменений — работать в отдельной ветке, commit и push. Не помещать `.env`, дампы БД, отчёты пользователей и секреты в Git.
+После правок выполняйте сборку командой `docker compose up -d --build --wait`. Если `/ready` сообщает об ошибке, посмотрите логи `api`, `postgres` и `redis`. Для работы с GitHub применяйте SSH-ключ или безопасную авторизацию и храните `.env` за пределами коммитов.
 
-## 6. Роль Mac в запуске проекта
-
-На этом Mac рекомендуется выполнять:
-- редактирование TypeScript/React/NestJS;
-- работу с Markdown-документацией;
-- Git commit/push/pull;
-- просмотр тестов и результатов CI;
-- анализ Claude Code.
-
-Полный backend stack лучше запускать на Windows-ноутбуке, пока не проверена совместимость актуальных контейнерных инструментов с macOS Monterey.
-
-## 7. Запуск тестов на Windows удалённо
-
-Простой вариант:
-1. На Mac изменить код.
-2. Выполнить `git add`, `git commit`, `git push`.
-3. На Windows выполнить `git pull`.
-4. Пересобрать контейнеры командой из Windows-инструкции.
-5. Смотреть результаты тестов в терминале Windows или GitHub Actions.
-
-Более продвинутый вариант — Remote SSH в VS Code к Windows или Linux хосту. Для этого на удалённом компьютере нужен SSH server, а совместимость Remote SSH с установленной версией VS Code на Mac следует проверить отдельно.
-
-## 8. Если хочется запускать Node.js на Mac
-
-Новая система проектируется так, чтобы Node.js и зависимости работали внутри контейнеров. Поэтому для базовой разработки устанавливать Node.js на Mac необязательно.
-
-Если нужно запускать только lint/typecheck/unit tests локально, Claude Code должен указать зафиксированную версию Node.js и package manager в `.nvmrc`/`package.json`/lock-файле. Устанавливать Node можно с официального сайта https://nodejs.org/en/download, но сначала убедитесь, что выбранная версия поддерживает macOS и архитектуру Intel данного ноутбука.
-
-## 9. Чего не делать на Mac
-
-- Не пытаться сделать Monterey production-сервером.
-- Не хранить production `.env` в GitHub.
-- Не запускать одновременно тяжёлые сборки и несколько тестовых контейнеров, если RAM ограничена.
-- Не считать локальное редактирование доказательством успешного развёртывания на Windows/Linux.
+Если локальная VM слишком медленна, используйте те же команды Compose на Windows или Linux и редактируйте исходники через VS Code. Сценарий с Linux VM описан для указанной модели и физический MacBook в проверках не использовался.

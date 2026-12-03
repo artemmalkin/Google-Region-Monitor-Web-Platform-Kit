@@ -6,6 +6,7 @@ import {
   taskLock,
   type Outcome,
 } from "../tasks";
+import type { Estimates } from "./costs";
 import type { Operation } from "./plan";
 
 const leaseMs = 90_000;
@@ -94,6 +95,7 @@ export async function savePlan(
   db: PrismaClient,
   claim: Claim,
   plan: Operation[],
+  estimates?: Estimates,
 ) {
   return collectionTransaction(db, claim, async (tx) => {
     await tx.collectionOperation.createMany({
@@ -101,6 +103,8 @@ export async function savePlan(
         taskId: claim.taskId,
         position,
         spec,
+        estimatedAmount:
+          spec.source === "scrape" ? estimates?.scrape : estimates?.google,
       })),
       skipDuplicates: true,
     });

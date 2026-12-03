@@ -310,6 +310,10 @@ export class AdminService {
           where: { userId: id, revokedAt: null },
           data: { revokedAt: now },
         });
+        await tx.apiToken.updateMany({
+          where: { userId: id, revokedAt: null },
+          data: { revokedAt: now },
+        });
         await tx.invitation.updateMany({
           where: { userId: id, usedAt: null, revokedAt: null },
           data: { revokedAt: now },
@@ -410,6 +414,9 @@ export class AdminService {
               "reports.view",
               "reports.generate_profile",
               "reports.generate_custom_query",
+              "api.reports.read",
+              "api.reports.generate",
+              "api.tasks.read",
               "reports.export",
               "reports.force_refresh",
               "tasks.view_own",

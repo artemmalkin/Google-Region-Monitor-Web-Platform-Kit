@@ -75,6 +75,31 @@ async function json(response: Response): Promise<unknown> {
   }
 }
 
+export type HistoryType = "google_search" | "scrape";
+
+export async function twoCaptchaHistory(
+  apiKey: string,
+  type: HistoryType,
+  offset: number,
+  limit: number,
+  send: typeof fetch = fetch,
+): Promise<unknown[]> {
+  const params = new URLSearchParams({
+    task_type: type,
+    offset: String(offset),
+    limit: String(limit),
+  });
+  const response = await send(endpoint + "/task_history?" + params, {
+    headers: { Authorization: "Bearer " + apiKey, Accept: "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(20_000),
+  });
+  const data = await json(response);
+  if (!response.ok || !Array.isArray(data))
+    throw new Error("PROVIDER_HISTORY_UNAVAILABLE");
+  return data;
+}
+
 export function twoCaptchaProvider(
   apiKey: string,
   send: typeof fetch = fetch,

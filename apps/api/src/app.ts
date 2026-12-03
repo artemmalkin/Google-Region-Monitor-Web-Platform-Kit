@@ -15,11 +15,19 @@ import { Prisma } from "@prisma/client";
 import helmet from "helmet";
 import { AccountController, HealthController } from "./controllers";
 import { Runtime } from "./runtime";
+import { UsageController } from "./usage";
 import { ProfilesController, ProfileService } from "./profiles";
 import { AdminController, AdminService } from "./admin";
 import { AccountSecurity, AccountSecurityController } from "./account";
 import { SessionGuard, Sessions } from "./session";
 import { MonitoringController, MonitoringService } from "./monitoring";
+import {
+  ApiTokensController,
+  ExternalController,
+  ExternalGuard,
+  auditExternal,
+  externalPath,
+} from "./external";
 
 @Module({
   controllers: [
@@ -29,6 +37,9 @@ import { MonitoringController, MonitoringService } from "./monitoring";
     AdminController,
     AccountSecurityController,
     MonitoringController,
+    ApiTokensController,
+    ExternalController,
+    UsageController,
   ],
   providers: [
     Runtime,
@@ -38,6 +49,7 @@ import { MonitoringController, MonitoringService } from "./monitoring";
     AdminService,
     AccountSecurity,
     MonitoringService,
+    ExternalGuard,
   ],
 })
 class AppModule {}
@@ -53,11 +65,12 @@ const errorCodes: Record<number, string> = {
   503: "UNAVAILABLE",
 };
 
-function writeError(response: Response, status: number) {
+function writeError(response: Response, status: number, external = false) {
   const requestId = response.getHeader("X-Request-Id");
   const code = errorCodes[status] ?? "SERVER_ERROR";
   if (status >= 500) console.error(JSON.stringify({ requestId, status, code }));
-  if (status === 429) response.setHeader("Retry-After", "900");
+  if (status === 429)
+    response.setHeader("Retry-After", external ? "60" : "900");
   response.status(status).json({ code, message: code, requestId });
 }
 
@@ -66,7 +79,11 @@ class SafeErrors {
   catch(error: unknown, host: ArgumentsHost) {
     const response = host.switchToHttp().getResponse<Response>();
     if (error instanceof HttpException) {
-      writeError(response, error.getStatus());
+      writeError(
+        response,
+        error.getStatus(),
+        Boolean(externalPath(host.switchToHttp().getRequest<Request>())),
+      );
     } else if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2002"
@@ -92,7 +109,10 @@ export async function makeApp() {
     response.setHeader("X-Request-Id", randomUUID());
     response.setHeader("Cache-Control", "no-store");
 
+    const path = externalPath(request);
+    if (path) auditExternal(runtime, request, response, path);
     if (
+      !(path && !request.headers.origin) &&
       !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
       request.headers.origin !== localOrigin
     ) {
@@ -115,6 +135,7 @@ export async function makeApp() {
   const description = new DocumentBuilder()
     .setTitle("Google Region Monitor")
     .setVersion("0.3.0")
+    .addBearerAuth({ type: "http", scheme: "bearer" }, "integration")
     .addCookieAuth(app.get(Sessions).cookieName, { type: "apiKey" }, "session")
     .build();
   SwaggerModule.setup(

@@ -14,6 +14,14 @@ const baseUrlSchema = z.url({ protocol: /^https?$/ }).refine((value) => {
   );
 });
 
+const estimate = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z
+    .string()
+    .regex(/^\d{1,8}(?:\.\d{1,12})?$/)
+    .optional(),
+);
+
 const servicesSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
@@ -60,6 +68,8 @@ const workerSchema = servicesSchema
       .min(1)
       .max(200)
       .default(100),
+    TWO_CAPTCHA_ESTIMATED_GOOGLE_USD: estimate,
+    TWO_CAPTCHA_ESTIMATED_SCRAPE_USD: estimate,
     TWO_CAPTCHA_API_KEY: z.string().trim().max(256).default(""),
   })
   .refine(
