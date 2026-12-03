@@ -1,3 +1,7 @@
+import {
+  schedulerTickKey,
+  workerHeartbeatKey,
+} from "../packages/core/src/operations";
 import { testCollector } from "./collector-cases";
 import { collectionQueue } from "../packages/core/src/tasks";
 import { testMonitoring } from "./monitoring-cases";
@@ -15,6 +19,7 @@ import { readApiConfig } from "../packages/core/src/config";
 import { createDatabase } from "../packages/core/src/connections";
 import {
   bootstrapAdmin,
+  randomToken,
   tokenHash,
   viewProfiles,
 } from "../packages/core/src/identity";
@@ -273,6 +278,144 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
     password: sampleLogin.password,
   });
 
+  await t.test(
+    "presence keeps separate tabs, ignores stale events and requires a live session and admin permission",
+    async () => {
+      const owner = await database.user.findUniqueOrThrow({
+        where: { email: sampleLogin.email },
+      });
+      const member = await database.user.findUniqueOrThrow({
+        where: { email: "premium-monitoring@example.test" },
+      });
+      async function signSession(userId: string) {
+        const token = randomToken();
+        const session = await database.userSession.create({
+          data: {
+            userId,
+            tokenHash: tokenHash(token),
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        const cookie =
+          (origin.startsWith("https:")
+            ? "__Host-grm_session="
+            : "grm_session=") + token;
+        return { session, cookie };
+      }
+      const admin = await signSession(owner.id);
+      const user = await signSession(member.id);
+      function pulse(value: unknown, cookie = user.cookie) {
+        return fetch(url("account/presence"), {
+          method: "POST",
+          headers: {
+            Cookie: cookie,
+            Origin: origin,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(value),
+        });
+      }
+      async function overview(cookie = admin.cookie) {
+        return fetch(url("admin/presence"), { headers: { Cookie: cookie } });
+      }
+      const first = {
+        tabId: randomUUID(),
+        sequence: 1,
+        focused: true,
+        active: true,
+        page: "catalog",
+      };
+      const second = { ...first, tabId: randomUUID() };
+      assert.equal(
+        (await pulse({ ...first, page: "https://example.test/secret" })).status,
+        400,
+      );
+      assert.equal(
+        (await pulse({ ...first, url: "https://example.test/secret" })).status,
+        400,
+      );
+      assert.equal((await pulse(first)).status, 204);
+      assert.equal((await pulse(second)).status, 204);
+      const before = new Date(Date.now() - 12_000);
+      await database.presenceTab.update({
+        where: {
+          sessionId_tabId: { sessionId: user.session.id, tabId: first.tabId },
+        },
+        data: { pageSince: before },
+      });
+      assert.equal(
+        (await pulse({ ...first, sequence: 2, active: false })).status,
+        204,
+      );
+      assert.equal((await pulse({ ...first, page: "security" })).status, 204);
+      assert.equal((await overview(user.cookie)).status, 403);
+      assert.equal(
+        (await fetch(url("admin/system"), { headers: { Cookie: user.cookie } }))
+          .status,
+        403,
+      );
+      const system = await fetch(url("admin/system"), {
+        headers: { Cookie: admin.cookie },
+      });
+      assert.equal(system.status, 200);
+      assert.equal((await system.json()).redis, true);
+      const visible = await (await overview()).json();
+      assert.equal(visible.onlineCount, 1);
+      const active = visible.accounts.find(
+        (account: { id: string }) => account.id === member.id,
+      );
+      assert.equal(active.status, "online");
+      assert.equal(active.tabs.length, 2);
+      assert.ok(active.lastVisit);
+      const firstTab = active.tabs.find(
+        (tab: { tabId: string }) => tab.tabId === first.tabId,
+      );
+      assert.equal(firstTab.page, "catalog");
+      assert.ok(firstTab.pageSeconds >= 12);
+      assert.equal(
+        (
+          await pulse({
+            ...first,
+            sequence: 3,
+            focused: false,
+            page: "reports",
+          })
+        ).status,
+        204,
+      );
+      assert.equal(
+        (await pulse({ ...second, sequence: 2, focused: false })).status,
+        204,
+      );
+      const after = await (await overview()).json();
+      const idle = after.accounts.find(
+        (account: { id: string }) => account.id === member.id,
+      );
+      assert.equal(idle.status, "idle");
+      const moved = idle.tabs.find(
+        (tab: { tabId: string }) => tab.tabId === first.tabId,
+      );
+      assert.equal(moved.page, "reports");
+      assert.ok(moved.pageSeconds < 12);
+      await database.presenceTab.updateMany({
+        where: { sessionId: user.session.id },
+        data: { lastSeenAt: new Date(Date.now() - 91_000) },
+      });
+      const aged = await (await overview()).json();
+      assert.equal(
+        aged.accounts.find(
+          (account: { id: string }) => account.id === member.id,
+        ).status,
+        "offline",
+      );
+      await database.userSession.update({
+        where: { id: user.session.id },
+        data: { revokedAt: new Date() },
+      });
+      assert.equal((await pulse({ ...first, sequence: 4 })).status, 401);
+    },
+  );
+
   await t.test("login rate limit remains enforced", async () => {
     const credentials = {
       email: sampleLogin.email,
@@ -308,6 +451,13 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
       const connection = new Redis(config.REDIS_URL, {
         maxRetriesPerRequest: null,
       });
+      let heartbeat = await connection.get(workerHeartbeatKey);
+      for (let attempt = 0; !heartbeat && attempt < 30; attempt++) {
+        await delay(250);
+        heartbeat = await connection.get(workerHeartbeatKey);
+      }
+      assert.ok(heartbeat);
+      assert.ok(await connection.get(schedulerTickKey));
       const queue = new Queue(maintenanceQueue, { connection });
       const collection = new Queue(collectionQueue, { connection });
       const events = new QueueEvents(maintenanceQueue, { connection });

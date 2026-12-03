@@ -1,0 +1,161 @@
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Post,
+  Req,
+  UseGuards,
+} from "@nestjs/common";
+import { ApiCookieAuth } from "@nestjs/swagger";
+import { z } from "zod";
+import { identityLock } from "../../../packages/core/src/access";
+import { readAccess } from "./access";
+import { ApiInput, input, uuid } from "./inputs";
+import { Runtime } from "./runtime";
+import { SessionGuard, type SessionRequest } from "./session";
+
+const heartbeat = z.strictObject({
+  tabId: uuid,
+  page: z.enum([
+    "catalog",
+    "security",
+    "tasks",
+    "reports",
+    "integration",
+    "schedules",
+    "admin",
+    "operations",
+  ]),
+  sequence: z.number().int().min(1).max(2147483647),
+  focused: z.boolean(),
+  active: z.boolean(),
+});
+const recentMs = 90_000;
+const idleMs = 300_000;
+
+@Controller()
+@UseGuards(SessionGuard)
+@ApiCookieAuth("session")
+export class PresenceController {
+  constructor(private readonly runtime: Runtime) {}
+
+  @Post("account/presence")
+  @HttpCode(204)
+  @ApiInput(heartbeat)
+  pulse(@Req() request: SessionRequest, @Body() value: unknown) {
+    const body = input(heartbeat, value);
+    return this.runtime.database.$transaction(async (tx) => {
+      await identityLock(tx);
+      await readAccess(tx, request.account.id, request.sessionId);
+      const now = new Date();
+      const sessionId = request.sessionId;
+      const { tabId, page, sequence, focused, active } = body;
+      const where = { sessionId_tabId: { sessionId, tabId } };
+      const previous = await tx.presenceTab.findUnique({ where });
+      if (previous && previous.sequence >= sequence) return;
+      if (!previous) {
+        const tabs = await tx.presenceTab.count({
+          where: {
+            sessionId,
+            lastSeenAt: { gte: new Date(now.getTime() - recentMs) },
+          },
+        });
+        if (tabs >= 20) return;
+      }
+      const changedPage =
+        previous?.page !== page ||
+        previous.lastSeenAt.getTime() < now.getTime() - recentMs;
+      const state = {
+        page,
+        sequence,
+        focused,
+        pageSince: changedPage ? now : previous.pageSince,
+        lastSeenAt: now,
+        lastActiveAt:
+          focused && active ? now : (previous?.lastActiveAt ?? new Date(0)),
+      };
+      await tx.presenceTab.upsert({
+        where,
+        create: { sessionId, tabId, ...state },
+        update: state,
+      });
+      await tx.$executeRaw`UPDATE "User" SET "lastSeenAt" = ${now} WHERE id = ${request.account.id}::uuid`;
+    });
+  }
+
+  @Get("admin/presence")
+  async overview(@Req() request: SessionRequest) {
+    const db = this.runtime.database;
+    const access = await readAccess(db, request.account.id, request.sessionId);
+    access.require("admin.presence.view");
+    const now = new Date();
+    const cutoff = new Date(now.getTime() - recentMs);
+    const accounts = await db.user.findMany({
+      where: { status: { in: ["ACTIVE", "BLOCKED", "DISABLED"] } },
+      select: {
+        id: true,
+        displayName: true,
+        lastSeenAt: true,
+        lastLoginAt: true,
+        status: true,
+        sessions: {
+          where: {
+            revokedAt: null,
+            expiresAt: { gt: now },
+            user: { status: "ACTIVE" },
+          },
+          select: {
+            createdAt: true,
+            presence: {
+              where: { lastSeenAt: { gte: cutoff } },
+              orderBy: { lastActiveAt: "desc" },
+            },
+          },
+        },
+      },
+      orderBy: [{ displayName: "asc" }, { id: "asc" }],
+    });
+    const accountsWithPresence = accounts.map(
+      ({ sessions, status, lastSeenAt, lastLoginAt, ...account }) => {
+        const tabs = sessions.flatMap((session) =>
+          session.presence.map((tab) => ({
+            tabId: tab.tabId,
+            page: tab.page,
+            status:
+              tab.focused && now.getTime() - tab.lastActiveAt.getTime() < idleMs
+                ? "online"
+                : "idle",
+            pageSeconds: Math.floor(
+              (now.getTime() - tab.pageSince.getTime()) / 1000,
+            ),
+            sessionSeconds: Math.floor(
+              (now.getTime() - session.createdAt.getTime()) / 1000,
+            ),
+            lastSeenAt: tab.lastSeenAt,
+          })),
+        );
+        return {
+          ...account,
+          accountStatus: status,
+          status: tabs.some((tab) => tab.status === "online")
+            ? "online"
+            : tabs.length
+              ? "idle"
+              : "offline",
+          lastVisit:
+            lastSeenAt && lastLoginAt && lastLoginAt > lastSeenAt
+              ? lastLoginAt
+              : (lastSeenAt ?? lastLoginAt),
+          tabs,
+        };
+      },
+    );
+    return {
+      onlineCount: accountsWithPresence.filter(
+        (account) => account.status === "online",
+      ).length,
+      accounts: accountsWithPresence,
+    };
+  }
+}

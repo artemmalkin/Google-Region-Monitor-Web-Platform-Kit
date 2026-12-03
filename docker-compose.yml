@@ -1,10 +1,17 @@
+x-logs: &logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-node: &node-service
   image: google-region-monitor-backend:local
   pull_policy: never
   init: true
   restart: unless-stopped
+  logging: *logs
   environment: &service-env
-    DATABASE_URL: postgresql://grm:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/grm?schema=public
+    DATABASE_URL: postgresql://grm:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${GRM_DATABASE_NAME:-grm}?schema=public
     REDIS_URL: redis://redis:6379
     COLLECTION_ENABLED: ${COLLECTION_ENABLED:-false}
     TWO_CAPTCHA_GOOGLE_TYPES: ${TWO_CAPTCHA_GOOGLE_TYPES:-web,news,web_news}
@@ -25,14 +32,17 @@ services:
   postgres:
     image: postgres:16.14-alpine
     restart: unless-stopped
+    logging: *logs
     environment:
-      POSTGRES_DB: grm
+      POSTGRES_DB: ${GRM_DATABASE_NAME:-grm}
       POSTGRES_USER: grm
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    volumes: [postgres-data:/var/lib/postgresql/data]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deployment/ops/restore.sh:/opt/grm/restore.sh:ro
     networks: [backend]
     healthcheck:
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "grm", "-d", "grm"]
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U grm -d "$$POSTGRES_DB"']
       interval: 3s
       timeout: 3s
       retries: 15
@@ -40,6 +50,7 @@ services:
   redis:
     image: redis:7.4.9-alpine
     restart: unless-stopped
+    logging: *logs
     command: ["redis-server", "--protected-mode", "no", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes: [redis-data:/data]
     networks: [backend]
@@ -61,6 +72,7 @@ services:
       SESSION_HOURS: ${SESSION_HOURS:-24}
       TRUST_PROXY_HOPS: "1"
     networks: [backend, frontend]
+    volumes: [backup-status:/var/lib/grm-operations:ro]
     healthcheck:
       <<: *node-health
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
@@ -89,6 +101,7 @@ services:
       context: .
       target: web
     restart: unless-stopped
+    logging: *logs
     ports:
       - "${GRM_BIND_HOST:-127.0.0.1}:${GRM_WEB_PORT:-8080}:8080"
     depends_on:
@@ -101,6 +114,30 @@ services:
       timeout: 3s
       retries: 6
 
+  backup:
+    image: postgres:16.14-alpine
+    init: true
+    restart: unless-stopped
+    logging: *logs
+    entrypoint: ["/bin/sh", "/opt/grm/backup.sh"]
+    command: ["loop"]
+    environment:
+      PGHOST: postgres
+      PGUSER: grm
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATABASE: ${GRM_DATABASE_NAME:-grm}
+      PGCONNECT_TIMEOUT: 10
+      GRM_BACKUP_INTERVAL_SECONDS: ${GRM_BACKUP_INTERVAL_SECONDS:-86400}
+      GRM_BACKUP_RETENTION_DAYS: ${GRM_BACKUP_RETENTION_DAYS:-14}
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [backend]
+    volumes:
+      - backup-data:/backups
+      - backup-status:/status
+      - ./deployment/ops/backup.sh:/opt/grm/backup.sh:ro
+
 networks:
   frontend:
   egress:
@@ -110,3 +147,5 @@ networks:
 volumes:
   postgres-data:
   redis-data:
+  backup-data:
+  backup-status:

@@ -16,6 +16,8 @@ import helmet from "helmet";
 import { AccountController, HealthController } from "./controllers";
 import { Runtime } from "./runtime";
 import { UsageController } from "./usage";
+import { PresenceController } from "./presence";
+import { OperationsController } from "./operations";
 import { ProfilesController, ProfileService } from "./profiles";
 import { AdminController, AdminService } from "./admin";
 import { AccountSecurity, AccountSecurityController } from "./account";
@@ -40,6 +42,8 @@ import {
     ApiTokensController,
     ExternalController,
     UsageController,
+    PresenceController,
+    OperationsController,
   ],
   providers: [
     Runtime,

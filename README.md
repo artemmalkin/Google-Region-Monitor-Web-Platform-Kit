@@ -2,6 +2,16 @@
 
 Платформа поддерживает закрытый вход, одноразовые приглашения, смену пароля, отзыв сеансов, группы и персональные права. Администратор может управлять учётными записями и просматривать журнал действий. Каталог включает 19 стандартных профилей, личные профили и историю версий с черновиками. PostgreSQL хранит профили, сеансы, задания и версии отчётов. BullMQ принимает задания из PostgreSQL и выполняет служебную очистку истёкших сеансов.
 
+## Быстрый старт
+
+**Начните с [пошагового руководства для владельца сайта](deployment/00_START_RU.md).** В нём можно выбрать свою операционную систему, установить приложение и пройти первый запуск. Для каждой системы указано, где вводить команды.
+
+- [Windows и Docker Desktop](deployment/02_WINDOWS_RUN_SERVER_RU.md)
+- [MacBook Air 13″ 2017, Debian в UTM и VS Code](deployment/01_MAC_DEVELOPMENT_RU.md)
+- [Linux и Docker Engine](deployment/04_LINUX_RUN_SERVER_RU.md)
+- [Доступ с других устройств по HTTPS](deployment/03_USER_ACCESS_AND_GO_LIVE_RU.md)
+- [Резервное копирование, пробное восстановление и перенос](deployment/05_BACKUP_AND_RESTORE_RU.md)
+
 ## Запуск на Windows и Linux
 
 Нужны Docker Desktop с WSL 2 на Windows или Docker Engine с Compose на Linux. Для локального запуска на MacBook Air 13″ 2017 с VS Code используйте [инструкцию для виртуальной машины Debian](deployment/01_MAC_DEVELOPMENT_RU.md).
@@ -143,4 +153,4 @@ npm run test:extension
 
 Для Vite в режиме разработки установите APP_BASE_URL в http://localhost:5173, задайте DATABASE_URL и REDIS_URL и соберите сервер через `npm run build:server`. Запустите `npm run start:api` и `npm run dev:web` в разных терминалах. По умолчанию Vite пересылает API-запросы на порт 3000, значение GRM_DEV_API_URL позволяет заменить адрес.
 
-Подробности находятся в [аудите расширения](SOURCE_FEATURE_MATRIX.md), [архитектуре](ARCHITECTURE.md), [плане](IMPLEMENTATION_PLAN.md) и [открытых решениях](OPEN_DECISIONS.md). Следующий этап охватывает эксплуатацию, присутствие и проверку восстановления из резервной копии.
+Подробности находятся в [аудите расширения](SOURCE_FEATURE_MATRIX.md), [архитектуре](ARCHITECTURE.md), [плане](IMPLEMENTATION_PLAN.md) и [открытых решениях](OPEN_DECISIONS.md). В разделе «Состояние системы» администратор проверяет доступность сервисов, очередь, резервные копии и присутствие пользователей внутри сайта.

@@ -18,6 +18,7 @@ import {
   type Access,
 } from "./security-ui";
 import { ProfileMonitoring, ReportHistory, Tasks } from "./monitoring-ui";
+import { Operations, presenceNotice, usePresence } from "./operations-ui";
 import { Integration } from "./integration-ui";
 import { Schedules } from "./schedules-ui";
 import "./styles.css";
@@ -87,6 +88,7 @@ function Login({
         >
           <h1 id="login-title">Вход в систему</h1>
           <p>Учётные записи выдаёт администратор.</p>
+          <p>{presenceNotice}</p>
           {notice && (
             <p className="success" role="status">
               {notice}
@@ -367,6 +369,7 @@ function Workspace({
   onSignedOut(message?: string): void;
 }) {
   const [page, setPage] = useState("catalog");
+  usePresence(page);
   const [access, setAccess] = useState<Access>();
   const [loadError, setLoadError] = useState("");
   const action = useAction();
@@ -391,6 +394,11 @@ function Workspace({
       "admin.permissions.manage",
       "admin.logs.view",
     ].includes(key),
+  );
+
+  const operations = access?.permissions.some(
+    (key) =>
+      key === "admin.presence.view" || key === "admin.system_monitor.view",
   );
 
   return (
@@ -442,6 +450,15 @@ function Workspace({
               Расписания
             </button>
           )}
+          {operations && (
+            <button
+              className="secondary"
+              aria-pressed={page === "operations"}
+              onClick={() => setPage("operations")}
+            >
+              Состояние системы
+            </button>
+          )}
           {admin && (
             <button
               className="secondary"
@@ -483,6 +500,9 @@ function Workspace({
       )}
       {page === "schedules" && <Schedules />}
       {page === "security" && <Security onSignedOut={onSignedOut} />}
+      {page === "operations" && operations && access && (
+        <Operations permissions={access.permissions} />
+      )}
       {page === "admin" && admin && access && <Admin access={access} />}
     </>
   );

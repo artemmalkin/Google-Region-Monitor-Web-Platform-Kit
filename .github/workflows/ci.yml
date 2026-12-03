@@ -44,3 +44,48 @@ jobs:
       - run: npm run test:extension
       - run: npm run db:migrate
       - run: npm run test:integration
+
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm run test:extension
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      POSTGRES_PASSWORD: grm_compose_ci_only
+      COLLECTION_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the Linux stack
+        run: |
+          docker compose config --quiet
+          GRM_DOMAIN=monitor.example.test APP_BASE_URL=https://monitor.example.test \
+            docker compose -f docker-compose.yml -f docker-compose.https.yml config --quiet
+          docker compose up -d --build --wait --wait-timeout 120
+          docker compose ps
+          curl --fail http://localhost:8080/ready
+          docker compose exec -T api npm run profiles:import
+      - name: Create and restore a database backup
+        run: |
+          archive=$(docker compose exec -T backup sh /opt/grm/backup.sh once)
+          docker compose cp "backup:${archive}" /tmp/grm-ci-backup.dump
+          docker compose cp /tmp/grm-ci-backup.dump postgres:/tmp/grm-ci-backup.dump
+          docker compose exec -T postgres sh /opt/grm/restore.sh /tmp/grm-ci-backup.dump grm_restore_ci
+          restored=$(docker compose exec -T postgres psql -U grm -d grm_restore_ci -Atc 'SELECT count(*) FROM "Profile"')
+          test "$restored" = 19
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --tail=80 api worker web backup
+      - name: Remove the disposable stack
+        if: always()
+        run: docker compose down -v

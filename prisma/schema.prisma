@@ -35,6 +35,7 @@ model User {
   displayName  String
   passwordHash String?
   status       UserStatus @default(INVITED)
+  lastSeenAt   DateTime?  @db.Timestamptz(3)
   lastLoginAt  DateTime?  @db.Timestamptz(3)
   createdAt    DateTime   @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
@@ -116,7 +117,8 @@ model UserSession {
   expiresAt DateTime  @db.Timestamptz(3)
   revokedAt DateTime? @db.Timestamptz(3)
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  presence PresenceTab[]
 
   @@index([userId])
   @@index([expiresAt])
@@ -465,4 +467,19 @@ model ProviderUsage {
   reconciledAt DateTime @default(now()) @db.Timestamptz(3)
 
   operation CollectionOperation @relation(fields: [providerRef], references: [providerRef], onDelete: Cascade)
+}
+
+model PresenceTab {
+  sessionId    String      @db.Uuid
+  tabId        String      @db.Uuid
+  page         String
+  sequence     Int
+  focused      Boolean
+  pageSince    DateTime    @db.Timestamptz(3)
+  lastActiveAt DateTime    @db.Timestamptz(3)
+  lastSeenAt   DateTime    @db.Timestamptz(3)
+  session      UserSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, tabId])
+  @@index([lastSeenAt])
 }

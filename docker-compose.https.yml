@@ -1,0 +1,28 @@
+services:
+  web:
+    ports: !reset []
+  https:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      GRM_DOMAIN: ${GRM_DOMAIN:?Set GRM_DOMAIN in .env}
+    volumes:
+      - ./deployment/ops/Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls-data:/data
+      - tls-config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    networks: [frontend]
+
+volumes:
+  tls-data:
+  tls-config:

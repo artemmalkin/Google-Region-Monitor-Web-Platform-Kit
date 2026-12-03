@@ -1,5 +1,7 @@
 # Google Region Monitor Web Platform — пакет для Claude Code
 
+Для установки готовой платформы откройте [пошаговое руководство для владельца сайта](deployment/00_START_RU.md).
+
 **Версия пакета:** 1.1  
 **Дата подготовки:** 03.12.2026  
 **Исходный продукт:** Google Region Monitor Chrome Extension v1.12.0

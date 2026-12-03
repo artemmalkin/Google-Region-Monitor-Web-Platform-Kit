@@ -1,0 +1,18 @@
+{
+	log {
+		exclude http.log.error
+	}
+}
+
+{$GRM_DOMAIN} {
+	@api path /api/* /health /ready
+	handle @api {
+		reverse_proxy api:3000
+	}
+	handle {
+		reverse_proxy web:8080
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+	}
+}

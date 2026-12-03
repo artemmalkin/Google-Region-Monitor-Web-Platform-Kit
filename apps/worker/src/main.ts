@@ -12,6 +12,11 @@ import {
   pruneSessions,
 } from "../../../packages/core/src/maintenance";
 
+import {
+  schedulerTickKey,
+  workerHeartbeatKey,
+  workerJobKey,
+} from "../../../packages/core/src/operations";
 import { scheduleDueProfiles } from "../../../packages/core/src/scheduler";
 import { deliverPending } from "../../../packages/core/src/task-outbox";
 import {
@@ -40,9 +45,14 @@ async function main() {
     async (job) => {
       if (job.name !== pruneSessions)
         throw new Error("Unrecognized maintenance job");
-      const result = await database.userSession.deleteMany({
-        where: { expiresAt: { lte: new Date() } },
-      });
+      const [result] = await database.$transaction([
+        database.userSession.deleteMany({
+          where: { expiresAt: { lte: new Date() } },
+        }),
+        database.presenceTab.deleteMany({
+          where: { lastSeenAt: { lte: new Date(Date.now() - 3_600_000) } },
+        }),
+      ]);
       return { removed: result.count };
     },
     { connection },
@@ -120,6 +130,9 @@ async function main() {
           if (job.name !== collectProfile)
             throw new Error("Unrecognized collection job");
           await processor(job.data);
+          await probe
+            .set(workerJobKey, new Date().toISOString())
+            .catch(() => undefined);
         },
         { connection, concurrency: config.COLLECTION_CONCURRENCY },
       )
@@ -133,6 +146,7 @@ async function main() {
 
   let working: Promise<void> | undefined;
   let queueConfigured = false;
+  let lastHeartbeat = 0;
   probe.on("close", () => {
     queueConfigured = false;
   });
@@ -140,9 +154,12 @@ async function main() {
   function tick() {
     if (working) return;
     working = (async () => {
-      await scheduleDueProfiles(database).catch(() =>
-        console.error("Scheduling tick failed."),
-      );
+      const scheduleTime = await scheduleDueProfiles(database)
+        .then(() => new Date().toISOString())
+        .catch(() => {
+          console.error("Scheduling tick failed.");
+          return null;
+        });
       if (probe.status !== "ready") return;
       try {
         if (!queueConfigured) {
@@ -153,6 +170,18 @@ async function main() {
         }
         if (processor) await requeueInterruptedCollections(database);
         await deliverPending(database, dispatchQueue);
+        if (Date.now() - lastHeartbeat >= 10_000) {
+          const now = new Date();
+          if (scheduleTime) await probe.set(schedulerTickKey, scheduleTime);
+          if (
+            registered &&
+            worker.isRunning() &&
+            (!collectionWorker || collectionWorker.isRunning())
+          ) {
+            await probe.set(workerHeartbeatKey, now.toISOString(), "EX", 45);
+            lastHeartbeat = now.getTime();
+          }
+        }
       } catch {
         console.error("Collection dispatch failed.");
       }

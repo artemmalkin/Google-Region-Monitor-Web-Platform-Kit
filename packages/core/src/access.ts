@@ -5,6 +5,8 @@ export const permissionCatalog = {
   "api.tasks.read": "Просмотр заданий через внешний API",
   "api.reports.read": "Чтение отчётов через внешний API",
   "api.reports.generate": "Генерация через внешний API",
+  "admin.presence.view": "Просмотр присутствия на сайте",
+  "admin.system_monitor.view": "Просмотр состояния сервисов",
   "admin.costs.view": "Просмотр всех расходов",
   "profiles.view": "Просмотр профилей",
   "profiles.create_custom": "Создание личных профилей",
