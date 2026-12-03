@@ -1,0 +1,58 @@
+{
+  "name": "google-region-monitor-web",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "postinstall": "prisma generate",
+    "build": "npm run build:server && npm run build --workspace @grm/web",
+    "build:server": "tsc -p tsconfig.server.json",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit && npm run typecheck --workspace @grm/web",
+    "lint": "eslint apps packages tests",
+    "format": "prettier --write apps packages tests",
+    "format:check": "prettier --check apps packages tests",
+    "test": "npm run build:server && node --test dist/tests/unit.test.js",
+    "test:integration": "npm run build:server && node --env-file-if-exists=.env --test dist/tests/integration.test.js",
+    "test:extension": "node --test source-extension/tests/*.test.js",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "profiles:import": "node --env-file-if-exists=.env dist/apps/api/src/import-profiles.js",
+    "admin:create": "node --env-file-if-exists=.env dist/apps/api/src/create-admin.js",
+    "start:api": "node --env-file-if-exists=.env dist/apps/api/src/main.js",
+    "start:worker": "node --env-file-if-exists=.env dist/apps/worker/src/main.js",
+    "dev:web": "npm run dev --workspace @grm/web"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.1.0",
+    "@nestjs/core": "^11.1.0",
+    "@nestjs/platform-express": "^11.1.0",
+    "@nestjs/swagger": "^11.2.0",
+    "@prisma/client": "6.19.3",
+    "ajv": "^8.17.1",
+    "bullmq": "^5.60.0",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.2",
+    "cookie": "^1.0.2",
+    "helmet": "^8.1.0",
+    "ioredis": "^5.8.0",
+    "prisma": "6.19.3",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.35.0",
+    "@types/express": "^5.0.3",
+    "@types/node": "^24.3.0",
+    "eslint": "^9.35.0",
+    "prettier": "^3.6.2",
+    "typescript": "~5.9.2",
+    "typescript-eslint": "^8.42.0"
+  }
+}

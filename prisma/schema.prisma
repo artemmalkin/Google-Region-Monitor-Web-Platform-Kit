@@ -1,0 +1,146 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserStatus {
+  ACTIVE
+  BLOCKED
+  DISABLED
+  INVITED
+}
+
+enum PermissionEffect {
+  ALLOW
+  DENY
+}
+
+enum ProfileType {
+  STANDARD
+  CUSTOM
+}
+
+enum ProfileVisibility {
+  SHARED
+  PRIVATE
+}
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  email        String     @unique
+  displayName  String
+  passwordHash String?
+  status       UserStatus @default(INVITED)
+  lastLoginAt  DateTime?  @db.Timestamptz(3)
+  createdAt    DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
+
+  groupAssignment UserGroupAssignment?
+  overrides       UserPermissionOverride[]
+  sessions        UserSession[]
+  profiles        Profile[]
+}
+
+model PermissionGroup {
+  id          String  @id @default(uuid()) @db.Uuid
+  name        String  @unique
+  description String
+  isSystem    Boolean @default(false)
+  isArchived  Boolean @default(false)
+
+  assignments UserGroupAssignment[]
+  permissions GroupPermission[]
+}
+
+model Permission {
+  key         String @id
+  description String
+  category    String
+
+  groups    GroupPermission[]
+  overrides UserPermissionOverride[]
+}
+
+model GroupPermission {
+  groupId       String  @db.Uuid
+  permissionKey String
+  enabled       Boolean
+  limits        Json?
+
+  group      PermissionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  permission Permission      @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([groupId, permissionKey])
+}
+
+model UserGroupAssignment {
+  userId     String   @id @db.Uuid
+  groupId    String   @db.Uuid
+  assignedAt DateTime @default(now()) @db.Timestamptz(3)
+
+  user  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  group PermissionGroup @relation(fields: [groupId], references: [id], onDelete: Restrict)
+
+  @@index([groupId])
+}
+
+model UserPermissionOverride {
+  userId        String           @db.Uuid
+  permissionKey String
+  scope         String           @default("global")
+  effect        PermissionEffect
+  limits        Json?
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([userId, permissionKey, scope])
+}
+
+model UserSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime  @db.Timestamptz(3)
+  revokedAt DateTime? @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Profile {
+  id              String            @id
+  name            String
+  profileType     ProfileType
+  visibility      ProfileVisibility
+  isActive        Boolean           @default(true)
+  ownerUserId     String?           @db.Uuid
+  currentRevision Int               @default(1)
+  createdAt       DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime          @updatedAt @db.Timestamptz(3)
+
+  owner     User?             @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  revisions ProfileRevision[]
+
+  @@index([profileType, visibility, isActive])
+}
+
+model ProfileRevision {
+  profileId      String
+  revision       Int
+  configJson     Json
+  catalogVersion Int
+  catalogDate    String?
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@id([profileId, revision])
+}

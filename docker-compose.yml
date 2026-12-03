@@ -1,0 +1,100 @@
+x-node: &node-service
+  image: google-region-monitor-backend:local
+  pull_policy: never
+  init: true
+  restart: unless-stopped
+  environment: &service-env
+    DATABASE_URL: postgresql://grm:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/grm?schema=public
+    REDIS_URL: redis://redis:6379
+  depends_on: &dependencies
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  networks: [backend]
+  healthcheck: &node-health
+    interval: 5s
+    timeout: 4s
+    retries: 12
+    start_period: 5s
+
+services:
+  postgres:
+    image: postgres:16.14-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: grm
+      POSTGRES_USER: grm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "grm", "-d", "grm"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7.4.9-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--protected-mode", "no", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redis-data:/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  api:
+    <<: *node-service
+    build:
+      context: .
+      target: backend
+    command: ["sh", "-c", "npm run db:migrate && exec node dist/apps/api/src/main.js"]
+    environment:
+      <<: *service-env
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
+      SESSION_HOURS: ${SESSION_HOURS:-24}
+      TRUST_PROXY_HOPS: "1"
+    networks: [backend, frontend]
+    healthcheck:
+      <<: *node-health
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  worker:
+    <<: *node-service
+    command: ["node", "dist/apps/worker/src/main.js"]
+    depends_on:
+      <<: *dependencies
+      api:
+        condition: service_healthy
+    healthcheck:
+      <<: *node-health
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    ports:
+      - "${GRM_BIND_HOST:-127.0.0.1}:${GRM_WEB_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [frontend]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+networks:
+  frontend:
+  backend:
+    internal: true
+
+volumes:
+  postgres-data:
+  redis-data:

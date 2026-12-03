@@ -1,0 +1,134 @@
+import { createServer } from "node:http";
+import { Queue, Worker } from "bullmq";
+import Redis from "ioredis";
+import { readWorkerConfig } from "../../../packages/core/src/config";
+import {
+  createDatabase,
+  createRedis,
+  dependenciesReady,
+} from "../../../packages/core/src/connections";
+import {
+  maintenanceQueue,
+  pruneSessions,
+} from "../../../packages/core/src/maintenance";
+
+async function main() {
+  const config = readWorkerConfig();
+  const database = createDatabase(config.DATABASE_URL);
+  const probe = createRedis(config.REDIS_URL);
+  const connection = new Redis(config.REDIS_URL, {
+    connectTimeout: 2000,
+    maxRetriesPerRequest: null,
+  });
+  const queue = new Queue(maintenanceQueue, { connection });
+  const worker = new Worker(
+    maintenanceQueue,
+    async (job) => {
+      if (job.name !== pruneSessions)
+        throw new Error("Unrecognized maintenance job");
+      const result = await database.userSession.deleteMany({
+        where: { expiresAt: { lte: new Date() } },
+      });
+      return { removed: result.count };
+    },
+    { connection },
+  );
+
+  let scheduling = false;
+  let registered = false;
+
+  async function ensureSchedule() {
+    if (scheduling || registered || connection.status !== "ready") return;
+    scheduling = true;
+    try {
+      await queue.upsertJobScheduler(
+        pruneSessions,
+        { every: 60 * 60 * 1000 },
+        {
+          name: pruneSessions,
+          opts: {
+            attempts: 3,
+            backoff: { type: "exponential", delay: 5000 },
+            removeOnComplete: 10,
+            removeOnFail: 25,
+          },
+        },
+      );
+      registered = connection.status === "ready";
+    } catch {
+      console.error("Could not register the session maintenance schedule.");
+    } finally {
+      scheduling = false;
+    }
+  }
+
+  connection.on("close", () => {
+    registered = false;
+  });
+  connection.on("ready", () => {
+    void ensureSchedule();
+  });
+  connection.on("error", () => {});
+  queue.on("error", () => console.error("Maintenance queue connection error."));
+  worker.on("error", () =>
+    console.error("Maintenance worker connection error."),
+  );
+  worker.on("failed", () => console.error("Maintenance job failed."));
+  const maintenanceTimer = setInterval(() => {
+    void ensureSchedule();
+  }, 10000);
+
+  const health = createServer((request, response) => {
+    const reply = (status: number, label: string) => {
+      response.writeHead(status, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      });
+      response.end(JSON.stringify({ status: label }));
+    };
+    if (request.method !== "GET") return reply(405, "method_not_allowed");
+    if (request.url === "/health") return reply(200, "ok");
+    if (request.url !== "/ready") return reply(404, "not_found");
+
+    void dependenciesReady(database, probe).then((ready) => {
+      if (
+        ready &&
+        registered &&
+        worker.isRunning() &&
+        connection.status === "ready"
+      ) {
+        reply(200, "ready");
+      } else {
+        reply(503, "unavailable");
+      }
+    });
+  });
+  health.listen(config.WORKER_HEALTH_PORT, "0.0.0.0");
+
+  function shutdown() {
+    clearInterval(maintenanceTimer);
+    health.close();
+    const timeout = setTimeout(() => process.exit(1), 10000);
+    timeout.unref();
+    void worker
+      .close()
+      .then(() => queue.close())
+      .then(async () => {
+        connection.disconnect();
+        probe.disconnect();
+        await database.$disconnect();
+        clearTimeout(timeout);
+      })
+      .catch(() => process.exit(1));
+  }
+
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
+}
+
+void main().catch(() => {
+  console.error(
+    "Worker startup failed. Check DATABASE_URL, REDIS_URL and WORKER_HEALTH_PORT.",
+  );
+  process.exit(1);
+});

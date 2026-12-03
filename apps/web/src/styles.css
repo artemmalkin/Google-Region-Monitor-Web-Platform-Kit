@@ -1,0 +1,367 @@
+:root {
+  font:
+    16px/1.5 "Inter",
+    "Segoe UI",
+    system-ui,
+    sans-serif;
+  color: #172338;
+  background: #f3f6fb;
+  --surface: #fff;
+  --muted: #465873;
+  --accent: #1857c3;
+  --line: #cbd6e6;
+  --navy: #112140;
+}
+
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-width: 290px;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+button,
+input {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+:focus-visible {
+  outline: 3px solid #5188e8;
+  outline-offset: 3px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-weight: 720;
+  line-height: 1.2;
+}
+.brand-mark {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: none;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  position: relative;
+}
+.brand-mark::before {
+  content: "";
+  position: absolute;
+  inset: -2px 3px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.brand-mark::after {
+  content: "";
+  position: absolute;
+  inset: 7px 0 auto;
+  border-top: 1px solid currentColor;
+}
+
+.login {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1fr);
+}
+.login-art {
+  color: #fff;
+  display: grid;
+  align-content: space-between;
+  overflow: hidden;
+  position: relative;
+  min-height: 23rem;
+  padding: clamp(1.5rem, 5vw, 4.5rem);
+  background:
+    radial-gradient(ellipse at 32% 30%, #194175, transparent 70%),
+    radial-gradient(ellipse at 95% 100%, #183460, transparent 85%), var(--navy);
+}
+.art-caption {
+  font-size: clamp(1.25rem, 2.4vw, 2.15rem);
+  line-height: 1.25;
+  font-weight: 650;
+  max-width: 22rem;
+  z-index: 1;
+}
+.globe {
+  position: relative;
+  width: min(27rem, 33vw);
+  aspect-ratio: 1;
+  place-self: center;
+  border: 1px solid #779bc5;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 35%, #4f83b5aa, transparent 68%);
+  box-shadow:
+    0 0 75px #6aa6ed35,
+    inset 0 0 40px #77a7e124;
+  transform: rotate(-16deg);
+  margin: 1.75rem 0;
+}
+.globe::before,
+.globe::after,
+.globe i {
+  content: "";
+  position: absolute;
+  border: 1px solid #91baff60;
+  border-radius: 50%;
+}
+.globe::before {
+  inset: -1px 19%;
+}
+.globe::after {
+  inset: -1px 36%;
+}
+.globe i:nth-child(1) {
+  inset: 19% -1px;
+}
+.globe i:nth-child(2) {
+  inset: 36% -1px;
+}
+.globe i:nth-child(3),
+.globe i:nth-child(4),
+.globe i:nth-child(5) {
+  width: 9px;
+  height: 9px;
+  background: #a7dfec;
+  box-shadow:
+    0 0 14px #9ee7ff,
+    0 0 0 5px #b1dbff36;
+}
+.globe i:nth-child(3) {
+  left: 20%;
+  top: 42%;
+}
+.globe i:nth-child(4) {
+  left: 63%;
+  top: 31%;
+}
+.globe i:nth-child(5) {
+  left: 68%;
+  top: 69%;
+}
+
+.login-content {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  padding: 2rem;
+  background: var(--surface);
+}
+.login-form {
+  display: grid;
+  width: min(100%, 24rem);
+}
+h1 {
+  font-size: clamp(2rem, 4vw, 3rem);
+  line-height: 1.12;
+  letter-spacing: -0.045em;
+}
+.login-form h1 {
+  margin-bottom: 0.75rem;
+}
+.login-form p {
+  margin: 0 0 2rem;
+  color: var(--muted);
+}
+label {
+  font-weight: 620;
+  font-size: 0.95rem;
+}
+input {
+  min-width: 0;
+  background: #fff;
+  color: inherit;
+  border: 1px solid var(--line);
+  padding: 0.7rem 0.85rem;
+  min-height: 2.9rem;
+  border-radius: 0.55rem;
+}
+.login-form input {
+  margin: 0.4rem 0 1.2rem;
+}
+button {
+  background: var(--accent);
+  color: #fff;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+  padding: 0.7rem 1rem;
+  min-height: 2.8rem;
+  font-weight: 650;
+}
+button:hover:not(:disabled) {
+  background: #14489f;
+}
+.login-form button {
+  margin-top: 0.35rem;
+}
+.error {
+  color: #98251d;
+  background: #fff0ef;
+  border: 1px solid #f4c9c4;
+  padding: 0.7rem;
+  border-radius: 0.6rem;
+}
+.login-form .error {
+  margin-bottom: 0.75rem;
+}
+.status-page {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.75rem;
+  min-height: 100dvh;
+  padding: 1rem;
+  text-align: center;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem clamp(1rem, 4vw, 4rem);
+  background: var(--navy);
+  color: #fff;
+}
+.bar > div:last-child {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+button.secondary {
+  background: transparent;
+  padding: 0.45rem 0.8rem;
+  border-color: #7185a5;
+  min-height: 2.35rem;
+}
+.catalog {
+  max-width: 85rem;
+  margin: auto;
+  padding: clamp(1rem, 4vw, 4rem);
+}
+.catalog h1 {
+  margin-bottom: 1.6rem;
+}
+.catalog-grid {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+.profile-menu,
+.sheet {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 0.85rem;
+  padding: 1.1rem;
+}
+.profile-menu input {
+  display: block;
+  width: 100%;
+  margin-top: 0.4rem;
+}
+.profile-menu ul {
+  padding: 0;
+  list-style: none;
+  margin: 0.7rem 0 0;
+}
+button.profile-button {
+  background: #fff;
+  color: #172338;
+  width: 100%;
+  text-align: left;
+  min-height: 2.6rem;
+  padding: 0.45rem 0.6rem;
+}
+button.profile-button:hover:not(:disabled),
+.profile-button[aria-pressed="true"] {
+  background: #e7efff;
+  color: #123d88;
+}
+.sheet h2 {
+  font-size: 1.8rem;
+}
+.profile-group {
+  color: var(--muted);
+}
+.sheet h3 {
+  margin-top: 1.5rem;
+}
+.sheet dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.8rem;
+}
+.sheet dt {
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.sheet dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sheet details {
+  padding: 0.6rem;
+  margin-top: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+.sheet summary {
+  cursor: pointer;
+  font-weight: 620;
+}
+.sheet summary span {
+  color: var(--muted);
+  font-weight: 400;
+}
+.sheet ul {
+  padding-left: 1.3rem;
+}
+.sheet li {
+  padding: 0.25rem 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .login {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .login-art {
+    padding: 1.35rem;
+    min-height: 0;
+    gap: 1.6rem;
+  }
+  .globe {
+    display: none;
+  }
+  .art-caption {
+    max-width: 100%;
+  }
+  .login-content {
+    padding: 2.2rem 1.35rem;
+    align-items: start;
+  }
+  .catalog-grid {
+    grid-template-columns: 1fr;
+  }
+  .profile-menu ul {
+    max-height: 12rem;
+    overflow: auto;
+  }
+  .bar > div:last-child > span {
+    display: none;
+  }
+}

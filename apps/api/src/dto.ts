@@ -1,0 +1,47 @@
+import { ApiProperty } from "@nestjs/swagger";
+import { IsEmail, IsString, MaxLength, MinLength } from "class-validator";
+import { Transform } from "class-transformer";
+import { normalizeEmail } from "../../../packages/core/src/identity";
+
+export class LoginBody {
+  @ApiProperty({ maxLength: 254 })
+  @Transform(({ value }) =>
+    typeof value === "string" ? normalizeEmail(value) : value,
+  )
+  @IsEmail()
+  @MaxLength(254)
+  email!: string;
+
+  @ApiProperty({ minLength: 1, maxLength: 128, writeOnly: true })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(128)
+  password!: string;
+}
+
+export class AccountView {
+  @ApiProperty({ format: "uuid" })
+  id!: string;
+
+  @ApiProperty({ format: "email" })
+  email!: string;
+
+  @ApiProperty()
+  displayName!: string;
+}
+
+export class ProfileSummary {
+  @ApiProperty()
+  id!: string;
+
+  @ApiProperty()
+  name!: string;
+
+  @ApiProperty()
+  revision!: number;
+}
+
+export class ProfileView extends ProfileSummary {
+  @ApiProperty({ type: "object", additionalProperties: true })
+  config!: object;
+}
