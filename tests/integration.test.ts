@@ -1,3 +1,5 @@
+import { collectionQueue } from "../packages/core/src/tasks";
+import { testMonitoring } from "./monitoring-cases";
 import { testAccessPhase } from "./access-cases";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -260,6 +262,11 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
     password: sampleLogin.password,
   });
 
+  await testMonitoring(t, base, origin, database, config.REDIS_URL, {
+    email: sampleLogin.email,
+    password: sampleLogin.password,
+  });
+
   await t.test("login rate limit remains enforced", async () => {
     const credentials = {
       email: sampleLogin.email,
@@ -276,7 +283,7 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
   });
 
   await t.test(
-    "BullMQ worker removes an expired database session",
+    "BullMQ worker dispatches real queue entries and removes expired database sessions",
     async () => {
       const healthPort = process.env.GRM_TEST_WORKER_PORT ?? "33091";
       const service = spawn(
@@ -296,12 +303,25 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
         maxRetriesPerRequest: null,
       });
       const queue = new Queue(maintenanceQueue, { connection });
+      const collection = new Queue(collectionQueue, { connection });
       const events = new QueueEvents(maintenanceQueue, { connection });
       t.after(async () => {
         await events.close();
         await queue.close();
+        await collection.close();
         connection.disconnect();
       });
+      const pending = await database.task.findFirstOrThrow({
+        where: { status: "QUEUED" },
+        orderBy: { createdAt: "asc" },
+      });
+      let dispatched = await collection.getJob(pending.id + "-1");
+      for (let attempt = 0; !dispatched && attempt < 30; attempt++) {
+        await delay(250);
+        dispatched = await collection.getJob(pending.id + "-1");
+      }
+      assert.equal(dispatched?.data.taskId, pending.id);
+      assert.equal(await collection.getGlobalConcurrency(), 2);
       const user = await database.user.findFirstOrThrow();
       const session = await database.userSession.create({
         data: {

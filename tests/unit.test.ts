@@ -129,3 +129,70 @@ test("passwords use distinct salted hashes and verify without retaining plaintex
   assert.equal(await verifyPassword(password, null), false);
   assert.equal(normalizeEmail(" ADMIN@Example.com "), "admin@example.com");
 });
+
+test("schedule respects Amsterdam DST and daily windows across midnight", async () => {
+  const { nextSchedule } =
+    await import("../packages/core/src/schedule-rules.js");
+  const rule = {
+    kind: "CRON" as const,
+    cron: "0 9 * * *",
+    intervalMins: null,
+    timezone: "Europe/Amsterdam",
+    windowStart: null,
+    windowEnd: null,
+    activeFrom: null,
+    activeUntil: null,
+  };
+  assert.equal(
+    nextSchedule(rule, new Date("2026-03-27T23:00:00Z"))?.toISOString(),
+    "2026-03-28T08:00:00.000Z",
+  );
+  assert.equal(
+    nextSchedule(rule, new Date("2026-03-28T23:00:00Z"))?.toISOString(),
+    "2026-03-29T07:00:00.000Z",
+  );
+  assert.equal(
+    nextSchedule(
+      {
+        ...rule,
+        kind: "INTERVAL",
+        cron: null,
+        intervalMins: 30,
+        timezone: "UTC",
+        windowStart: "22:00",
+        windowEnd: "03:00",
+      },
+      new Date("2026-12-03T02:30:00Z"),
+    )?.toISOString(),
+    "2026-12-03T22:00:00.000Z",
+  );
+});
+
+test("generation options normalize equivalent selections and preserve profile filters", async () => {
+  const { generationOptions, normalizedOptions, prepareGeneration } =
+    await import("../packages/core/src/generation.js");
+  const options = normalizedOptions(
+    generationOptions.parse({
+      mode: "2captcha_scrape",
+      searchType: "news",
+      withAi: true,
+      groupIds: ["b", "b"],
+    }),
+  );
+  const config = prepareGeneration(
+    {
+      region: "MX",
+      excludedDomains: ["test.example"],
+      queryGroups: [
+        { id: "a", name: "One", queries: ["one"] },
+        { id: "b", name: "Two", queries: ["two"] },
+      ],
+    },
+    options,
+  );
+  assert.deepEqual(config.queries, [{ text: "two", groupId: "b" }]);
+  assert.deepEqual(config.excludedDomains, ["test.example"]);
+  assert.deepEqual(config.groupIds, ["b"]);
+  assert.equal(config.searchType, "web");
+  assert.equal(config.withAi, false);
+});
