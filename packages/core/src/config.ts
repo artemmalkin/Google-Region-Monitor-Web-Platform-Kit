@@ -29,6 +29,13 @@ const servicesSchema = z.object({
 const port = z.coerce.number().int().min(1).max(65535);
 
 const collectionSettings = {
+  COLLECTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
+  PROVIDER_REQUEST_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(10_000)
+    .default(400),
   COLLECTION_ENABLED: z
     .enum(["true", "false"])
     .default("false")
@@ -61,7 +68,6 @@ const workerSchema = servicesSchema
   .extend({
     ...collectionSettings,
     WORKER_HEALTH_PORT: port.default(3001),
-    COLLECTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
     COLLECTION_MAX_OPERATIONS: z.coerce
       .number()
       .int()

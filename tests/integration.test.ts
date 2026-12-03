@@ -458,6 +458,7 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
       }
       assert.ok(heartbeat);
       assert.ok(await connection.get(schedulerTickKey));
+      assert.ok(await database.providerLoadSample.count());
       const queue = new Queue(maintenanceQueue, { connection });
       const collection = new Queue(collectionQueue, { connection });
       const events = new QueueEvents(maintenanceQueue, { connection });

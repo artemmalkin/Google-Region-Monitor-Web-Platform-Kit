@@ -1,3 +1,5 @@
+import { ReportLinks } from "./report-links";
+import { ReportPreview } from "./report-preview-ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, messageFor, write, type ProfileDetail } from "./api";
 import { dateLabel, ErrorNotice, useAction } from "./security-ui";
@@ -311,40 +313,12 @@ type Task = {
   attemptNo: number;
   profileRevision: number;
   canCancel: boolean;
+  canReadReport: boolean;
+  canExportReport: boolean;
   canRetry: boolean;
   profile: { name: string };
   reportVersion?: { id: string; status: string };
 };
-
-export function ReportLinks({
-  id,
-  hasHtml,
-  canExport,
-  status,
-}: {
-  id: string;
-  hasHtml: boolean;
-  canExport: boolean;
-  status: string;
-}) {
-  const path = "/api/v1/reports/" + encodeURIComponent(id) + "/content?format=";
-  return (
-    <div className="actions">
-      {hasHtml && (
-        <a href={path + "html"} target="_blank" rel="noopener noreferrer">
-          Открыть отчёт
-        </a>
-      )}
-      {canExport && status !== "FAILED" && (
-        <>
-          {hasHtml && <a href={path + "html&download=1"}>Скачать HTML</a>}
-          <a href={path + "json"}>Скачать JSON</a>
-          {hasHtml && <a href={path + "csv"}>Скачать CSV</a>}
-        </>
-      )}
-    </div>
-  );
-}
 
 type History = {
   items: (Version & {
@@ -421,6 +395,7 @@ export function ReportHistory() {
 
 export function Tasks() {
   const [tasks, setTasks] = useState<Task[]>();
+  const [opened, setOpened] = useState<Task>();
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const action = useAction();
@@ -454,6 +429,19 @@ export function Tasks() {
           Обновить
         </button>
       </div>
+      {opened && (
+        <div className="stack">
+          <button className="outline" onClick={() => setOpened(undefined)}>
+            Закрыть отчёт задания
+          </button>
+          <ReportPreview
+            key={opened.id}
+            title={opened.profile.name}
+            path={"tasks/" + opened.id + "/report-preview"}
+            canExport={opened.canExportReport}
+          />
+        </div>
+      )}
       <section className="panel stack">
         <ErrorNotice>{error || action.error}</ErrorNotice>
         <p role="status">{message}</p>
@@ -474,6 +462,14 @@ export function Tasks() {
                   <span className="muted">Запуск по расписанию</span>
                 )}
               </div>
+              {task.canReadReport &&
+                (task.status === "RUNNING" ||
+                  task.reportVersion?.status === "SUCCESS" ||
+                  task.reportVersion?.status === "PARTIAL") && (
+                  <button className="outline" onClick={() => setOpened(task)}>
+                    Посмотреть отчёт задания
+                  </button>
+                )}
               {task.canRetry && (
                 <button
                   className="outline"

@@ -3,6 +3,7 @@ export type Profile = {
   id: string;
   name: string;
   revision: number;
+  profileGroup?: string;
   type: "STANDARD" | "CUSTOM";
   visibility: "SHARED" | "PRIVATE";
   isActive: boolean;

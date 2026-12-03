@@ -41,6 +41,21 @@ function ConfigForm({
       group,
     })),
   );
+  const [profileGroups, setProfileGroups] = useState<string[]>([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Profile[]>("profiles", { signal: controller.signal })
+      .then((profiles) => {
+        if (!controller.signal.aborted)
+          setProfileGroups(
+            [
+              ...new Set(profiles.flatMap((item) => item.profileGroup || [])),
+            ].sort(),
+          );
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
   const resultLangs = config?.resultLangs;
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -96,9 +111,15 @@ function ConfigForm({
           Группа профилей
           <input
             name="profileGroup"
+            list="existing-profile-groups"
             defaultValue={config?.profileGroup}
             maxLength={80}
           />
+          <datalist id="existing-profile-groups">
+            {profileGroups.map((group) => (
+              <option key={group} value={group} />
+            ))}
+          </datalist>
         </label>
         <label>
           Код региона

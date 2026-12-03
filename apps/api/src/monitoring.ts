@@ -299,6 +299,11 @@ export class MonitoringService {
     return tasks.map((task) => ({
       ...task,
       canCancel: cancellationAllowed(access, user, task),
+      canReadReport: access.allows("reports.view", "profile:" + task.profileId),
+      canExportReport: access.allows(
+        "reports.export",
+        "profile:" + task.profileId,
+      ),
       canRetry:
         task.status === "FAILED" &&
         task.type !== "CUSTOM_QUERY" &&
@@ -462,6 +467,86 @@ export class MonitoringService {
         ? withHtml(report.latestSuccessfulVersion)
         : null,
       versions: report?.versions.map(withHtml) ?? [],
+    };
+  }
+
+  async reportPreview(request: SessionRequest, id: string, known: string) {
+    const db = this.runtime.database;
+    const user = request.account.id;
+    const access = await readAccess(db, user, request.sessionId);
+    await visibleProfile(db, access, user, id);
+    access.require("reports.view", "profile:" + id);
+    return this.previewFor(
+      { profileId: id, type: { not: "CUSTOM_QUERY" } },
+      { report: { key: "profile:" + id } },
+      known,
+    );
+  }
+
+  async taskPreview(request: SessionRequest, id: string, known: string) {
+    const task = await this.task(request, id);
+    const access = await readAccess(
+      this.runtime.database,
+      request.account.id,
+      request.sessionId,
+    );
+    access.require("reports.view", "profile:" + task.profileId);
+    return this.previewFor({ id }, { taskId: id }, known);
+  }
+
+  private async previewFor(
+    task: Prisma.TaskWhereInput,
+    report: Prisma.ReportVersionWhereInput,
+    known: string,
+  ) {
+    const db = this.runtime.database;
+    const live = await db.collectionRun.findFirst({
+      where: {
+        preview: { not: Prisma.DbNull },
+        task: { ...task, status: "RUNNING" },
+      },
+      orderBy: [{ task: { createdAt: "desc" } }, { taskId: "desc" }],
+      select: { taskId: true, liveRevision: true },
+    });
+    if (live) {
+      const cursor = live.taskId + "." + live.liveRevision;
+      if (cursor === known) return { cursor };
+      const row = await db.collectionRun.findUnique({
+        where: { taskId: live.taskId },
+        select: { preview: true },
+      });
+      if (row?.preview) return { cursor, live: true, content: row.preview };
+    }
+    const version = await db.reportVersion.findFirst({
+      where: {
+        ...report,
+        status: { in: ["SUCCESS", "PARTIAL"] },
+      },
+      orderBy: { version: "desc" },
+      select: {
+        id: true,
+        version: true,
+        status: true,
+        generatedAt: true,
+        rendererVersion: true,
+      },
+    });
+    const cursor = version?.id ?? "empty";
+    if (cursor === known) return { cursor };
+    const stored =
+      version &&
+      (await db.reportVersion.findUniqueOrThrow({
+        where: { id: version.id },
+        select: { content: true },
+      }));
+    return {
+      cursor,
+      live: false,
+      content: stored?.content ?? null,
+      version: version && {
+        ...version,
+        hasHtml: Boolean(version.rendererVersion),
+      },
     };
   }
 
@@ -813,6 +898,32 @@ export class MonitoringController {
   @Get("profiles/:id/report")
   report(@Req() request: SessionRequest, @Param("id") id: string) {
     return this.service.reports(request, input(profileId, id));
+  }
+
+  @Get("profiles/:id/report-preview")
+  preview(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Query("known") known?: string,
+  ) {
+    return this.service.reportPreview(
+      request,
+      input(profileId, id),
+      input(z.string().max(80), known ?? ""),
+    );
+  }
+
+  @Get("tasks/:id/report-preview")
+  taskPreview(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Query("known") known?: string,
+  ) {
+    return this.service.taskPreview(
+      request,
+      input(uuid, id),
+      input(z.string().max(80), known ?? ""),
+    );
   }
 
   @Get("profiles/:id/report/:version/html")

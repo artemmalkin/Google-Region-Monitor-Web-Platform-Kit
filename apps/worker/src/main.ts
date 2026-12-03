@@ -10,6 +10,7 @@ import {
 import {
   maintenanceQueue,
   pruneSessions,
+  refreshProviderStats,
 } from "../../../packages/core/src/maintenance";
 
 import {
@@ -29,6 +30,13 @@ import {
   type CollectionJob,
 } from "../../../packages/core/src/collection/store";
 import { createCollectionProcessor } from "../../../packages/core/src/collection/run";
+import { fetchProviderStats } from "../../../packages/core/src/collection/provider-stats";
+import {
+  providerRequestGate,
+  readProviderSettings,
+  statsKey,
+  statsPendingKey,
+} from "../../../packages/core/src/collection/provider-control";
 import { twoCaptchaProvider } from "../../../packages/core/src/collection/provider";
 
 async function main() {
@@ -40,9 +48,38 @@ async function main() {
     maxRetriesPerRequest: null,
   });
   const queue = new Queue(maintenanceQueue, { connection });
+  const providerDefaults = {
+    concurrentRequests: config.COLLECTION_CONCURRENCY,
+    intervalMs: config.PROVIDER_REQUEST_INTERVAL_MS,
+  };
+  const providerGate = providerRequestGate(database, probe, providerDefaults);
+  const limits = () => readProviderSettings(database, providerDefaults);
+  const provider = twoCaptchaProvider(config.TWO_CAPTCHA_API_KEY);
   const worker = new Worker(
     maintenanceQueue,
     async (job) => {
+      if (job.name === refreshProviderStats) {
+        try {
+          const stats = config.TWO_CAPTCHA_API_KEY
+            ? await fetchProviderStats(
+                database,
+                config.TWO_CAPTCHA_API_KEY,
+                providerGate,
+              )
+            : { unconfigured: true };
+          await probe.set(statsKey, JSON.stringify(stats), "EX", 86400);
+        } catch {
+          await probe.set(
+            statsKey,
+            JSON.stringify({ failed: true }),
+            "EX",
+            86400,
+          );
+        } finally {
+          await probe.del(statsPendingKey);
+        }
+        return;
+      }
       if (job.name !== pruneSessions)
         throw new Error("Unrecognized maintenance job");
       const [result] = await database.$transaction([
@@ -51,6 +88,9 @@ async function main() {
         }),
         database.presenceTab.deleteMany({
           where: { lastSeenAt: { lte: new Date(Date.now() - 3_600_000) } },
+        }),
+        database.providerLoadSample.deleteMany({
+          where: { at: { lt: new Date(Date.now() - 172_800_000) } },
         }),
       ]);
       return { removed: result.count };
@@ -109,9 +149,12 @@ async function main() {
   const processor = config.COLLECTION_ENABLED
     ? createCollectionProcessor(
         database,
-        twoCaptchaProvider(config.TWO_CAPTCHA_API_KEY),
         {
-          concurrency: config.COLLECTION_CONCURRENCY,
+          submit: (operation) => providerGate(() => provider.submit(operation)),
+          poll: (reference) => providerGate(() => provider.poll(reference)),
+        },
+        {
+          concurrency: async () => (await limits()).concurrentRequests,
           maxOperations: config.COLLECTION_MAX_OPERATIONS,
           searchTypes: config.TWO_CAPTCHA_GOOGLE_TYPES,
           withAi: config.TWO_CAPTCHA_WITH_AI,
@@ -134,7 +177,7 @@ async function main() {
             .set(workerJobKey, new Date().toISOString())
             .catch(() => undefined);
         },
-        { connection, concurrency: config.COLLECTION_CONCURRENCY },
+        { connection, concurrency: 10 },
       )
     : null;
   collectionWorker?.on("error", () =>
@@ -145,10 +188,29 @@ async function main() {
   );
 
   let working: Promise<void> | undefined;
-  let queueConfigured = false;
+  let queueConcurrency: number | undefined;
   let lastHeartbeat = 0;
+  let sampledAt = -1;
+
+  async function sampleProviderLoad() {
+    const currentMinute = Math.floor(Date.now() / 60_000);
+    if (sampledAt === currentMinute) return;
+    const at = new Date(currentMinute * 60_000);
+    await database.$executeRaw`
+      INSERT INTO "ProviderLoadSample" (at, queued, running)
+      SELECT ${at},
+        COUNT(*) FILTER (WHERE o.status = 'READY')::int,
+        COUNT(*) FILTER (WHERE o.status IN ('SENDING', 'PENDING'))::int
+      FROM "CollectionOperation" o JOIN "Task" t ON t.id = o."taskId"
+      WHERE t.status IN ('RUNNING', 'CANCELLING')
+        AND o.status IN ('READY', 'SENDING', 'PENDING')
+      ON CONFLICT (at) DO NOTHING
+    `;
+    sampledAt = currentMinute;
+  }
+
   probe.on("close", () => {
-    queueConfigured = false;
+    queueConcurrency = undefined;
   });
 
   function tick() {
@@ -162,12 +224,12 @@ async function main() {
         });
       if (probe.status !== "ready") return;
       try {
-        if (!queueConfigured) {
-          await dispatchQueue.setGlobalConcurrency(
-            config.COLLECTION_CONCURRENCY,
-          );
-          queueConfigured = true;
+        const currentConcurrency = (await limits()).concurrentRequests;
+        if (queueConcurrency !== currentConcurrency) {
+          await dispatchQueue.setGlobalConcurrency(currentConcurrency);
+          queueConcurrency = currentConcurrency;
         }
+        await sampleProviderLoad();
         if (processor) await requeueInterruptedCollections(database);
         await deliverPending(database, dispatchQueue);
         if (Date.now() - lastHeartbeat >= 10_000) {
@@ -208,7 +270,7 @@ async function main() {
       if (
         ready &&
         registered &&
-        queueConfigured &&
+        queueConcurrency !== undefined &&
         worker.isRunning() &&
         (!collectionWorker || collectionWorker.isRunning()) &&
         connection.status === "ready"

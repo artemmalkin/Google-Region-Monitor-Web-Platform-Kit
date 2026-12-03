@@ -13,6 +13,8 @@ x-node: &node-service
   environment: &service-env
     DATABASE_URL: postgresql://grm:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${GRM_DATABASE_NAME:-grm}?schema=public
     REDIS_URL: redis://redis:6379
+    COLLECTION_CONCURRENCY: ${COLLECTION_CONCURRENCY:-2}
+    PROVIDER_REQUEST_INTERVAL_MS: ${PROVIDER_REQUEST_INTERVAL_MS:-400}
     COLLECTION_ENABLED: ${COLLECTION_ENABLED:-false}
     TWO_CAPTCHA_GOOGLE_TYPES: ${TWO_CAPTCHA_GOOGLE_TYPES:-web,news,web_news}
     TWO_CAPTCHA_WITH_AI: ${TWO_CAPTCHA_WITH_AI:-false}
@@ -82,7 +84,6 @@ services:
     command: ["node", "dist/apps/worker/src/main.js"]
     environment:
       <<: *service-env
-      COLLECTION_CONCURRENCY: ${COLLECTION_CONCURRENCY:-2}
       COLLECTION_MAX_OPERATIONS: ${COLLECTION_MAX_OPERATIONS:-100}
       TWO_CAPTCHA_API_KEY: ${TWO_CAPTCHA_API_KEY:-}
       TWO_CAPTCHA_ESTIMATED_GOOGLE_USD: ${TWO_CAPTCHA_ESTIMATED_GOOGLE_USD:-}

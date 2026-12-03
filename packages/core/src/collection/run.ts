@@ -1,4 +1,4 @@
-import type { CollectionOperation, PrismaClient } from "@prisma/client";
+import type { CollectionOperation, Prisma, PrismaClient } from "@prisma/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CollectionProvider } from "./provider";
 import { collectionPlan, collectionRequest, operationSchema } from "./plan";
@@ -21,7 +21,7 @@ import {
 
 type Settings = {
   estimates?: import("./costs").Estimates;
-  concurrency: number;
+  concurrency: number | (() => Promise<number>);
   maxOperations: number;
   searchTypes: string[];
   withAi: boolean;
@@ -238,6 +238,17 @@ export function createCollectionProcessor(
               new Date(),
               (url) => resolveGoogleGoto(url, settings.redirects),
               settings.secret,
+              async (preview) => {
+                await collectionTransaction(db, claim, async (tx) => {
+                  await tx.collectionRun.update({
+                    where: { taskId: task.id },
+                    data: {
+                      preview: preview as Prisma.InputJsonObject,
+                      liveRevision: { increment: 1 },
+                    },
+                  });
+                });
+              },
             );
             if (!compiled.summary.pages) {
               await finishCollection(db, claim, {
@@ -277,7 +288,9 @@ export function createCollectionProcessor(
             db,
             claim,
             dueSubmit.position,
-            settings.concurrency,
+            typeof settings.concurrency === "number"
+              ? settings.concurrency
+              : await settings.concurrency(),
           ))
         ) {
           await submit(claim, dueSubmit);

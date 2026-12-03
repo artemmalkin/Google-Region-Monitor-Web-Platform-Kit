@@ -109,6 +109,14 @@ function canEdit(access: Access, profile: Profile, userId: string) {
   return access.allows("admin.profiles.manage", scope);
 }
 
+function configGroup(value: Prisma.JsonValue) {
+  const name =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? value.profileGroup
+      : undefined;
+  return typeof name === "string" ? name.trim() : "";
+}
+
 function view(
   profile: Profile,
   access: Access,
@@ -210,9 +218,22 @@ export class ProfileService {
       select: summary,
       orderBy: [{ name: "asc" }, { id: "asc" }],
     });
+    const groups = await db.$queryRaw<
+      { id: string; profileGroup: string | null }[]
+    >`
+      SELECT p.id, CASE WHEN jsonb_typeof(r."configJson"->'profileGroup') = 'string'
+        THEN r."configJson"->>'profileGroup' END AS "profileGroup"
+      FROM "Profile" p JOIN "ProfileRevision" r ON r."profileId" = p.id AND r.revision = p."currentRevision"
+    `;
+    const groupById = new Map(
+      groups.map(({ id, profileGroup }) => [id, profileGroup?.trim() || ""]),
+    );
     return profiles
       .filter((profile) => readProfile(access, profile, userId))
-      .map((profile) => view(profile, access, userId, this.runtime.config));
+      .map((profile) => ({
+        ...view(profile, access, userId, this.runtime.config),
+        profileGroup: groupById.get(profile.id) ?? "",
+      }));
   }
 
   async get(request: Request, id: string) {
@@ -231,6 +252,7 @@ export class ProfileService {
     return {
       ...view(profile, access, userId, this.runtime.config),
       config: snapshot.configJson,
+      profileGroup: configGroup(snapshot.configJson),
     };
   }
 
@@ -295,7 +317,10 @@ export class ProfileService {
         select: summary,
       });
       await recordAudit(tx, userId, "profile.created", id);
-      return view(profile, access, userId, this.runtime.config);
+      return {
+        ...view(profile, access, userId, this.runtime.config),
+        profileGroup: body.config.profileGroup?.trim() ?? "",
+      };
     });
   }
 
@@ -354,7 +379,10 @@ export class ProfileService {
         select: summary,
       });
       await recordAudit(tx, userId, "profile.published", id, { revision });
-      return view(published, access, userId, this.runtime.config);
+      return {
+        ...view(published, access, userId, this.runtime.config),
+        profileGroup: config.profileGroup?.trim() ?? "",
+      };
     });
   }
 

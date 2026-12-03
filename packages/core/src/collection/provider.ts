@@ -75,6 +75,28 @@ async function json(response: Response): Promise<unknown> {
   }
 }
 
+export async function twoCaptchaBalance(
+  apiKey: string,
+  send: typeof fetch = fetch,
+) {
+  const response = await send("https://api.2captcha.com/getBalance", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ clientKey: apiKey }),
+    redirect: "error",
+    signal: AbortSignal.timeout(15_000),
+  });
+  const result = object(await json(response));
+  if (
+    !response.ok ||
+    result.errorId !== 0 ||
+    typeof result.balance !== "number" ||
+    !Number.isFinite(result.balance)
+  )
+    throw new Error("PROVIDER_BALANCE_UNAVAILABLE");
+  return result.balance;
+}
+
 export type HistoryType = "google_search" | "scrape";
 
 export async function twoCaptchaHistory(

@@ -1,6 +1,11 @@
 import { reconcileTwoCaptcha } from "../../../packages/core/src/collection/costs";
 import { readWorkerConfig } from "../../../packages/core/src/config";
-import { createDatabase } from "../../../packages/core/src/connections";
+import { twoCaptchaHistory } from "../../../packages/core/src/collection/provider";
+import { providerRequestGate } from "../../../packages/core/src/collection/provider-control";
+import {
+  createDatabase,
+  createRedis,
+} from "../../../packages/core/src/connections";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -18,15 +23,23 @@ async function main() {
     return;
   }
   const database = createDatabase(config.DATABASE_URL);
+  const redis = createRedis(config.REDIS_URL);
+  const gate = providerRequestGate(database, redis, {
+    concurrentRequests: config.COLLECTION_CONCURRENCY,
+    intervalMs: config.PROVIDER_REQUEST_INTERVAL_MS,
+  });
   try {
     const result = await reconcileTwoCaptcha(
       database,
       config.TWO_CAPTCHA_API_KEY,
       Number(args[0] ?? 0),
+      (key, type, offset, limit) =>
+        gate(() => twoCaptchaHistory(key, type, offset, limit)),
     );
     console.log(JSON.stringify(result));
     if (result.unavailableTypes) process.exitCode = 1;
   } finally {
+    redis.disconnect();
     await database.$disconnect();
   }
 }

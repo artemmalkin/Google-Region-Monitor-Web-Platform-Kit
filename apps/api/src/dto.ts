@@ -37,6 +37,9 @@ export class ProfileSummary {
   @ApiProperty()
   name!: string;
 
+  @ApiProperty({ required: false })
+  profileGroup?: string;
+
   @ApiProperty()
   revision!: number;
 

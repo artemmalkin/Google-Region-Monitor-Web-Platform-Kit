@@ -9,6 +9,7 @@ const content = z.object({
       title: z.string(),
       snippet: z.string(),
       url: z.string().nullable(),
+      redirectUrl: z.string().optional(),
       display: z.string(),
       sources: z.array(
         z.object({
@@ -44,7 +45,7 @@ export function exportReportCsv(value: unknown) {
         [
           entry.title,
           entry.snippet,
-          entry.url,
+          entry.url ?? entry.redirectUrl ?? null,
           entry.display,
           source.source,
           query?.text ?? "",

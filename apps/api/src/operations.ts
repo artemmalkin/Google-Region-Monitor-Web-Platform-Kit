@@ -1,4 +1,4 @@
-import { Controller, Get, Req, UseGuards } from "@nestjs/common";
+import { Controller, Get, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiCookieAuth } from "@nestjs/swagger";
 import { readFile, statfs } from "node:fs/promises";
 import { z } from "zod";
@@ -8,6 +8,7 @@ import {
   workerJobKey,
 } from "../../../packages/core/src/operations";
 import { readAccess } from "./access";
+import { input } from "./inputs";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
 
@@ -43,6 +44,64 @@ function time(value: string | null) {
 @ApiCookieAuth("session")
 export class OperationsController {
   constructor(private readonly runtime: Runtime) {}
+
+  @Get("load")
+  async load(
+    @Req() request: SessionRequest,
+    @Query("range") range?: string,
+    @Query("series") series?: string,
+  ) {
+    const hourly = input(z.enum(["hour", "day"]), range ?? "day") === "hour";
+    const period = hourly ? 60 : 1440;
+    const step = hourly ? 1 : 15;
+    const database = this.runtime.database;
+    const access = await readAccess(
+      database,
+      request.account.id,
+      request.sessionId,
+    );
+    access.require("admin.system_monitor.view");
+    if (
+      input(z.enum(["platform", "provider"]), series ?? "platform") ===
+      "provider"
+    ) {
+      return database.$queryRaw<
+        { at: Date; queued: number | null; running: number | null }[]
+      >`
+        WITH settings AS (SELECT ${step}::int * interval '1 minute' AS size,
+          TIMESTAMPTZ '2000-01-01 00:00:00+00' AS origin),
+        samples AS (
+          SELECT generate_series(date_bin(size, now() - ${period}::int * interval '1 minute', origin),
+            date_bin(size, now(), origin), size) AS bucket
+          FROM settings
+        ), measured AS (
+          SELECT DISTINCT ON (date_bin(size, at, origin))
+            date_bin(size, at, origin) AS bucket, at, queued, running
+          FROM "ProviderLoadSample" CROSS JOIN settings
+          WHERE at >= now() - ${period}::int * interval '1 minute'
+          ORDER BY date_bin(size, at, origin), at DESC
+        )
+        SELECT COALESCE(m.at, s.bucket) AS at, m.queued, m.running
+        FROM samples s LEFT JOIN measured m USING (bucket) ORDER BY s.bucket
+      `;
+    }
+    return database.$queryRaw<{ at: Date; queued: number; running: number }[]>`
+      WITH samples AS (
+        SELECT generate_series(now() - ${period}::int * interval '1 minute', now(), ${step}::int * interval '1 minute') AS at
+      ), timelines AS (
+        SELECT e.status, e."createdAt" AS starts,
+          lead(e."createdAt") OVER (PARTITION BY e."taskId" ORDER BY e."createdAt", e.id) AS ends
+        FROM "TaskEvent" e JOIN "Task" t ON t.id = e."taskId"
+        WHERE t."finishedAt" IS NULL OR t."finishedAt" >= now() - ${period}::int * interval '1 minute'
+      )
+      SELECT s.at,
+        count(*) FILTER (WHERE t.status IN ('QUEUED', 'RETRY_SCHEDULED'))::int AS queued,
+        count(*) FILTER (WHERE t.status IN ('RUNNING', 'CANCELLING'))::int AS running
+      FROM samples s LEFT JOIN timelines t
+        ON t.starts <= s.at AND (t.ends IS NULL OR t.ends > s.at)
+      GROUP BY s.at ORDER BY s.at
+    `;
+  }
 
   @Get()
   async overview(@Req() request: SessionRequest) {

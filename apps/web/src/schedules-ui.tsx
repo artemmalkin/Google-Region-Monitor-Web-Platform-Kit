@@ -3,6 +3,33 @@ import { api, messageFor, write } from "./api";
 import { apiLabels, modeLabels, PeriodSelect } from "./monitoring-ui";
 import { dateLabel, ErrorNotice, useAction } from "./security-ui";
 
+const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const zones = new Set([
+  "UTC",
+  "Europe/Moscow",
+  "Europe/Samara",
+  browserZone,
+  ...(Intl.supportedValuesOf?.("timeZone") ?? []),
+]);
+function zoneOptions(current: string) {
+  return [...new Set([current, ...zones])].sort().map((zone) => {
+    try {
+      const offset = new Intl.DateTimeFormat("en", {
+        timeZone: zone,
+        timeZoneName: "shortOffset",
+      })
+        .formatToParts(new Date())
+        .find((part) => part.type === "timeZoneName")?.value;
+      return {
+        zone,
+        label: zone.replaceAll("_", " ") + (offset ? " · " + offset : ""),
+      };
+    } catch {
+      return { zone, label: zone };
+    }
+  });
+}
+
 type Schedule = {
   id: string;
   profileId: string | null;
@@ -103,8 +130,7 @@ function ScheduleForm({
         "PUT",
         {
           policy,
-          timezone:
-            text("timezone") || schedule?.timezone || "Europe/Amsterdam",
+          timezone: text("timezone") || schedule?.timezone || browserZone,
           kind,
           ...(kind === "CRON"
             ? { cron: text("cron") || schedule?.cron || "0 9 * * *" }
@@ -199,13 +225,20 @@ function ScheduleForm({
               </label>
             )}
             <label>
-              Часовой пояс IANA
-              <input
+              Часовой пояс
+              <select
                 name="timezone"
-                defaultValue={schedule?.timezone ?? "Europe/Amsterdam"}
+                defaultValue={schedule?.timezone ?? browserZone}
                 required
-                maxLength={100}
-              />
+              >
+                {zoneOptions(schedule?.timezone ?? browserZone).map(
+                  ({ zone, label }) => (
+                    <option key={zone} value={zone}>
+                      {label}
+                    </option>
+                  ),
+                )}
+              </select>
             </label>
             <label>
               Источник

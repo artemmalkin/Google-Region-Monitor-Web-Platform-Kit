@@ -17,8 +17,10 @@ import {
   useAction,
   type Access,
 } from "./security-ui";
-import { ProfileMonitoring, ReportHistory, Tasks } from "./monitoring-ui";
+import { ProfileMonitoring, Tasks } from "./monitoring-ui";
 import { Operations, presenceNotice, usePresence } from "./operations-ui";
+import { ReportsWorkspace } from "./reports-ui";
+import { groupProfiles } from "./profile-groups";
 import { Integration } from "./integration-ui";
 import { Schedules } from "./schedules-ui";
 import "./styles.css";
@@ -245,7 +247,12 @@ function Catalog({
     setProfiles((previous) =>
       [
         ...(previous ?? []).filter((item) => item.id !== updated.id),
-        updated,
+        {
+          ...updated,
+          profileGroup:
+            updated.profileGroup ??
+            previous?.find(({ id }) => id === updated.id)?.profileGroup,
+        },
       ].sort((a, b) => a.name.localeCompare(b.name, "ru")),
     );
     setSelected(updated.id);
@@ -287,32 +294,37 @@ function Catalog({
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
               />
-              <ul>
-                {visible?.map((item) => (
-                  <li key={item.id}>
-                    <button
-                      className="profile-button"
-                      aria-pressed={selected === item.id}
-                      onClick={() => {
-                        if (item.id === selected && profileError)
-                          setDetailRetry((attempt) => attempt + 1);
-                        if (item.id !== selected) setProfile(undefined);
-                        setProfileError("");
-                        setCreating(false);
-                        setSelected(item.id);
-                      }}
-                    >
-                      {item.name}
-                      {item.visibility === "PRIVATE" && (
-                        <span className="profile-label">Личный</span>
-                      )}
-                      {!item.isActive && (
-                        <span className="profile-label">Архив</span>
-                      )}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              {groupProfiles(visible ?? []).map(([group, entries]) => (
+                <section key={group}>
+                  <h2>{group || "Без группы"}</h2>
+                  <ul>
+                    {entries.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          className="profile-button"
+                          aria-pressed={selected === item.id}
+                          onClick={() => {
+                            if (item.id === selected && profileError)
+                              setDetailRetry((attempt) => attempt + 1);
+                            if (item.id !== selected) setProfile(undefined);
+                            setProfileError("");
+                            setCreating(false);
+                            setSelected(item.id);
+                          }}
+                        >
+                          {item.name}
+                          {item.visibility === "PRIVATE" && (
+                            <span className="profile-label">Личный</span>
+                          )}
+                          {!item.isActive && (
+                            <span className="profile-label">Архив</span>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
               {!visible?.length && (
                 <p role="status">
                   {filter
@@ -494,7 +506,7 @@ function Workspace({
         />
       )}
       {page === "tasks" && <Tasks />}
-      {page === "reports" && <ReportHistory />}
+      {page === "reports" && <ReportsWorkspace />}
       {page === "integration" && access && (
         <Integration permissions={access.permissions} />
       )}

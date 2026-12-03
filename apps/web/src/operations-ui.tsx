@@ -1,3 +1,4 @@
+import { TaskLoad } from "./load-ui";
 import { useEffect, useRef, useState } from "react";
 import { api, messageFor } from "./api";
 import { ErrorNotice } from "./security-ui";
@@ -260,6 +261,7 @@ export function Operations({ permissions }: { permissions: string[] }) {
           )}
         </section>
       )}
+      {canSystem && <TaskLoad />}
       {canPresence && (
         <section className="panel stack">
           <h2>Присутствие на сайте</h2>

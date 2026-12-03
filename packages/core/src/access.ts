@@ -7,6 +7,7 @@ export const permissionCatalog = {
   "api.reports.generate": "Генерация через внешний API",
   "admin.presence.view": "Просмотр присутствия на сайте",
   "admin.system_monitor.view": "Просмотр состояния сервисов",
+  "admin.settings.manage": "Настройка нагрузки 2Captcha",
   "admin.costs.view": "Просмотр всех расходов",
   "profiles.view": "Просмотр профилей",
   "profiles.create_custom": "Создание личных профилей",

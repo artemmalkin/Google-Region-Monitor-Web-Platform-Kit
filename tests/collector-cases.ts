@@ -2,6 +2,8 @@ import { finishTask, startTask } from "../packages/core/src/tasks";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { providerRequestGate } from "../packages/core/src/collection/provider-control";
+import { fetchProviderStats } from "../packages/core/src/collection/provider-stats";
 import { reconcileTwoCaptcha } from "../packages/core/src/collection/costs";
 import { twoCaptchaHistory } from "../packages/core/src/collection/provider";
 import type { TestContext } from "node:test";
@@ -113,6 +115,203 @@ export async function testCollector(
       },
     };
   }
+
+  await t.test(
+    "report preview progressively replaces opaque Google wrappers and publishes a final version",
+    async () => {
+      const item = await generate(
+        "live-goto-progress",
+        "google_api",
+        1,
+        "news",
+      );
+      function deferred() {
+        let resolve!: (target: string) => void;
+        const promise = new Promise<string>((done) => {
+          resolve = done;
+        });
+        return { promise, resolve };
+      }
+      const first = deferred();
+      const last = deferred();
+      const wrappers = ["opaque_one", "opaque_two"].map(
+        (id) => "https://www.google.com/goto?url=" + id,
+      );
+      const provider = {
+        submit: async () => ({
+          kind: "accepted" as const,
+          reference: "provider-live-goto",
+          result: {
+            status: "success",
+            groups: {
+              news: {
+                items: wrappers.map((url, index) => ({
+                  title: "Test link " + index,
+                  url,
+                })),
+              },
+            },
+          },
+        }),
+        poll: async () => assert.fail("Immediate result should not poll"),
+      };
+      const working = createCollectionProcessor(db, provider, {
+        ...settings,
+        redirects: {
+          addresses: async () => [{ address: "8.8.8.8", family: 4 }],
+          location: async (target) =>
+            target.href === wrappers[0] ? first.promise : last.promise,
+        },
+      })(item);
+      const previewPath = path + "/report-preview";
+      async function readPreview() {
+        const response = await request(previewPath, "GET", cookie);
+        assert.equal(response.status, 200);
+        return (await response.json()) as {
+          cursor: string;
+          live: boolean;
+          content?: { entries: { url: string | null; redirectUrl?: string }[] };
+        };
+      }
+      try {
+        assert.equal((await request(previewPath, "GET")).status, 401);
+        let view = await readPreview();
+        for (let attempt = 0; !view.live && attempt < 30; attempt++) {
+          await delay(50);
+          view = await readPreview();
+        }
+        assert.equal(view.live, true);
+        assert.deepEqual(
+          view.content?.entries.map((entry) => entry.redirectUrl),
+          wrappers,
+        );
+        const unchanged = await request(
+          previewPath + "?known=" + view.cursor,
+          "GET",
+          cookie,
+        );
+        assert.deepEqual(await unchanged.json(), { cursor: view.cursor });
+        await delay(450);
+        first.resolve("https://news.example.org/original-one");
+        for (
+          let attempt = 0;
+          !view.content?.entries[0]?.url && attempt < 30;
+          attempt++
+        ) {
+          await delay(50);
+          view = await readPreview();
+        }
+        assert.equal(view.live, true);
+        assert.equal(
+          view.content?.entries[0].url,
+          "https://news.example.org/original-one",
+        );
+        assert.equal(view.content?.entries[1].redirectUrl, wrappers[1]);
+        last.resolve("https://news.example.org/original-two");
+        await working;
+        const complete = await readPreview();
+        assert.equal(complete.live, false);
+        assert.equal(
+          complete.content?.entries[1].url,
+          "https://news.example.org/original-two",
+        );
+      } finally {
+        first.resolve("https://news.example.org/original-one");
+        last.resolve("https://news.example.org/original-two");
+        await working;
+      }
+
+      const direct = await request(
+        "tasks/" + item.taskId + "/report-preview",
+        "GET",
+        cookie,
+      );
+      assert.equal(direct.status, 200);
+      const stats = await fetchProviderStats(
+        db,
+        secret,
+        async (run) => run(),
+        async (target, options) => {
+          const url = new URL(String(target));
+          if (url.pathname === "/getBalance") {
+            assert.equal(url.origin, "https://api.2captcha.com");
+            assert.deepEqual(JSON.parse(String(options?.body)), {
+              clientKey: secret,
+            });
+            return Response.json({ errorId: 0, balance: 3 });
+          }
+          assert.equal(url.pathname, "/task_history");
+          return Response.json(
+            url.searchParams.get("task_type") === "google_search"
+              ? [
+                  {
+                    status: "done",
+                    response_id: "provider-live-goto",
+                    price: 0.1,
+                  },
+                ]
+              : [],
+          );
+        },
+      );
+      assert.equal(stats.balance, 3);
+      assert.equal(stats.types[0].estimatedRemaining, 30);
+      assert.equal(stats.lastReport?.amount, 0.1);
+    },
+  );
+
+  await t.test(
+    "administrator controls global provider request concurrency and interval",
+    async () => {
+      const configPath = "admin/provider/settings";
+      const original = await request(configPath, "GET", cookie).then(
+        (response) => response.json(),
+      );
+      const changed = await request(configPath, "PUT", cookie, {
+        concurrentRequests: 1,
+        intervalMs: 120,
+      });
+      assert.equal(changed.status, 200);
+      assert.equal(
+        (
+          await request(configPath, "PUT", cookie, {
+            concurrentRequests: 0,
+            intervalMs: 10,
+          })
+        ).status,
+        400,
+      );
+      const connection = new Redis(redisUrl);
+      const gate = providerRequestGate(db, connection, original);
+      const times: number[] = [];
+      let active = 0;
+      try {
+        await Promise.all(
+          Array.from({ length: 3 }, () =>
+            gate(async () => {
+              assert.equal(++active, 1);
+              times.push(Date.now());
+              await delay(40);
+              active--;
+            }),
+          ),
+        );
+        assert.ok(times[1] - times[0] >= 100);
+        assert.ok(times[2] - times[1] >= 100);
+        const load = await request("admin/system/load", "GET", cookie);
+        assert.equal(load.status, 200);
+        const points = await load.json();
+        assert.equal(points.length, 97);
+        assert.equal(typeof points[0].running, "number");
+      } finally {
+        connection.disconnect();
+        assert.equal(
+          (await request(configPath, "PUT", cookie, original)).status,
+          200,
+        );
+      }
+    },
+  );
 
   await t.test(
     "BullMQ collector executes the combined provider contract and serves authorized HTML",

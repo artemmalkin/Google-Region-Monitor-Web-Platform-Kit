@@ -397,11 +397,13 @@ enum CollectionOperationStatus {
 }
 
 model CollectionRun {
-  taskId     String   @id @db.Uuid
-  attempt    Int
-  lease      String   @db.Uuid
-  leaseUntil DateTime @db.Timestamptz(3)
-  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId       String   @id @db.Uuid
+  attempt      Int
+  lease        String   @db.Uuid
+  leaseUntil   DateTime @db.Timestamptz(3)
+  liveRevision Int      @default(0)
+  preview      Json?
+  task         Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([leaseUntil])
 }
@@ -482,4 +484,17 @@ model PresenceTab {
 
   @@id([sessionId, tabId])
   @@index([lastSeenAt])
+}
+
+model ProviderSettings {
+  id                 String   @id
+  concurrentRequests Int
+  intervalMs         Int
+  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+}
+
+model ProviderLoadSample {
+  at      DateTime @id @db.Timestamptz(3)
+  queued  Int
+  running Int
 }
