@@ -8,6 +8,13 @@ export type Profile = {
   isActive: boolean;
   canEdit: boolean;
   canChangeVisibility: boolean;
+  monitoring: {
+    canReadReports: boolean;
+    canGenerate: boolean;
+    canForceRefresh: boolean;
+    modes: string[];
+    searchTypes: string[];
+  };
 };
 export type ProfileConfig = {
   name: string;

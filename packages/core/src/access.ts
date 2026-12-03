@@ -10,6 +10,23 @@ export const permissionCatalog = {
   "admin.groups.manage": "Управление группами",
   "admin.permissions.manage": "Управление персональными правами",
   "admin.logs.view": "Просмотр журнала действий",
+  "admin.schedules.manage": "Управление расписаниями",
+  "collection.google_api_type.ai_mode": "Google AI Mode как вид поиска",
+  "collection.google_api_type.web_news": "Веб-поиск и новости",
+  "collection.google_api_type.news": "Поиск новостей",
+  "collection.google_api_type.web": "Веб-поиск",
+  "collection.mode.combined": "Комбинированный режим",
+  "collection.mode.2captcha_scrape": "Режим 2Captcha Scrape",
+  "collection.mode.google_api": "Режим Google Search API",
+  "tasks.retry": "Повтор безопасно завершившихся заданий",
+  "tasks.cancel_all": "Отмена общих заданий",
+  "tasks.cancel_own": "Отмена своих заданий",
+  "tasks.view_all": "Просмотр всех доступных заданий",
+  "tasks.view_own": "Просмотр своих заданий",
+  "reports.force_refresh": "Запрос обновления отчёта",
+  "reports.generate_profile": "Постановка отчёта в очередь",
+  "reports.view_all": "Просмотр личных отчётов пользователей",
+  "reports.view": "Просмотр отчётов",
 } as const;
 
 export type PermissionKey = keyof typeof permissionCatalog;
@@ -18,7 +35,15 @@ export const viewProfiles: PermissionKey = "profiles.view";
 
 export function isPrivileged(permission: string) {
   return (
-    permission.startsWith("admin.") || permission === "profiles.manage_standard"
+    permission.startsWith("admin.") ||
+    [
+      "profiles.manage_standard",
+      "tasks.view_all",
+      "tasks.cancel_all",
+      "tasks.retry",
+      "reports.view_all",
+      "reports.force_refresh",
+    ].includes(permission)
   );
 }
 
@@ -26,7 +51,16 @@ export const personalProfileKeys: PermissionKey[] = [
   viewProfiles,
   "profiles.create_custom",
   "profiles.edit_custom",
+  "reports.view",
+  "tasks.view_own",
 ];
+
+const premiumKeys = permissionKeys.filter(
+  (key) =>
+    key.startsWith("collection.") ||
+    key === "tasks.cancel_own" ||
+    key === "reports.generate_profile",
+);
 
 export const defaultGroupKeys: Record<string, PermissionKey[]> = {
   "Super Admin": permissionKeys,
@@ -34,7 +68,7 @@ export const defaultGroupKeys: Record<string, PermissionKey[]> = {
     (key) =>
       key !== "admin.groups.manage" && key !== "admin.permissions.manage",
   ),
-  Premium: personalProfileKeys,
+  Premium: [...personalProfileKeys, ...premiumKeys],
   Standard: personalProfileKeys,
 };
 

@@ -17,6 +17,8 @@ import {
   useAction,
   type Access,
 } from "./security-ui";
+import { ProfileMonitoring, Tasks } from "./monitoring-ui";
+import { Schedules } from "./schedules-ui";
 import "./styles.css";
 
 function Brand() {
@@ -185,7 +187,15 @@ function ProfileSheet({ profile }: { profile: ProfileDetail }) {
   );
 }
 
-function Catalog({ access, onLogout }: { access?: Access; onLogout(): void }) {
+function Catalog({
+  access,
+  onLogout,
+  onTasks,
+}: {
+  access?: Access;
+  onLogout(): void;
+  onTasks(): void;
+}) {
   const [profiles, setProfiles] = useState<Profile[] | null>(null);
   const [selected, setSelected] = useState("");
   const [profile, setProfile] = useState<ProfileDetail>();
@@ -322,6 +332,11 @@ function Catalog({ access, onLogout }: { access?: Access; onLogout(): void }) {
               ) : profile?.id === selected ? (
                 <div className="stack">
                   <ProfileSheet key={profile.id} profile={profile} />
+                  <ProfileMonitoring
+                    key={profile.id + profile.revision}
+                    profile={profile}
+                    onTasks={onTasks}
+                  />
                   {profile.canEdit && (
                     <ProfileEditor
                       key={profile.id}
@@ -396,6 +411,22 @@ function Workspace({
           >
             Безопасность
           </button>
+          <button
+            className="secondary"
+            aria-pressed={page === "tasks"}
+            onClick={() => setPage("tasks")}
+          >
+            Задания
+          </button>
+          {access?.permissions.includes("admin.schedules.manage") && (
+            <button
+              className="secondary"
+              aria-pressed={page === "schedules"}
+              onClick={() => setPage("schedules")}
+            >
+              Расписания
+            </button>
+          )}
           {admin && (
             <button
               className="secondary"
@@ -423,7 +454,15 @@ function Workspace({
         </div>
       </header>
       <ErrorNotice>{loadError || action.error}</ErrorNotice>
-      {page === "catalog" && <Catalog access={access} onLogout={onSignedOut} />}
+      {page === "catalog" && (
+        <Catalog
+          access={access}
+          onLogout={onSignedOut}
+          onTasks={() => setPage("tasks")}
+        />
+      )}
+      {page === "tasks" && <Tasks />}
+      {page === "schedules" && <Schedules />}
       {page === "security" && <Security onSignedOut={onSignedOut} />}
       {page === "admin" && admin && access && <Admin access={access} />}
     </>

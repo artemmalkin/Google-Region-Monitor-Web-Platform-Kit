@@ -54,6 +54,18 @@ export class ProfileSummary {
 
   @ApiProperty()
   canChangeVisibility!: boolean;
+
+  @ApiProperty({
+    type: "object",
+    properties: {
+      canReadReports: { type: "boolean" },
+      canGenerate: { type: "boolean" },
+      canForceRefresh: { type: "boolean" },
+      modes: { type: "array", items: { type: "string" } },
+      searchTypes: { type: "array", items: { type: "string" } },
+    },
+  })
+  monitoring!: object;
 }
 
 export class ProfileView extends ProfileSummary {

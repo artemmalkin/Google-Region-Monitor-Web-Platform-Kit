@@ -39,13 +39,16 @@ model User {
   createdAt    DateTime   @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
 
-  groupAssignment  UserGroupAssignment?
-  overrides        UserPermissionOverride[]
-  sessions         UserSession[]
-  profiles         Profile[]
-  invitations      Invitation[]
-  auditEvents      AuditEvent[]
-  profileRevisions ProfileRevision[]
+  groupAssignment   UserGroupAssignment?
+  overrides         UserPermissionOverride[]
+  sessions          UserSession[]
+  profiles          Profile[]
+  invitations       Invitation[]
+  auditEvents       AuditEvent[]
+  profileRevisions  ProfileRevision[]
+  initiatedTasks    Task[]
+  taskSubscriptions TaskSubscriber[]
+  taskRequests      TaskRequest[]
 }
 
 model PermissionGroup {
@@ -132,6 +135,10 @@ model Profile {
   owner     User?             @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
   revisions ProfileRevision[]
 
+  tasks    Task[]
+  schedule ProfileSchedule?
+  reports  Report[]
+
   @@index([profileType, visibility, isActive])
 }
 
@@ -148,6 +155,8 @@ model ProfileRevision {
 
   profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
   createdBy User?   @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  tasks Task[]
 
   @@id([profileId, revision])
 }
@@ -177,4 +186,194 @@ model AuditEvent {
   actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
 
   @@index([createdAt, id])
+}
+
+enum TaskType {
+  PROFILE_REPORT
+  CUSTOM_QUERY
+  SCHEDULED_REPORT
+}
+
+enum TaskStatus {
+  QUEUED
+  WAITING
+  RUNNING
+  CANCELLING
+  COMPLETED
+  COMPLETED_WITH_WARNINGS
+  FAILED
+  CANCELLED
+  RETRY_SCHEDULED
+}
+
+enum ReportStatus {
+  SUCCESS
+  PARTIAL
+  FAILED
+}
+
+enum SchedulePolicy {
+  CUSTOM
+  DISABLED
+  INHERIT
+}
+
+enum ScheduleKind {
+  CRON
+  INTERVAL
+}
+
+model Task {
+  id              String     @id @default(uuid()) @db.Uuid
+  type            TaskType
+  status          TaskStatus @default(QUEUED)
+  priority        Int
+  profileId       String
+  profileRevision Int
+  initiatedById   String?    @db.Uuid
+  dedupeKey       String
+  activeKey       String?    @unique
+  requestConfig   Json
+  attemptNo       Int        @default(0)
+  readyAt         DateTime   @default(now()) @db.Timestamptz(3)
+  createdAt       DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime   @updatedAt @db.Timestamptz(3)
+  startedAt       DateTime?  @db.Timestamptz(3)
+  finishedAt      DateTime?  @db.Timestamptz(3)
+  errorCode       String?
+
+  profile       Profile          @relation(fields: [profileId], references: [id], onDelete: Restrict)
+  revision      ProfileRevision  @relation(fields: [profileId, profileRevision], references: [profileId, revision], onDelete: Restrict)
+  initiator     User?            @relation(fields: [initiatedById], references: [id], onDelete: Restrict)
+  subscribers   TaskSubscriber[]
+  requests      TaskRequest[]
+  dispatch      TaskDispatch?
+  events        TaskEvent[]
+  attempts      TaskAttempt[]
+  slots         ScheduleRun[]
+  reportVersion ReportVersion?
+
+  @@index([status, priority, createdAt])
+  @@index([profileId, status])
+}
+
+model TaskSubscriber {
+  taskId   String   @db.Uuid
+  userId   String   @db.Uuid
+  joinedAt DateTime @default(now()) @db.Timestamptz(3)
+  task     Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, userId])
+  @@index([userId])
+}
+
+model TaskRequest {
+  userId String @db.Uuid
+  key    String
+  intent String
+  taskId String @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  task   Task   @relation(fields: [taskId], references: [id], onDelete: Restrict)
+
+  @@id([userId, key])
+}
+
+model TaskDispatch {
+  taskId      String    @id @db.Uuid
+  availableAt DateTime  @db.Timestamptz(3)
+  leaseId     String?   @db.Uuid
+  deliveredAt DateTime? @db.Timestamptz(3)
+  failures    Int       @default(0)
+  task        Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([availableAt])
+}
+
+model TaskEvent {
+  id        String     @id @default(uuid()) @db.Uuid
+  taskId    String     @db.Uuid
+  status    TaskStatus
+  action    String
+  createdAt DateTime   @default(now()) @db.Timestamptz(3)
+  task      Task       @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, createdAt])
+}
+
+model TaskAttempt {
+  taskId     String     @db.Uuid
+  number     Int
+  status     TaskStatus
+  startedAt  DateTime   @db.Timestamptz(3)
+  finishedAt DateTime?  @db.Timestamptz(3)
+  errorCode  String?
+  task       Task       @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, number])
+}
+
+model ProfileSchedule {
+  id            String         @id
+  profileId     String?        @unique
+  policy        SchedulePolicy
+  kind          ScheduleKind
+  cron          String?
+  intervalMins  Int?
+  timezone      String
+  windowStart   String?
+  windowEnd     String?
+  activeFrom    DateTime?      @db.Timestamptz(3)
+  activeUntil   DateTime?      @db.Timestamptz(3)
+  settings      Json
+  nextRunAt     DateTime?      @db.Timestamptz(3)
+  lastRunAt     DateTime?      @db.Timestamptz(3)
+  lastStartedAt DateTime?      @db.Timestamptz(3)
+  lastSuccessAt DateTime?      @db.Timestamptz(3)
+  lastError     String?
+  updatedAt     DateTime       @updatedAt @db.Timestamptz(3)
+  profile       Profile?       @relation(fields: [profileId], references: [id], onDelete: Restrict)
+  runs          ScheduleRun[]
+
+  @@index([policy, nextRunAt])
+}
+
+model ScheduleRun {
+  scheduleId  String
+  profileId   String
+  scheduledAt DateTime        @db.Timestamptz(3)
+  taskId      String?         @db.Uuid
+  errorCode   String?
+  schedule    ProfileSchedule @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+  task        Task?           @relation(fields: [taskId], references: [id], onDelete: Restrict)
+
+  @@id([scheduleId, profileId, scheduledAt])
+  @@index([taskId])
+}
+
+model Report {
+  id                        String          @id @default(uuid()) @db.Uuid
+  key                       String          @unique
+  profileId                 String
+  latestSuccessfulVersionId String?         @unique @db.Uuid
+  createdAt                 DateTime        @default(now()) @db.Timestamptz(3)
+  profile                   Profile         @relation(fields: [profileId], references: [id], onDelete: Restrict)
+  versions                  ReportVersion[] @relation("ReportVersions")
+  latestSuccessfulVersion   ReportVersion?  @relation("LatestReport", fields: [latestSuccessfulVersionId], references: [id], onDelete: Restrict)
+}
+
+model ReportVersion {
+  id          String       @id @default(uuid()) @db.Uuid
+  reportId    String       @db.Uuid
+  taskId      String       @unique @db.Uuid
+  version     Int
+  status      ReportStatus
+  generatedAt DateTime     @db.Timestamptz(3)
+  content     Json?
+  summary     Json?
+  report      Report       @relation("ReportVersions", fields: [reportId], references: [id], onDelete: Restrict)
+  task        Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  latestOf    Report?      @relation("LatestReport")
+
+  @@unique([reportId, version])
 }

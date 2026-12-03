@@ -40,7 +40,15 @@ const statuses = {
   INVITED: "Приглашена",
 };
 const privileged = (key: string) =>
-  key.startsWith("admin.") || key === "profiles.manage_standard";
+  key.startsWith("admin.") ||
+  [
+    "profiles.manage_standard",
+    "tasks.view_all",
+    "tasks.cancel_all",
+    "tasks.retry",
+    "reports.view_all",
+    "reports.force_refresh",
+  ].includes(key);
 
 function UserPanel({
   user,
@@ -417,6 +425,7 @@ const auditLabels: Record<string, string> = {
   "profile.draft_created": "Черновик сохранён",
   "profile.published": "Версия опубликована",
   "profile.settings_updated": "Настройки профиля изменены",
+  "schedule.updated": "Расписание изменено",
 };
 
 export function Admin({ access }: { access: Access }) {

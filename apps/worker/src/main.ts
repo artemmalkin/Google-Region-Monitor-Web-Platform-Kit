@@ -12,6 +12,10 @@ import {
   pruneSessions,
 } from "../../../packages/core/src/maintenance";
 
+import { scheduleDueProfiles } from "../../../packages/core/src/scheduler";
+import { deliverPending } from "../../../packages/core/src/task-outbox";
+import { collectionQueue } from "../../../packages/core/src/tasks";
+
 async function main() {
   const config = readWorkerConfig();
   const database = createDatabase(config.DATABASE_URL);
@@ -78,6 +82,41 @@ async function main() {
     void ensureSchedule();
   }, 10000);
 
+  const dispatchQueue = new Queue(collectionQueue, { connection: probe });
+  dispatchQueue.on("error", () =>
+    console.error("Collection queue connection error."),
+  );
+  let working: Promise<void> | undefined;
+  let queueConfigured = false;
+  probe.on("close", () => {
+    queueConfigured = false;
+  });
+
+  function tick() {
+    if (working) return;
+    working = (async () => {
+      await scheduleDueProfiles(database).catch(() =>
+        console.error("Scheduling tick failed."),
+      );
+      if (probe.status !== "ready") return;
+      try {
+        if (!queueConfigured) {
+          await dispatchQueue.setGlobalConcurrency(
+            config.COLLECTION_CONCURRENCY,
+          );
+          queueConfigured = true;
+        }
+        await deliverPending(database, dispatchQueue);
+      } catch {
+        console.error("Collection dispatch failed.");
+      }
+    })().finally(() => {
+      working = undefined;
+    });
+  }
+  const taskTimer = setInterval(tick, 2000);
+  tick();
+
   const health = createServer((request, response) => {
     const reply = (status: number, label: string) => {
       response.writeHead(status, {
@@ -94,6 +133,7 @@ async function main() {
       if (
         ready &&
         registered &&
+        queueConfigured &&
         worker.isRunning() &&
         connection.status === "ready"
       ) {
@@ -107,12 +147,14 @@ async function main() {
 
   function shutdown() {
     clearInterval(maintenanceTimer);
+    clearInterval(taskTimer);
     health.close();
     const timeout = setTimeout(() => process.exit(1), 10000);
     timeout.unref();
     void worker
       .close()
-      .then(() => queue.close())
+      .then(() => Promise.all([queue.close(), working]))
+      .then(() => dispatchQueue.close())
       .then(async () => {
         connection.disconnect();
         probe.disconnect();

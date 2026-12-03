@@ -23,6 +23,10 @@ import {
   viewProfiles,
 } from "../../../packages/core/src/access";
 import { readAccess, type Access } from "./access";
+import {
+  apiTypes,
+  collectionModes,
+} from "../../../packages/core/src/generation";
 import { ProfileSummary, ProfileView } from "./dto";
 import { ApiInput, input, profileId } from "./inputs";
 import { Runtime } from "./runtime";
@@ -78,7 +82,7 @@ const summary = {
 
 type Profile = Prisma.ProfileGetPayload<{ select: typeof summary }>;
 
-function readProfile(access: Access, profile: Profile, userId: string) {
+export function readProfile(access: Access, profile: Profile, userId: string) {
   const scope = "profile:" + profile.id;
   const manager = access.allows("admin.profiles.manage", scope);
   const owner = profile.ownerUserId === userId;
@@ -113,6 +117,25 @@ function view(profile: Profile, access: Access, userId: string) {
     visibility: profile.visibility,
     isActive: profile.isActive,
     canEdit: canEdit(access, profile, userId),
+    monitoring: {
+      canReadReports: access.allows("reports.view", "profile:" + profile.id),
+      canGenerate:
+        profile.isActive &&
+        access.allows("reports.generate_profile", "profile:" + profile.id),
+      canForceRefresh: access.allows(
+        "reports.force_refresh",
+        "profile:" + profile.id,
+      ),
+      modes: collectionModes.filter((mode) =>
+        access.allows(`collection.mode.${mode}`, "profile:" + profile.id),
+      ),
+      searchTypes: apiTypes.filter((type) =>
+        access.allows(
+          `collection.google_api_type.${type}`,
+          "profile:" + profile.id,
+        ),
+      ),
+    },
     canChangeVisibility:
       profile.profileType === "CUSTOM" &&
       access.allows("admin.profiles.manage", "profile:" + profile.id),

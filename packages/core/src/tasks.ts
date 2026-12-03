@@ -1,0 +1,435 @@
+import {
+  Prisma,
+  type PrismaClient,
+  type Task,
+  type TaskStatus,
+} from "@prisma/client";
+import {
+  GenerationError,
+  hashGeneration,
+  prepareGeneration,
+  type GenerationOptions,
+} from "./generation";
+
+export const collectionQueue = "grm-collection";
+export const collectProfile = "collect-profile";
+export const pendingTaskStatuses: TaskStatus[] = ["QUEUED", "RETRY_SCHEDULED"];
+const activeStatuses: TaskStatus[] = [
+  ...pendingTaskStatuses,
+  "RUNNING",
+  "WAITING",
+  "CANCELLING",
+];
+const maxAttempts = 4;
+const maxTasksPerProfile = 10;
+const maxTasksPerAccount = 5;
+
+export async function taskLock(tx: Prisma.TransactionClient) {
+  await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(190482, 3)`;
+}
+
+type Request = {
+  profileId: string;
+  profileRevision: number;
+  profileConfig: Prisma.JsonValue;
+  options: GenerationOptions;
+  initiatedById?: string;
+  priority: number;
+  now: Date;
+  idempotency?: { key: string; intent: string };
+};
+
+async function subscriber(
+  tx: Prisma.TransactionClient,
+  taskId: string,
+  userId: string,
+) {
+  const identity = { taskId, userId };
+  await tx.taskSubscriber.upsert({
+    where: { taskId_userId: identity },
+    create: identity,
+    update: {},
+  });
+}
+
+async function setRequest(
+  tx: Prisma.TransactionClient,
+  taskId: string,
+  request: Request,
+) {
+  if (!request.initiatedById || !request.idempotency) return;
+  await tx.taskRequest.create({
+    data: { userId: request.initiatedById, ...request.idempotency, taskId },
+  });
+}
+
+function event(
+  tx: Prisma.TransactionClient,
+  task: Pick<Task, "id" | "status">,
+  action: string,
+) {
+  return tx.taskEvent.create({
+    data: { taskId: task.id, status: task.status, action },
+  });
+}
+
+export async function enqueueProfile(
+  tx: Prisma.TransactionClient,
+  request: Request,
+) {
+  if (request.initiatedById && request.idempotency) {
+    const original = await tx.taskRequest.findUnique({
+      where: {
+        userId_key: {
+          userId: request.initiatedById,
+          key: request.idempotency.key,
+        },
+      },
+      include: { task: true },
+    });
+    if (original) {
+      if (original.intent !== request.idempotency.intent)
+        throw new GenerationError("KEY_CONFLICT");
+      return { task: original.task, reused: true };
+    }
+  }
+
+  const requestConfig = prepareGeneration(
+    request.profileConfig,
+    request.options,
+  );
+  const dedupeKey = hashGeneration([
+    request.profileId,
+    request.profileRevision,
+    requestConfig,
+  ]);
+  const existing = await tx.task.findUnique({
+    where: { activeKey: dedupeKey },
+  });
+  if (
+    existing &&
+    request.initiatedById &&
+    (await tx.taskSubscriber.findUnique({
+      where: {
+        taskId_userId: { taskId: existing.id, userId: request.initiatedById },
+      },
+    }))
+  ) {
+    await setRequest(tx, existing.id, request);
+    return { task: existing, reused: true };
+  }
+
+  if (
+    request.initiatedById &&
+    (await tx.taskSubscriber.count({
+      where: {
+        userId: request.initiatedById,
+        task: { status: { in: activeStatuses } },
+      },
+    })) >= maxTasksPerAccount
+  )
+    throw new GenerationError("QUEUE_LIMIT");
+
+  if (existing) {
+    if (request.initiatedById)
+      await subscriber(tx, existing.id, request.initiatedById);
+    await setRequest(tx, existing.id, request);
+    if (
+      request.priority < existing.priority &&
+      pendingTaskStatuses.includes(existing.status)
+    ) {
+      const updated = await tx.task.update({
+        where: { id: existing.id },
+        data: { priority: request.priority },
+      });
+      await tx.taskDispatch.updateMany({
+        where: { taskId: existing.id },
+        data: {
+          availableAt:
+            updated.readyAt > request.now ? updated.readyAt : request.now,
+          leaseId: null,
+        },
+      });
+      return { task: updated, reused: true };
+    }
+    return { task: existing, reused: true };
+  }
+  if (
+    (await tx.task.count({
+      where: {
+        profileId: request.profileId,
+        status: { in: activeStatuses },
+      },
+    })) >= maxTasksPerProfile
+  )
+    throw new GenerationError("QUEUE_LIMIT");
+
+  const task = await tx.task.create({
+    data: {
+      type: request.initiatedById ? "PROFILE_REPORT" : "SCHEDULED_REPORT",
+      profileId: request.profileId,
+      profileRevision: request.profileRevision,
+      initiatedById: request.initiatedById,
+      requestConfig,
+      dedupeKey,
+      activeKey: dedupeKey,
+      priority: request.priority,
+      readyAt: request.now,
+      dispatch: { create: { availableAt: request.now } },
+    },
+  });
+  if (request.initiatedById)
+    await subscriber(tx, task.id, request.initiatedById);
+  await setRequest(tx, task.id, request);
+  await event(tx, task, "task.queued");
+  return { task, reused: false };
+}
+
+async function scheduleTimestamps(
+  tx: Prisma.TransactionClient,
+  taskId: string,
+  field: "lastStartedAt" | "lastSuccessAt",
+  date: Date,
+) {
+  const schedules = await tx.scheduleRun.findMany({
+    where: { taskId },
+    distinct: ["scheduleId"],
+    select: { scheduleId: true },
+  });
+  if (!schedules.length) return;
+  await tx.profileSchedule.updateMany({
+    where: {
+      id: { in: schedules.map((item) => item.scheduleId) },
+      OR: [{ [field]: null }, { [field]: { lt: date } }],
+    },
+    data: { [field]: date },
+  });
+}
+
+export async function startTask(
+  db: PrismaClient,
+  taskId: string,
+  attempt: number,
+  now = new Date(),
+) {
+  return db.$transaction(async (tx) => {
+    await taskLock(tx);
+    const task = await tx.task.findUnique({ where: { id: taskId } });
+    if (
+      !task ||
+      !pendingTaskStatuses.includes(task.status) ||
+      task.attemptNo + 1 !== attempt ||
+      task.readyAt > now
+    )
+      return null;
+
+    const started = await tx.task.update({
+      where: { id: task.id },
+      data: {
+        status: "RUNNING",
+        attemptNo: attempt,
+        startedAt: task.startedAt ?? now,
+        errorCode: null,
+        attempts: {
+          create: { number: attempt, status: "RUNNING", startedAt: now },
+        },
+      },
+    });
+    await tx.taskDispatch.deleteMany({ where: { taskId } });
+    await scheduleTimestamps(tx, taskId, "lastStartedAt", now);
+    await event(tx, started, "task.started");
+    return started;
+  });
+}
+
+export async function cancelTask(
+  tx: Prisma.TransactionClient,
+  task: Task,
+  now = new Date(),
+) {
+  if (!activeStatuses.includes(task.status) || task.status === "CANCELLING")
+    return task;
+  const finish = pendingTaskStatuses.includes(task.status);
+  const updated = await tx.task.update({
+    where: { id: task.id },
+    data: finish
+      ? { status: "CANCELLED", finishedAt: now, activeKey: null }
+      : { status: "CANCELLING" },
+  });
+  if (finish)
+    await tx.taskDispatch.updateMany({
+      where: { taskId: task.id },
+      data: {
+        availableAt: new Date(
+          Math.max(task.readyAt.getTime(), now.getTime() + 30_000),
+        ),
+        leaseId: null,
+      },
+    });
+  await event(
+    tx,
+    updated,
+    finish ? "task.cancelled" : "task.cancellation_requested",
+  );
+  return updated;
+}
+
+type Outcome =
+  | {
+      kind: "success" | "partial";
+      content: Prisma.InputJsonValue;
+      summary?: Prisma.InputJsonValue;
+    }
+  | {
+      kind: "failure";
+      error: "PROVIDER_UNAVAILABLE" | "PROVIDER_REJECTED" | "COLLECTION_ERROR";
+      retryAfterSeconds?: number;
+      safelyRetryable?: boolean;
+    }
+  | { kind: "unknown" }
+  | { kind: "cancelled" };
+
+async function saveVersion(
+  tx: Prisma.TransactionClient,
+  task: Task,
+  outcome: Outcome,
+  now: Date,
+) {
+  if (
+    outcome.kind !== "success" &&
+    outcome.kind !== "partial" &&
+    outcome.kind !== "failure"
+  )
+    return;
+  const key =
+    task.type === "CUSTOM_QUERY"
+      ? "query:" + task.id
+      : "profile:" + task.profileId;
+  const report = await tx.report.upsert({
+    where: { key },
+    create: { key, profileId: task.profileId },
+    update: {},
+  });
+  const sequence = await tx.reportVersion.aggregate({
+    where: { reportId: report.id },
+    _max: { version: true },
+  });
+  const version = await tx.reportVersion.create({
+    data: {
+      reportId: report.id,
+      taskId: task.id,
+      version: (sequence._max.version ?? 0) + 1,
+      generatedAt: now,
+      status:
+        outcome.kind === "failure"
+          ? "FAILED"
+          : outcome.kind === "success"
+            ? "SUCCESS"
+            : "PARTIAL",
+      content: outcome.kind === "failure" ? undefined : outcome.content,
+      summary: outcome.kind === "failure" ? undefined : outcome.summary,
+    },
+  });
+  if (outcome.kind === "success") {
+    await tx.report.update({
+      where: { id: report.id },
+      data: { latestSuccessfulVersionId: version.id },
+    });
+    await scheduleTimestamps(tx, task.id, "lastSuccessAt", now);
+  }
+}
+
+export async function finishTask(
+  db: PrismaClient,
+  taskId: string,
+  attempt: number,
+  outcome: Outcome,
+  now = new Date(),
+) {
+  return db.$transaction(async (tx) => {
+    await taskLock(tx);
+    const task = await tx.task.findUnique({ where: { id: taskId } });
+    if (
+      !task ||
+      task.attemptNo !== attempt ||
+      !["RUNNING", "WAITING", "CANCELLING"].includes(task.status)
+    )
+      return null;
+
+    let status: TaskStatus;
+    let errorCode: string | null = null;
+    let readyAt = task.readyAt;
+    if (outcome.kind === "unknown") {
+      status = task.status === "CANCELLING" ? "CANCELLING" : "WAITING";
+      errorCode = "PROVIDER_OUTCOME_UNKNOWN";
+      if (task.status === status && task.errorCode === errorCode) return task;
+    } else if (outcome.kind === "cancelled" || task.status === "CANCELLING") {
+      status = "CANCELLED";
+    } else if (outcome.kind === "failure") {
+      errorCode = outcome.error;
+      if (
+        outcome.safelyRetryable &&
+        task.status === "RUNNING" &&
+        attempt < maxAttempts
+      ) {
+        status = "RETRY_SCHEDULED";
+        const delay = Math.max(
+          1000 * 2 ** attempt + Math.floor(Math.random() * 1000),
+          (outcome.retryAfterSeconds ?? 0) * 1000,
+        );
+        readyAt = new Date(now.getTime() + delay);
+        await tx.taskDispatch.upsert({
+          where: { taskId },
+          create: { taskId, availableAt: readyAt },
+          update: { availableAt: readyAt, leaseId: null, failures: 0 },
+        });
+      } else {
+        status = "FAILED";
+      }
+    } else {
+      status =
+        outcome.kind === "partial" ? "COMPLETED_WITH_WARNINGS" : "COMPLETED";
+    }
+
+    const terminal = !activeStatuses.includes(status);
+    if (terminal && status !== "CANCELLED")
+      await saveVersion(tx, task, outcome, now);
+    if (terminal && status !== "COMPLETED") {
+      const schedules = await tx.scheduleRun.findMany({
+        where: { taskId },
+        distinct: ["scheduleId"],
+        select: { scheduleId: true, scheduledAt: true },
+        orderBy: { scheduledAt: "desc" },
+      });
+      for (const slot of schedules)
+        await tx.profileSchedule.updateMany({
+          where: { id: slot.scheduleId, lastRunAt: slot.scheduledAt },
+          data: { lastError: errorCode ?? status },
+        });
+    }
+    if (terminal) await tx.taskDispatch.deleteMany({ where: { taskId } });
+
+    const recorded = await tx.task.update({
+      where: { id: taskId },
+      data: {
+        status,
+        errorCode,
+        readyAt,
+        ...(status === "RETRY_SCHEDULED" && { priority: 15 }),
+        ...(terminal && { finishedAt: now, activeKey: null }),
+        attempts: {
+          update: {
+            where: { taskId_number: { taskId, number: attempt } },
+            data: {
+              status,
+              errorCode,
+              finishedAt: terminal || status === "RETRY_SCHEDULED" ? now : null,
+            },
+          },
+        },
+      },
+    });
+    await event(tx, recorded, "task." + status.toLowerCase());
+    return recorded;
+  });
+}

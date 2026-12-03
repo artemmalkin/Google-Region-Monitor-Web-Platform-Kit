@@ -407,6 +407,14 @@ export class AdminService {
               "profiles.view",
               "profiles.edit_custom",
               "profiles.manage_standard",
+              "reports.view",
+              "reports.generate_profile",
+              "reports.force_refresh",
+              "tasks.view_own",
+              "tasks.cancel_own",
+              ...Object.keys(permissionCatalog).filter((key) =>
+                key.startsWith("collection."),
+              ),
             ].includes(body.permission)
           )
             throw new ConflictException();

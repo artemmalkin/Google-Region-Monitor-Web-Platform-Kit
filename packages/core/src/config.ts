@@ -27,6 +27,7 @@ const apiSchema = servicesSchema.extend({
 });
 const workerSchema = servicesSchema.extend({
   WORKER_HEALTH_PORT: port.default(3001),
+  COLLECTION_CONCURRENCY: z.coerce.number().int().min(1).max(10).default(2),
 });
 
 function readConfig<T>(schema: z.ZodType<T>, env: NodeJS.ProcessEnv): T {

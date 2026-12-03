@@ -1,0 +1,548 @@
+import {
+  Body,
+  ConflictException,
+  Controller,
+  ForbiddenException,
+  Get,
+  Headers,
+  HttpCode,
+  Injectable,
+  NotFoundException,
+  Param,
+  Post,
+  Put,
+  Req,
+  UseGuards,
+  BadRequestException,
+  HttpException,
+} from "@nestjs/common";
+import { ApiCookieAuth, ApiHeader, ApiTags } from "@nestjs/swagger";
+import { Prisma } from "@prisma/client";
+import { z } from "zod";
+import {
+  identityLock,
+  profileLock,
+  recordAudit,
+} from "../../../packages/core/src/access";
+import {
+  generationOptions,
+  GenerationError,
+  hashGeneration,
+  normalizedOptions,
+} from "../../../packages/core/src/generation";
+import {
+  nextSchedule,
+  scheduleBody,
+} from "../../../packages/core/src/schedule-rules";
+import {
+  globalScheduleId,
+  profileScheduleId,
+} from "../../../packages/core/src/scheduler";
+import {
+  cancelTask,
+  enqueueProfile,
+  taskLock,
+} from "../../../packages/core/src/tasks";
+import { readAccess, type Access } from "./access";
+import { ApiInput, input, profileId, uuid } from "./inputs";
+import { readProfile } from "./profiles";
+import { Runtime } from "./runtime";
+import { SessionGuard, type SessionRequest } from "./session";
+
+const keySchema = z.string().regex(/^[A-Za-z0-9._-]{8,128}$/);
+
+const taskView = {
+  id: true,
+  type: true,
+  status: true,
+  priority: true,
+  attemptNo: true,
+  initiatedById: true,
+  profileId: true,
+  profileRevision: true,
+  startedAt: true,
+  finishedAt: true,
+  createdAt: true,
+  readyAt: true,
+  errorCode: true,
+  profile: { select: { name: true } },
+  _count: { select: { subscribers: true } },
+  reportVersion: { select: { id: true, status: true, version: true } },
+} satisfies Prisma.TaskSelect;
+
+async function visibleProfile(
+  db: Prisma.TransactionClient,
+  access: Access,
+  userId: string,
+  id: string,
+) {
+  const profile = await db.profile.findUnique({ where: { id } });
+  if (!profile || !readProfile(access, profile, userId))
+    throw new NotFoundException();
+  return profile;
+}
+
+function visibleTasks(access: Access, userId: string, profiles: string[]) {
+  const all = profiles.filter((id) =>
+    access.allows("tasks.view_all", "profile:" + id),
+  );
+  const own = profiles.filter((id) =>
+    access.allows("tasks.view_own", "profile:" + id),
+  );
+  return {
+    OR: [
+      {
+        profileId: { in: all },
+        OR: [
+          { type: { not: "CUSTOM_QUERY" } },
+          { initiatedById: userId },
+          {
+            profileId: {
+              in: all.filter((id) =>
+                access.allows("reports.view_all", "profile:" + id),
+              ),
+            },
+          },
+        ],
+      },
+      {
+        profileId: { in: own },
+        subscribers: { some: { userId } },
+        OR: [{ type: { not: "CUSTOM_QUERY" } }, { initiatedById: userId }],
+      },
+    ],
+  } satisfies Prisma.TaskWhereInput;
+}
+
+function cancellationAllowed(
+  access: Access,
+  userId: string,
+  task: {
+    profileId: string;
+    initiatedById: string | null;
+    _count: { subscribers: number };
+  },
+) {
+  const scope = "profile:" + task.profileId;
+  return (
+    access.allows("tasks.cancel_all", scope) ||
+    (access.allows("tasks.cancel_own", scope) &&
+      task.initiatedById === userId &&
+      task._count.subscribers === 1)
+  );
+}
+
+function requireGeneration(
+  access: Access,
+  id: string,
+  options: ReturnType<typeof normalizedOptions>,
+) {
+  const scope = "profile:" + id;
+  access.require("reports.generate_profile", scope);
+  access.require(`collection.mode.${options.mode}`, scope);
+  if (options.mode !== "2captcha_scrape")
+    access.require(`collection.google_api_type.${options.searchType}`, scope);
+}
+
+async function submitProfile(
+  tx: Prisma.TransactionClient,
+  taskRequest: Parameters<typeof enqueueProfile>[1],
+) {
+  try {
+    const { task, reused } = await enqueueProfile(tx, taskRequest);
+    return { taskId: task.id, status: task.status, deduplicated: reused };
+  } catch (error) {
+    if (!(error instanceof GenerationError)) throw error;
+    if (error.code === "KEY_CONFLICT") throw new ConflictException();
+    if (error.code === "QUEUE_LIMIT")
+      throw new HttpException("Queue limit", 429);
+    throw new BadRequestException();
+  }
+}
+
+const storedOptions = z.object(generationOptions.shape);
+
+@Injectable()
+export class MonitoringService {
+  constructor(private readonly runtime: Runtime) {}
+
+  private mutate<T>(
+    request: SessionRequest,
+    operation: (tx: Prisma.TransactionClient, access: Access) => Promise<T>,
+  ) {
+    return this.runtime.database.$transaction(async (tx) => {
+      await identityLock(tx);
+      await profileLock(tx);
+      await taskLock(tx);
+      const access = await readAccess(
+        tx,
+        request.account.id,
+        request.sessionId,
+      );
+      return operation(tx, access);
+    });
+  }
+
+  generate(
+    request: SessionRequest,
+    id: string,
+    key: string,
+    body: z.infer<typeof generationOptions>,
+  ) {
+    return this.mutate(request, async (tx, access) => {
+      const userId = request.account.id;
+      const profile = await visibleProfile(tx, access, userId, id);
+      if (!profile.isActive) throw new ConflictException();
+      const scope = "profile:" + id;
+      const options = normalizedOptions(body);
+      requireGeneration(access, id, options);
+      if (body.forceRefresh) access.require("reports.force_refresh", scope);
+      const revision = await tx.profileRevision.findUniqueOrThrow({
+        where: {
+          profileId_revision: {
+            profileId: id,
+            revision: profile.currentRevision,
+          },
+        },
+      });
+
+      return submitProfile(tx, {
+        profileId: id,
+        profileRevision: profile.currentRevision,
+        profileConfig: revision.configJson,
+        options,
+        initiatedById: userId,
+        priority: access.allows("tasks.view_all", scope) ? 1 : 5,
+        now: new Date(),
+        idempotency: {
+          key,
+          intent: hashGeneration([id, options, body.forceRefresh]),
+        },
+      });
+    });
+  }
+
+  async list(request: SessionRequest) {
+    const db = this.runtime.database;
+    const user = request.account.id;
+    const access = await readAccess(db, user, request.sessionId);
+    const profiles = await db.profile.findMany();
+    const tasks = await db.task.findMany({
+      where: visibleTasks(
+        access,
+        user,
+        profiles
+          .filter((profile) => readProfile(access, profile, user))
+          .map((profile) => profile.id),
+      ),
+      select: taskView,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 100,
+    });
+    return tasks.map((task) => ({
+      ...task,
+      canCancel: cancellationAllowed(access, user, task),
+      canRetry:
+        task.status === "FAILED" &&
+        task.type !== "CUSTOM_QUERY" &&
+        access.allows("tasks.retry", "profile:" + task.profileId) &&
+        access.allows("reports.generate_profile", "profile:" + task.profileId),
+    }));
+  }
+
+  async task(request: SessionRequest, id: string) {
+    const db = this.runtime.database;
+    const userId = request.account.id;
+    const access = await readAccess(db, userId, request.sessionId);
+    const task = await db.task.findUnique({
+      where: { id },
+      select: {
+        ...taskView,
+        profile: true,
+        events: {
+          orderBy: { createdAt: "asc" },
+          select: { id: true, action: true, status: true, createdAt: true },
+        },
+      },
+    });
+    if (
+      !task ||
+      !readProfile(access, task.profile, userId) ||
+      !(await db.task.findFirst({
+        where: { id, ...visibleTasks(access, userId, [task.profileId]) },
+        select: { id: true },
+      }))
+    )
+      throw new NotFoundException();
+    return { ...task, profile: { name: task.profile.name } };
+  }
+
+  cancel(request: SessionRequest, id: string) {
+    return this.mutate(request, async (tx, access) => {
+      const userId = request.account.id;
+      const task = await tx.task.findUnique({
+        where: { id },
+        include: { profile: true, _count: { select: { subscribers: true } } },
+      });
+      if (
+        !task ||
+        !readProfile(access, task.profile, userId) ||
+        !(await tx.task.findFirst({
+          where: { id, ...visibleTasks(access, userId, [task.profileId]) },
+          select: { id: true },
+        }))
+      )
+        throw new NotFoundException();
+      if (!cancellationAllowed(access, userId, task))
+        throw new ForbiddenException();
+      const result = await cancelTask(tx, task);
+      return { id: result.id, status: result.status };
+    });
+  }
+
+  retry(request: SessionRequest, id: string, key: string) {
+    return this.mutate(request, async (tx, access) => {
+      const userId = request.account.id;
+      const task = await tx.task.findUnique({
+        where: { id },
+        include: { profile: true, revision: { select: { configJson: true } } },
+      });
+      if (
+        !task ||
+        !readProfile(access, task.profile, userId) ||
+        !(await tx.task.findFirst({
+          where: { id, ...visibleTasks(access, userId, [task.profileId]) },
+          select: { id: true },
+        }))
+      )
+        throw new NotFoundException();
+      access.require("tasks.retry", "profile:" + task.profileId);
+      if (
+        task.status !== "FAILED" ||
+        task.type === "CUSTOM_QUERY" ||
+        !task.profile.isActive
+      )
+        throw new ConflictException();
+      const options = normalizedOptions(
+        input(storedOptions, task.requestConfig),
+      );
+      requireGeneration(access, task.profileId, options);
+      return submitProfile(tx, {
+        profileId: task.profileId,
+        profileRevision: task.profileRevision,
+        profileConfig: task.revision.configJson,
+        options,
+        initiatedById: userId,
+        priority: 15,
+        now: new Date(),
+        idempotency: { key, intent: hashGeneration(["retry", task.id]) },
+      });
+    });
+  }
+
+  async reports(request: SessionRequest, id: string) {
+    const db = this.runtime.database;
+    const userId = request.account.id;
+    const access = await readAccess(db, userId, request.sessionId);
+    await visibleProfile(db, access, userId, id);
+    access.require("reports.view", "profile:" + id);
+    const report = await db.report.findUnique({
+      where: { key: "profile:" + id },
+      select: {
+        latestSuccessfulVersion: {
+          select: {
+            id: true,
+            version: true,
+            generatedAt: true,
+            summary: true,
+            content: true,
+          },
+        },
+        versions: {
+          orderBy: { version: "desc" },
+          take: 30,
+          select: {
+            id: true,
+            version: true,
+            status: true,
+            generatedAt: true,
+            summary: true,
+          },
+        },
+      },
+    });
+    return {
+      latest: report?.latestSuccessfulVersion ?? null,
+      versions: report?.versions ?? [],
+    };
+  }
+
+  async schedules(request: SessionRequest) {
+    const db = this.runtime.database;
+    const access = await readAccess(db, request.account.id, request.sessionId);
+    access.require("admin.schedules.manage");
+    const [all, profiles] = await Promise.all([
+      db.profileSchedule.findMany({ orderBy: { id: "asc" } }),
+      db.profile.findMany({
+        where: { isActive: true },
+        orderBy: { name: "asc" },
+      }),
+    ]);
+    const visible = profiles.filter((profile) =>
+      readProfile(access, profile, request.account.id),
+    );
+    return {
+      schedules: all.filter(
+        (schedule) =>
+          !schedule.profileId ||
+          visible.some((profile) => profile.id === schedule.profileId),
+      ),
+      profiles: visible.map(({ id, name, profileType }) => ({
+        id,
+        name,
+        profileType,
+      })),
+    };
+  }
+
+  schedule(
+    request: SessionRequest,
+    id: string | null,
+    body: z.infer<typeof scheduleBody>,
+  ) {
+    return this.mutate(request, async (tx, access) => {
+      access.require("admin.schedules.manage");
+      const key = id ? profileScheduleId(id) : globalScheduleId;
+      if (id) {
+        const profile = await visibleProfile(
+          tx,
+          access,
+          request.account.id,
+          id,
+        );
+        if (
+          !profile.isActive ||
+          (profile.profileType !== "STANDARD" && body.policy === "INHERIT")
+        )
+          throw new BadRequestException();
+      } else if (body.policy === "INHERIT") {
+        throw new BadRequestException();
+      }
+      const rule = {
+        kind: body.kind,
+        cron: body.kind === "CRON" ? body.cron.trim() : null,
+        intervalMins: body.kind === "INTERVAL" ? body.intervalMins : null,
+        timezone: body.timezone,
+        windowStart: body.window?.start ?? null,
+        windowEnd: body.window?.end ?? null,
+        activeFrom: body.activeFrom ? new Date(body.activeFrom) : null,
+        activeUntil: body.activeUntil ? new Date(body.activeUntil) : null,
+      };
+      const now = new Date();
+      const nextRunAt =
+        body.policy === "CUSTOM" ? nextSchedule(rule, now) : null;
+      if (body.policy === "CUSTOM" && !nextRunAt)
+        throw new BadRequestException();
+      const data = {
+        ...rule,
+        policy: body.policy,
+        settings: body.options,
+        nextRunAt,
+        lastError: null,
+      };
+      const result = await tx.profileSchedule.upsert({
+        where: { id: key },
+        create: { id: key, profileId: id, ...data },
+        update: data,
+      });
+      await recordAudit(tx, request.account.id, "schedule.updated", key, {
+        policy: body.policy,
+        kind: body.kind,
+      });
+      return result;
+    });
+  }
+}
+
+@ApiTags("Monitoring")
+@ApiCookieAuth("session")
+@UseGuards(SessionGuard)
+@Controller()
+export class MonitoringController {
+  constructor(private readonly service: MonitoringService) {}
+
+  @Post("profiles/:id/generate")
+  @HttpCode(202)
+  @ApiHeader({ name: "Idempotency-Key", required: true })
+  @ApiInput(generationOptions)
+  generate(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Headers("idempotency-key") key: string,
+    @Body() value: unknown,
+  ) {
+    return this.service.generate(
+      request,
+      input(profileId, id),
+      input(keySchema, key),
+      input(generationOptions, value ?? {}),
+    );
+  }
+
+  @Get("tasks")
+  tasks(@Req() request: SessionRequest) {
+    return this.service.list(request);
+  }
+
+  @Get("tasks/:id")
+  task(@Req() request: SessionRequest, @Param("id") id: string) {
+    return this.service.task(request, input(uuid, id));
+  }
+
+  @Post("tasks/:id/cancel")
+  @HttpCode(200)
+  cancel(@Req() request: SessionRequest, @Param("id") id: string) {
+    return this.service.cancel(request, input(uuid, id));
+  }
+
+  @Post("tasks/:id/retry")
+  @HttpCode(202)
+  @ApiHeader({ name: "Idempotency-Key", required: true })
+  retry(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Headers("idempotency-key") key: string,
+  ) {
+    return this.service.retry(request, input(uuid, id), input(keySchema, key));
+  }
+
+  @Get("profiles/:id/report")
+  report(@Req() request: SessionRequest, @Param("id") id: string) {
+    return this.service.reports(request, input(profileId, id));
+  }
+
+  @Get("admin/schedules")
+  schedules(@Req() request: SessionRequest) {
+    return this.service.schedules(request);
+  }
+
+  @Put("admin/schedules/global")
+  @ApiInput(scheduleBody)
+  global(@Req() request: SessionRequest, @Body() value: unknown) {
+    return this.service.schedule(request, null, input(scheduleBody, value));
+  }
+
+  @Put("admin/schedules/profiles/:id")
+  @ApiInput(scheduleBody)
+  schedule(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Body() value: unknown,
+  ) {
+    return this.service.schedule(
+      request,
+      input(profileId, id),
+      input(scheduleBody, value),
+    );
+  }
+}

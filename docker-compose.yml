@@ -65,6 +65,9 @@ services:
   worker:
     <<: *node-service
     command: ["node", "dist/apps/worker/src/main.js"]
+    environment:
+      <<: *service-env
+      COLLECTION_CONCURRENCY: ${COLLECTION_CONCURRENCY:-2}
     depends_on:
       <<: *dependencies
       api:

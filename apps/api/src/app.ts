@@ -19,6 +19,7 @@ import { ProfilesController, ProfileService } from "./profiles";
 import { AdminController, AdminService } from "./admin";
 import { AccountSecurity, AccountSecurityController } from "./account";
 import { SessionGuard, Sessions } from "./session";
+import { MonitoringController, MonitoringService } from "./monitoring";
 
 @Module({
   controllers: [
@@ -27,6 +28,7 @@ import { SessionGuard, Sessions } from "./session";
     ProfilesController,
     AdminController,
     AccountSecurityController,
+    MonitoringController,
   ],
   providers: [
     Runtime,
@@ -35,6 +37,7 @@ import { SessionGuard, Sessions } from "./session";
     ProfileService,
     AdminService,
     AccountSecurity,
+    MonitoringService,
   ],
 })
 class AppModule {}
@@ -111,7 +114,7 @@ export async function makeApp() {
 
   const description = new DocumentBuilder()
     .setTitle("Google Region Monitor")
-    .setVersion("0.2.0")
+    .setVersion("0.3.0")
     .addCookieAuth(app.get(Sessions).cookieName, { type: "apiKey" }, "session")
     .build();
   SwaggerModule.setup(
