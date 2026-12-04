@@ -23,6 +23,7 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
     "profiles:import": "node --env-file-if-exists=.env dist/apps/api/src/import-profiles.js",
+    "data:transfer": "node --env-file-if-exists=.env dist/apps/api/src/transfer-data.js",
     "admin:create": "node --env-file-if-exists=.env dist/apps/api/src/create-admin.js",
     "start:api": "node --env-file-if-exists=.env dist/apps/api/src/main.js",
     "start:worker": "node --env-file-if-exists=.env dist/apps/worker/src/main.js",

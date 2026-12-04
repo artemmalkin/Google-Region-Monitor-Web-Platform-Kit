@@ -31,6 +31,8 @@
 | `deployment/01_MAC_DEVELOPMENT_RU.md` | Разработка на MacBook Air 13-inch 2017 |
 | `deployment/02_WINDOWS_RUN_SERVER_RU.md` | Установка Docker и запуск на рабочем Windows-ноутбуке |
 | `deployment/03_USER_ACCESS_AND_GO_LIVE_RU.md` | Доступ пользователей, локальная сеть, VPN/интернет, домен и HTTPS |
+| `deployment/05_BACKUP_AND_RESTORE_RU.md` | Дамп базы, выборочный перенос и восстановление |
+| `deployment/06_SERVER_REQUIREMENTS_RU.md` | Минимальная конфигурация VPS и проверка ресурсов |
 | `source-extension/` | Очищенная копия исходного Chrome Extension v1.12.0 с тестами и конфигурациями |
 
 ## Что именно сохранено из исходного расширения

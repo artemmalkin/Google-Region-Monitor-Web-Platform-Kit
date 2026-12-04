@@ -85,3 +85,33 @@ export async function promoteVisit(
     to,
   );
 }
+
+export async function exportVisitMarks(
+  redis: Redis,
+): Promise<[string, number][]> {
+  const response = await redis.zrange(visits, -capacity, -1, "WITHSCORES");
+  const result: [string, number][] = [];
+  for (let index = 0; index < response.length; index += 2)
+    result.push([response[index], Number(response[index + 1])]);
+  return result;
+}
+
+export async function importVisitMarks(
+  redis: Redis,
+  marks: [string, number][],
+  days: number,
+  now = Date.now(),
+) {
+  const cutoff = dayCutoff(days, now).getTime();
+  const recent = marks.filter(([, time]) => time > cutoff);
+  const batch = redis.multi();
+  for (let offset = 0; offset < recent.length; offset += 1000) {
+    const entries = recent.slice(offset, offset + 1000);
+    batch.zadd(visits, "GT", ...entries.flatMap(([key, time]) => [time, key]));
+  }
+  batch.eval(trim, 1, visits, cutoff, capacity);
+  const results = await batch.exec();
+  if (!results || results.some(([error]) => error))
+    throw new Error("Ошибка записи отметок в Redis.");
+  return recent.length;
+}

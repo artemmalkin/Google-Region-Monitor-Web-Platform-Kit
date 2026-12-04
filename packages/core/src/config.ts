@@ -107,3 +107,7 @@ export function readDatabaseUrl(env = process.env) {
   return readConfig(servicesSchema.pick({ DATABASE_URL: true }), env)
     .DATABASE_URL;
 }
+
+export function readRedisUrl(env = process.env) {
+  return readConfig(servicesSchema.pick({ REDIS_URL: true }), env).REDIS_URL;
+}

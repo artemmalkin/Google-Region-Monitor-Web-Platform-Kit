@@ -17,6 +17,11 @@ import { makeApp } from "../apps/api/src/app";
 import { importCatalog, readCatalog } from "../packages/core/src/catalog";
 import { readApiConfig } from "../packages/core/src/config";
 import { createDatabase } from "../packages/core/src/connections";
+import { exportData, importData } from "../packages/core/src/data-transfer";
+import {
+  decryptTransfer,
+  encryptTransfer,
+} from "../packages/core/src/transfer-file";
 import {
   bootstrapAdmin,
   randomToken,
@@ -494,6 +499,59 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
       assert.equal(
         await database.userSession.findUnique({ where: { id: session.id } }),
         null,
+      );
+    },
+  );
+
+  await t.test(
+    "encrypted profile restore reactivates an older version and dry-run rolls back",
+    async () => {
+      const id = "argentina";
+      const active = await database.profile.findUniqueOrThrow({
+        where: { id },
+      });
+      const data = await exportData(database, ["profiles"]);
+      const passphrase = "unique-test-transfer-passphrase";
+      const file = await encryptTransfer(data, passphrase);
+      assert.ok(!file.includes(Buffer.from(passphrase)));
+      await assert.rejects(
+        decryptTransfer(file, "incorrect-password"),
+        /Проверьте пароль/,
+      );
+      const snapshot = await decryptTransfer(file, passphrase);
+      const newerRevision =
+        (
+          await database.profileRevision.aggregate({
+            where: { profileId: id },
+            _max: { revision: true },
+          })
+        )._max.revision! + 1;
+      await database.profile.update({
+        where: { id },
+        data: {
+          currentRevision: newerRevision,
+          revisions: {
+            create: {
+              revision: newerRevision,
+              configJson: { name: "later edit" },
+              publishedAt: new Date(),
+            },
+          },
+        },
+      });
+      const currentRevision = async () =>
+        (await database.profile.findUniqueOrThrow({ where: { id } }))
+          .currentRevision;
+      await importData(database, snapshot, ["profiles"], true);
+      assert.equal(await currentRevision(), newerRevision);
+      await importData(database, snapshot, ["profiles"]);
+      assert.equal(await currentRevision(), active.currentRevision);
+      assert.ok(
+        await database.profileRevision.findUnique({
+          where: {
+            profileId_revision: { profileId: id, revision: newerRevision },
+          },
+        }),
       );
     },
   );

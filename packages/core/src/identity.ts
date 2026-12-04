@@ -107,8 +107,10 @@ export async function bootstrapAdmin(
     }
     let adminGroupId = "";
     for (const [groupName, description] of systemGroups) {
-      const group = await transaction.permissionGroup.create({
-        data: {
+      const group = await transaction.permissionGroup.upsert({
+        where: { name: groupName },
+        update: {},
+        create: {
           name: groupName,
           description,
           isSystem: groupName === "Super Admin",
@@ -120,7 +122,13 @@ export async function bootstrapAdmin(
           },
         },
       });
-      if (groupName === "Super Admin") adminGroupId = group.id;
+      if (groupName === "Super Admin") {
+        if (!group.isSystem || group.isArchived)
+          throw new Error(
+            "Группа Super Admin недоступна для первичной учётной записи.",
+          );
+        adminGroupId = group.id;
+      }
     }
 
     const user = await transaction.user.create({
