@@ -411,6 +411,8 @@ function GroupPanel({
 }
 
 const auditLabels: Record<string, string> = {
+  "transfer.export": "Скачана копия настроек и данных",
+  "transfer.import": "Восстановлены настройки или данные",
   "reports.deleted": "Удалена версия отчёта",
   "reports.retention_updated": "Изменены сроки хранения",
   "account.bootstrap": "Создан первый администратор",

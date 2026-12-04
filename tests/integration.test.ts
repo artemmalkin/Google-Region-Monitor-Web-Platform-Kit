@@ -555,4 +555,126 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
       );
     },
   );
+
+  await t.test(
+    "browser transfer enforces Super Admin access and checks changes before applying them",
+    async () => {
+      const owner = await database.user.findUniqueOrThrow({
+        where: { email: sampleLogin.email },
+      });
+      const delegate = await database.user.findFirstOrThrow({
+        where: {
+          status: "ACTIVE",
+          groupAssignment: { group: { isSystem: false } },
+        },
+      });
+      async function cookieFor(userId: string) {
+        const token = randomToken();
+        await database.userSession.create({
+          data: {
+            userId,
+            tokenHash: tokenHash(token),
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        return (
+          (origin.startsWith("https:")
+            ? "__Host-grm_session="
+            : "grm_session=") + token
+        );
+      }
+      const cookie = await cookieFor(owner.id);
+      const delegateCookie = await cookieFor(delegate.id);
+      const passphrase = "browser-transfer-test-passphrase";
+      const download = (
+        session: string,
+        from = origin,
+        sections = ["settings"],
+      ) =>
+        fetch(url("admin/data-transfer/export"), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: from,
+            Cookie: session,
+          },
+          body: JSON.stringify({ passphrase, sections }),
+        });
+      assert.equal((await download("")).status, 401);
+      assert.equal((await download(delegateCookie)).status, 403);
+      assert.equal(
+        (await download(cookie, "https://different.example")).status,
+        403,
+      );
+
+      const retention = await database.reportPolicy.upsert({
+        where: { id: "reports" },
+        create: { id: "reports", reportDays: 11, visitDays: 21 },
+        update: { reportDays: 11, visitDays: 21 },
+      });
+      const exported = await download(cookie);
+      assert.equal(exported.status, 200);
+      assert.equal(exported.headers.get("cache-control"), "no-store");
+      assert.match(
+        exported.headers.get("content-disposition") ?? "",
+        /^attachment;.*\.grm/,
+      );
+      const file = await exported.blob();
+
+      function upload(
+        session: string,
+        mode: string,
+        secret = passphrase,
+        copy = file,
+      ) {
+        const form = new FormData();
+        form.append("mode", mode);
+        form.append("passphrase", secret);
+        if (mode !== "inspect") form.append("sections", "settings");
+        form.append("file", copy, "backup.grm");
+        return fetch(url("admin/data-transfer/import"), {
+          method: "POST",
+          headers: { Origin: origin, Cookie: session },
+          body: form,
+        });
+      }
+      assert.equal((await upload(delegateCookie, "inspect")).status, 403);
+      assert.equal(
+        (await upload(cookie, "inspect", "wrong-passphrase")).status,
+        400,
+      );
+      const inspection = await upload(cookie, "inspect");
+      assert.equal(inspection.status, 200);
+      assert.deepEqual((await inspection.json()).available, ["settings"]);
+      await database.reportPolicy.update({
+        where: { id: retention.id },
+        data: { reportDays: 22 },
+      });
+      assert.equal((await upload(cookie, "check")).status, 200);
+      assert.equal(
+        (
+          await database.reportPolicy.findUniqueOrThrow({
+            where: { id: retention.id },
+          })
+        ).reportDays,
+        22,
+      );
+      const imported = await upload(cookie, "apply");
+      assert.equal(imported.status, 200);
+      assert.deepEqual((await imported.json()).selected, ["settings"]);
+      assert.equal(
+        (
+          await database.reportPolicy.findUniqueOrThrow({
+            where: { id: retention.id },
+          })
+        ).reportDays,
+        11,
+      );
+      assert.ok(
+        await database.auditEvent.findFirst({
+          where: { action: "transfer.import", actorUserId: owner.id },
+        }),
+      );
+    },
+  );
 });

@@ -16,6 +16,12 @@ import helmet from "helmet";
 import { AccountController, HealthController } from "./controllers";
 import { Runtime } from "./runtime";
 import { UsageController } from "./usage";
+import { TransferProblem } from "../../../packages/core/src/transfer-file";
+import {
+  DataTransferController,
+  OneTransferAtATime,
+  TransferAccess,
+} from "./data-transfer";
 import { PresenceController } from "./presence";
 import { ReportPolicyController } from "./report-policy";
 import { ReportVisitController } from "./report-visit";
@@ -50,11 +56,14 @@ import {
     ProviderAdminController,
     ReportVisitController,
     ReportPolicyController,
+    DataTransferController,
   ],
   providers: [
     Runtime,
     Sessions,
     SessionGuard,
+    TransferAccess,
+    OneTransferAtATime,
     ProfileService,
     AdminService,
     AccountSecurity,
@@ -88,7 +97,14 @@ function writeError(response: Response, status: number, external = false) {
 class SafeErrors {
   catch(error: unknown, host: ArgumentsHost) {
     const response = host.switchToHttp().getResponse<Response>();
-    if (error instanceof HttpException) {
+    if (error instanceof TransferProblem) {
+      const status = { file: 400, size: 413, conflict: 409 }[error.kind];
+      response.status(status).json({
+        code: errorCodes[status],
+        message: error.message,
+        requestId: response.getHeader("X-Request-Id"),
+      });
+    } else if (error instanceof HttpException) {
       writeError(
         response,
         error.getStatus(),

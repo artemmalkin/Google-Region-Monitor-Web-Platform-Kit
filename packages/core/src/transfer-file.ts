@@ -13,6 +13,15 @@ const tagLength = 16;
 const headerLength = magic.length + saltLength + ivLength + tagLength;
 export const maximumTransferBytes = 64 * 1024 * 1024;
 
+export class TransferProblem extends Error {
+  constructor(
+    readonly kind: "file" | "size" | "conflict",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 function deriveKey(passphrase: string, salt: Buffer) {
   return new Promise<Buffer>((resolve, reject) => {
     scrypt(
@@ -28,7 +37,8 @@ function deriveKey(passphrase: string, salt: Buffer) {
 export async function encryptTransfer(data: unknown, passphrase: string) {
   const json = Buffer.from(JSON.stringify(data));
   if (json.length + headerLength > maximumTransferBytes)
-    throw new Error(
+    throw new TransferProblem(
+      "size",
       "Разделы превышают 64 МБ. Экспортируйте их отдельно или используйте полную копию PostgreSQL.",
     );
   const salt = randomBytes(saltLength);
@@ -54,7 +64,10 @@ export async function decryptTransfer(
     file.length > maximumTransferBytes ||
     !file.subarray(0, magic.length).equals(magic)
   )
-    throw new Error("Не удалось распознать формат файла GRM.");
+    throw new TransferProblem(
+      "file",
+      "Не удалось распознать формат файла GRM.",
+    );
 
   const ivStart = magic.length + saltLength;
   const tagStart = ivStart + ivLength;
@@ -77,7 +90,8 @@ export async function decryptTransfer(
       json.fill(0);
     }
   } catch {
-    throw new Error(
+    throw new TransferProblem(
+      "file",
       "Не удалось открыть файл. Проверьте пароль и целостность копии.",
     );
   } finally {

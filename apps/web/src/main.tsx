@@ -387,6 +387,7 @@ function Workspace({
   usePresence(page);
   const [access, setAccess] = useState<Access>();
   const [loadError, setLoadError] = useState("");
+  const [accessRevision, setAccessRevision] = useState(0);
   const action = useAction();
 
   useEffect(() => {
@@ -400,7 +401,7 @@ function Workspace({
         else setLoadError(messageFor(failure));
       });
     return () => controller.abort();
-  }, [onSignedOut]);
+  }, [onSignedOut, accessRevision]);
 
   const admin = access?.permissions.some((key) =>
     [
@@ -411,12 +412,14 @@ function Workspace({
     ].includes(key),
   );
 
-  const operations = access?.permissions.some(
-    (key) =>
-      key === "admin.presence.view" ||
-      key === "admin.system_monitor.view" ||
-      key === "admin.report_retention.manage",
-  );
+  const operations =
+    access?.system ||
+    access?.permissions.some(
+      (key) =>
+        key === "admin.presence.view" ||
+        key === "admin.system_monitor.view" ||
+        key === "admin.report_retention.manage",
+    );
 
   return (
     <>
@@ -531,7 +534,15 @@ function Workspace({
       {page === "schedules" && <Schedules />}
       {page === "security" && <Security onSignedOut={onSignedOut} />}
       {page === "operations" && operations && access && (
-        <Operations permissions={access.permissions} />
+        <Operations
+          permissions={access.permissions}
+          systemAdmin={access.system}
+          onImported={(signInAgain) => {
+            if (signInAgain)
+              onSignedOut("Данные восстановлены. Войдите в сайт снова.");
+            else setAccessRevision((value) => value + 1);
+          }}
+        />
       )}
       {page === "admin" && admin && access && <Admin access={access} />}
     </>

@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { identityLock, profileLock } from "./access";
+import { TransferProblem } from "./transfer-file";
 
 export const transferSections = ["settings", "profiles", "users"] as const;
 export type TransferSection = (typeof transferSections)[number];
@@ -41,6 +42,25 @@ const snapshotSchema = z
 
 type Snapshot = z.infer<typeof snapshotSchema>;
 type Tx = Prisma.TransactionClient;
+type Authorize = (tx: Tx) => Promise<void>;
+
+function parseSnapshot(input: unknown) {
+  const snapshot = snapshotSchema.safeParse(input);
+  if (!snapshot.success)
+    throw new TransferProblem(
+      "file",
+      "Файл не содержит поддерживаемую копию настроек, профилей или пользователей.",
+    );
+  return snapshot.data;
+}
+
+export function inspectData(input: unknown) {
+  const snapshot = parseSnapshot(input);
+  return {
+    createdAt: snapshot.createdAt,
+    available: transferSections.filter((name) => snapshot[name]),
+  };
+}
 
 const permission = { name: "Permission", key: ["key"] };
 const group = { name: "PermissionGroup", key: ["id"] };
@@ -76,9 +96,11 @@ function readRows(tx: Tx, table: Table) {
 export async function exportData(
   db: PrismaClient,
   sections: TransferSection[],
+  authorize?: Authorize,
 ) {
   return db.$transaction(
     async (tx): Promise<Snapshot> => {
+      await authorize?.(tx);
       const snapshot: Snapshot = {
         version: 1,
         createdAt: new Date().toISOString(),
@@ -193,7 +215,7 @@ async function restoreAccess(
         (target.isSystem !== source.isSystem ||
           (byName.has(name) && byName.get(name)?.id !== target.id)))
     )
-      throw new Error(`Конфликт группы прав «${name}».`);
+      throw new TransferProblem("conflict", `Конфликт группы прав «${name}».`);
 
     const targetId = target?.id ?? id;
     mapped.set(id, targetId);
@@ -211,7 +233,8 @@ async function restoreAccess(
         JSON.stringify(ruleData(rows.parse(current))) !==
           JSON.stringify(ruleData(rulesByGroup.get(id) ?? []))
       )
-        throw new Error(
+        throw new TransferProblem(
+          "conflict",
           `Права группы «${name}» различаются. Сначала восстановите настройки групп из той же копии.`,
         );
     }
@@ -252,7 +275,8 @@ async function restoreAccounts(
       (byId.has(id) && byId.get(id) !== email) ||
       (byEmail.has(email) && byEmail.get(email) !== id)
     )
-      throw new Error(
+      throw new TransferProblem(
+        "conflict",
         `Конфликт учётной записи «${email}». Для переноса используйте пустую базу или исходную базу этих пользователей.`,
       );
     return id;
@@ -260,7 +284,10 @@ async function restoreAccounts(
   const assignments = accounts.assignments.map((entry) => {
     const groupId = groups.get(textField(entry, "groupId"));
     if (!groupId)
-      throw new Error("В файле переноса отсутствует группа пользователя.");
+      throw new TransferProblem(
+        "conflict",
+        "В файле переноса отсутствует группа пользователя.",
+      );
     return { ...entry, groupId };
   });
   await writeRows(tx, user, accounts.accounts);
@@ -311,7 +338,8 @@ async function restoreProfiles(
       (target.ownerUserId !== entry.ownerUserId ||
         target.profileType !== entry.profileType)
     )
-      throw new Error(
+      throw new TransferProblem(
+        "conflict",
         `Конфликт профиля «${id}». Для этой копии используйте отдельную базу.`,
       );
   }
@@ -322,7 +350,8 @@ async function restoreProfiles(
   const profileIds = new Set(data.profiles.map((entry) => entry.id));
   for (const entry of data.profiles) {
     if (!published.has(JSON.stringify([entry.id, entry.currentRevision])))
-      throw new Error(
+      throw new TransferProblem(
+        "conflict",
         `В файле отсутствует опубликованная версия профиля «${entry.id}».`,
       );
   }
@@ -334,7 +363,10 @@ async function restoreProfiles(
     [];
   for (const entry of data.revisions) {
     if (!profileIds.has(entry.profileId))
-      throw new Error("В файле есть версия, для которой отсутствует профиль.");
+      throw new TransferProblem(
+        "conflict",
+        "В файле есть версия, для которой отсутствует профиль.",
+      );
     const current = currentRevisions.get(key(entry));
     if (!current || canonical(current) === canonical(entry)) continue;
     // Publishing a draft only fills publishedAt. Keep an existing publication date
@@ -343,7 +375,8 @@ async function restoreProfiles(
       canonical({ ...current, publishedAt: null }) !==
       canonical({ ...entry, publishedAt: null })
     )
-      throw new Error(
+      throw new TransferProblem(
+        "conflict",
         `Конфликт версии профиля «${entry.profileId}». Для этой копии используйте отдельную базу.`,
       );
     if (!current.publishedAt && typeof entry.publishedAt === "string")
@@ -374,12 +407,16 @@ export async function importData(
   input: unknown,
   selection?: TransferSection[],
   check = false,
+  options: { authorize?: Authorize; actorUserId?: string } = {},
 ) {
-  const snapshot = snapshotSchema.parse(input);
+  const snapshot = parseSnapshot(input);
   const available = transferSections.filter((name) => snapshot[name]);
   const selected = selection ?? available;
   if (selected.some((name) => !available.includes(name))) {
-    throw new Error(`В файле доступны разделы ${available.join(", ")}.`);
+    throw new TransferProblem(
+      "conflict",
+      `В файле доступны разделы ${available.join(", ")}.`,
+    );
   }
   const settings = selected.includes("settings")
     ? snapshot.settings
@@ -392,6 +429,7 @@ export async function importData(
     await db.$transaction(
       async (tx) => {
         await identityLock(tx);
+        await options.authorize?.(tx);
         await profileLock(tx);
         const hadAdmin = (await tx.user.count({ where: activeSuper })) > 0;
         if (settings || users) {
@@ -415,12 +453,14 @@ export async function importData(
           (hadAdmin || users?.accounts.length) &&
           !(await tx.user.count({ where: activeSuper }))
         )
-          throw new Error(
+          throw new TransferProblem(
+            "conflict",
             "После переноса в базе должен остаться активный Super Admin с паролем.",
           );
         if (check) throw rollbackCheck;
         await tx.auditEvent.create({
           data: {
+            actorUserId: options.actorUserId,
             action: "transfer.import",
             targetId: "database",
             details: { createdAt: snapshot.createdAt, sections: selected },
@@ -436,12 +476,31 @@ export async function importData(
         (error.code === "P2003" ||
           (error.code === "P2010" && error.meta?.code === "23503"))
       ) {
-        throw new Error(
+        throw new TransferProblem(
+          "conflict",
           "В базе отсутствует связанный пользователь, профиль или группа. Восстановите связанные разделы вместе или начните с пользователей, затем профилей и настроек.",
         );
       }
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        (error.code === "P2002" ||
+          (error.code === "P2010" && error.meta?.code === "23505"))
+      )
+        throw new TransferProblem(
+          "conflict",
+          "Данные из файла конфликтуют с записями на этом сайте.",
+        );
       throw error;
     }
   }
-  return { createdAt: snapshot.createdAt, selected };
+  return {
+    createdAt: snapshot.createdAt,
+    selected,
+    signInAgain:
+      !check &&
+      Boolean(
+        options.actorUserId &&
+        users?.accounts.some(({ id }) => id === options.actorUserId),
+      ),
+  };
 }

@@ -1,3 +1,4 @@
+import { DataTransfer } from "./data-transfer-ui";
 import { Pagination, pageSize } from "./pagination";
 import { ReportPolicy } from "./report-policy-ui";
 import { TaskLoad } from "./load-ui";
@@ -141,7 +142,16 @@ function duration(seconds: number) {
   );
 }
 
-export function Operations({ permissions }: { permissions: string[] }) {
+export function Operations({
+  permissions,
+  systemAdmin,
+  onImported,
+}: {
+  permissions: string[];
+  systemAdmin: boolean;
+  onImported(signInAgain: boolean): void;
+}) {
+  const [policyRevision, setPolicyRevision] = useState(0);
   const [presenceOffset, setPresenceOffset] = useState(0);
   const [presence, setPresence] = useState<Presence>();
   const [system, setSystem] = useState<System>();
@@ -182,8 +192,16 @@ export function Operations({ permissions }: { permissions: string[] }) {
   }, [canPresence, canSystem]);
 
   return (
-    <main className="catalog">
+    <main className="catalog stack">
       <h1>Состояние системы</h1>
+      {systemAdmin && (
+        <DataTransfer
+          onImported={(signInAgain) => {
+            setPolicyRevision((value) => value + 1);
+            onImported(signInAgain);
+          }}
+        />
+      )}
       {canSystem && (
         <section className="panel stack">
           <h2>Сервисы и резервные копии</h2>
@@ -266,7 +284,7 @@ export function Operations({ permissions }: { permissions: string[] }) {
         </section>
       )}
       {permissions.includes("admin.report_retention.manage") && (
-        <ReportPolicy />
+        <ReportPolicy key={policyRevision} />
       )}
       {canSystem && <TaskLoad />}
       {canPresence && (

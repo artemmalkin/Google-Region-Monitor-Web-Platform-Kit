@@ -417,6 +417,10 @@ button.profile-button:hover:not(:disabled),
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
 }
+.transfer-import input[type="file"] {
+  width: 100%;
+  min-width: 0;
+}
 .invite-panel {
   width: min(100%, 28rem);
   text-align: left;
