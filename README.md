@@ -11,6 +11,7 @@
 - [Linux и Docker Engine](deployment/04_LINUX_RUN_SERVER_RU.md)
 - [Доступ с других устройств по HTTPS](deployment/03_USER_ACCESS_AND_GO_LIVE_RU.md)
 - [Резервное копирование, пробное восстановление и перенос](deployment/05_BACKUP_AND_RESTORE_RU.md)
+- [Первая загрузка на GitHub и сохранение версий](GITHUB_START_RU.md)
 
 ## Запуск на Windows и Linux
 
