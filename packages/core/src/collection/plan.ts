@@ -1,31 +1,8 @@
 import { z } from "zod";
 import { generationOptions } from "../generation";
 
-export const google = "https://www.google.com";
-const periods = {
-  hour: "h",
-  day: "d",
-  week: "w",
-  month: "m",
-  year: "y",
-  all: "",
-};
-const languages = new Map(
-  "ar bg ca zh-CN zh-TW hr cs da nl en et fi fr de el iw hu is id it ja ko lv lt no pl pt ro ru sr sk sl es sv th tr vi"
-    .split(" ")
-    .map((code) => [code.toLowerCase(), code]),
-);
-const localeAliases = new Map(
-  Object.entries({
-    "en-gb": "en",
-    "fr-ca": "fr",
-    "pt-br": "pt",
-    "pt-pt": "pt",
-    "es-419": "es",
-    "sr-latn": "sr",
-    he: "iw",
-  }),
-);
+import { google, googleSearchUrl } from "../search-url";
+export { google, resultLanguageFilter } from "../search-url";
 
 export const collectionRequest = z.object({
   ...generationOptions.shape,
@@ -55,24 +32,6 @@ export const operationSchema = z.object({
 });
 export type Operation = z.infer<typeof operationSchema>;
 
-export function resultLanguageFilter(requested: string | string[]) {
-  const values = (
-    Array.isArray(requested) ? requested : requested.split(/[,;|\s]+/)
-  )
-    .map((item) =>
-      item
-        .trim()
-        .replace(/^lang_/i, "")
-        .toLowerCase(),
-    )
-    .filter(Boolean);
-  const codes = values.map((value) =>
-    languages.get(localeAliases.get(value) ?? value),
-  );
-  if (codes.some((code) => !code)) return "";
-  return [...new Set(codes)].map((code) => "lang_" + code).join("|");
-}
-
 export function collectionPlan(
   request: CollectionRequest,
   maxOperations: number,
@@ -87,26 +46,12 @@ export function collectionPlan(
   const count =
     request.queries.length * (sources.length + (scrape ? request.maxPages : 0));
   if (count > maxOperations) return null;
-  const lr = resultLanguageFilter(request.resultLangs);
   const plan: Operation[] = [];
 
   for (const [queryIndex, query] of request.queries.entries()) {
-    const base = new URL("/search", google);
-    base.searchParams.set("q", query.text);
-    if (
-      /^[A-Za-z]{2}(?:-[A-Za-z0-9]{2,8})*$/.test(request.interfaceLang.trim())
-    )
-      base.searchParams.set("hl", request.interfaceLang.trim());
-    if (/^[A-Za-z]{2}$/.test(request.region.trim()))
-      base.searchParams.set("gl", request.region.trim().toUpperCase());
-    if (lr) base.searchParams.set("lr", lr);
-    if (periods[request.period])
-      base.searchParams.set("tbs", "qdr:" + periods[request.period]);
-
+    const base = googleSearchUrl(query.text, request);
     for (const source of sources) {
-      const url = new URL(base);
-      if (source !== "web")
-        url.searchParams.set("udm", source === "news" ? "12" : "50");
+      const url = googleSearchUrl(query.text, request, source);
       plan.push({
         source,
         queryIndex,

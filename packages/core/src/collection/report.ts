@@ -1,3 +1,4 @@
+import { googleSearchUrl } from "../search-url";
 import { domainToASCII } from "node:url";
 import {
   containsSecret,
@@ -215,6 +216,16 @@ export async function compileReport(
     const cleanName = clean(profileName).slice(0, 100);
     const cleanQueries = config.queries.map(({ text, groupId }) => ({
       text: secret ? text.replaceAll(secret, "[скрыто]") : text,
+      url: googleSearchUrl(
+        clean(text),
+        {
+          interfaceLang: clean(config.interfaceLang),
+          region: clean(config.region),
+          resultLangs: config.resultLangs,
+          period: config.period,
+        },
+        config.mode === "2captcha_scrape" ? "scrape" : config.searchType,
+      ).href,
       groupId:
         secret && groupId ? groupId.replaceAll(secret, "[скрыто]") : groupId,
     }));
@@ -229,6 +240,7 @@ export async function compileReport(
         resultLanguageFilter: resultLanguageFilter(config.resultLangs),
         pagesPerQuery: config.maxPages,
         searchType: config.searchType,
+        withAi: config.withAi,
         allowedDomains: config.allowedDomains.map(clean),
         excludedDomains: config.excludedDomains.map(clean),
       },
@@ -279,6 +291,16 @@ export function renderReport(report: Compilation) {
   const { summary, generatedAt, profileName, options } = report;
   const queryLabel = (index: number) =>
     escape(report.queries[index]?.text ?? "");
+  const queryLinks = report.queries
+    .map(
+      (query) =>
+        '<li><a href="' +
+        escape(query.url) +
+        '" rel="noopener noreferrer">' +
+        escape(query.text) +
+        "</a></li>",
+    )
+    .join("");
   const entries = report.entries
     .map((entry) => {
       const href = entry.url ?? entry.redirectUrl;
@@ -373,6 +395,7 @@ a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;bor
 <p>Страниц ${summary.pages} из ${summary.expectedPages} · Ссылок ${summary.links} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
 ${warnings && "<h2>Диагностика</h2><ul>" + warnings + "</ul>"}
 ${answers && "<h2>Ответы Google AI</h2><ul>" + answers + "</ul>"}
+${queryLinks && "<h2>Поисковые запросы</h2><ul>" + queryLinks + "</ul>"}
 <h2>Результаты</h2>${entries ? "<ol>" + entries + "</ol>" : "<p>В выдаче нет доступных ссылок.</p>"}
 ${pages && "<h2>Статистика страниц</h2><table><thead><tr><th>Запрос</th><th>Источник</th><th>Страница</th><th>Ссылок</th></tr></thead><tbody>" + pages + "</tbody></table>"}</main></body></html>`;
 }

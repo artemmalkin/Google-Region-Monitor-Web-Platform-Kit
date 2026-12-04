@@ -415,6 +415,7 @@ export class AdminService {
               "profiles.edit_custom",
               "profiles.manage_standard",
               "reports.view",
+              "reports.view_all",
               "reports.generate_profile",
               "reports.generate_custom_query",
               "api.reports.read",

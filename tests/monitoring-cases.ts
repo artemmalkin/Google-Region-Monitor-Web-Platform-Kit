@@ -92,7 +92,7 @@ export async function testMonitoring(
   const config = { mode: "google_api", maxPages: 2 };
 
   await t.test(
-    "concurrent generation is deduplicated across users and idempotency keys protect retries",
+    "personal generation is isolated across users and equivalent global jobs are deduplicated",
     async () => {
       assert.equal(
         (await request(endpoint, "POST", viewerCookie, config, "viewer-denied"))
@@ -118,20 +118,54 @@ export async function testMonitoring(
 
       const simultaneous = await Promise.all([
         request(endpoint, "POST", premiumCookie, config, "premium-japan-001"),
-        request(endpoint, "POST", rootCookie, config, "root-japan-001"),
+        request(endpoint, "POST", rootCookie, config, "root-japan-personal"),
       ]);
       const result = await Promise.all(
         simultaneous.map((http) => response<Submission>(http, 202)),
       );
-      assert.equal(result[0].taskId, result[1].taskId);
-      assert.deepEqual(result.map((item) => item.deduplicated).sort(), [
-        false,
-        true,
-      ]);
-      taskId = result[0].taskId;
-      assert.equal(await db.taskSubscriber.count({ where: { taskId } }), 2);
-      assert.equal(await db.taskDispatch.count({ where: { taskId } }), 1);
+      assert.notEqual(result[0].taskId, result[1].taskId);
+      assert.ok(result.every((item) => !item.deduplicated));
+      assert.equal(
+        (await db.task.findUniqueOrThrow({ where: { id: result[0].taskId } }))
+          .type,
+        "USER_REPORT",
+      );
+      assert.equal(
+        (await request("tasks/" + result[1].taskId, "GET", premiumCookie))
+          .status,
+        404,
+      );
+      await request(
+        "tasks/" + result[0].taskId + "/cancel",
+        "POST",
+        premiumCookie,
+      );
+      await request(
+        "tasks/" + result[1].taskId + "/cancel",
+        "POST",
+        rootCookie,
+      );
 
+      const shared = { ...config, forceRefresh: true };
+      const global = await response<Submission>(
+        await request(endpoint, "POST", rootCookie, shared, "root-japan-001"),
+        202,
+      );
+      taskId = global.taskId;
+      const duplicate = await response<Submission>(
+        await request(
+          endpoint,
+          "POST",
+          rootCookie,
+          shared,
+          "root-japan-duplicate",
+        ),
+        202,
+      );
+      assert.equal(duplicate.taskId, taskId);
+      assert.equal(duplicate.deduplicated, true);
+      assert.equal(await db.taskSubscriber.count({ where: { taskId } }), 1);
+      assert.equal(await db.taskDispatch.count({ where: { taskId } }), 1);
       const replay = await response<Submission>(
         await request(
           endpoint,
@@ -142,7 +176,7 @@ export async function testMonitoring(
         ),
         202,
       );
-      assert.equal(replay.taskId, taskId);
+      assert.equal(replay.taskId, result[0].taskId);
       assert.equal(
         (
           await request(
@@ -162,7 +196,7 @@ export async function testMonitoring(
       assert.equal(
         (await request("tasks/" + taskId + "/cancel", "POST", premiumCookie))
           .status,
-        403,
+        404,
       );
     },
   );
@@ -208,7 +242,10 @@ export async function testMonitoring(
   await t.test(
     "last successful report survives failure and uncertain paid outcomes do not get retried",
     async () => {
-      const make = async (label: string, options = config) =>
+      const make = async (
+        label: string,
+        options = { ...config, forceRefresh: true },
+      ) =>
         (
           await response<Submission>(
             await request(endpoint, "POST", rootCookie, options, label),

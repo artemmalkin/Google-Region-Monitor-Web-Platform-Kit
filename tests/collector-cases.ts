@@ -91,7 +91,7 @@ export async function testCollector(
       path + "/generate",
       "POST",
       cookie,
-      { mode, maxPages, searchType },
+      { mode, maxPages, searchType, forceRefresh: true },
       key,
     );
     assert.equal(response.status, 202);
@@ -1256,6 +1256,137 @@ export async function testCollector(
       const logs = await request("admin/audit?offset=0", "GET", cookie);
       assert.equal(logs.status, 200);
       assert.equal((await logs.json()).items.length, 25);
+    },
+  );
+  await t.test(
+    "personal reports expose selected queries and parameters only to the owner or a delegate",
+    async () => {
+      const member = await login({
+        email: "premium-monitoring@example.test",
+        password: "fixture-premium-secret",
+      });
+      const asia = "profiles/japan";
+      const launch = await request(
+        asia + "/generate",
+        "POST",
+        member,
+        {
+          queryIndexes: [0],
+          period: "week",
+          overrides: {
+            region: "DE",
+            interfaceLang: "de",
+            resultLangs: "de, en",
+            allowedDomains: [],
+            excludedDomains: ["example.net"],
+          },
+        },
+        "personal-report-0412",
+      );
+      assert.equal(launch.status, 202);
+      const { taskId } = await launch.json();
+      const task = await db.task.findUniqueOrThrow({ where: { id: taskId } });
+      assert.equal(task.type, "USER_REPORT");
+      const options = collectionRequest.parse(task.requestConfig);
+      assert.equal(options.queries.length, 1);
+      assert.equal(options.region, "DE");
+      assert.equal(options.interfaceLang, "de");
+      assert.equal(options.period, "week");
+      const [operation] = collectionPlan(options, 50)!;
+      const google = new URL(operation.url);
+      assert.equal(google.searchParams.get("gl"), "DE");
+      assert.equal(google.searchParams.get("hl"), "de");
+      assert.equal(google.searchParams.get("lr"), "lang_de|lang_en");
+      assert.equal(google.searchParams.get("tbs"), "qdr:w");
+      assert.ok(await startTask(db, taskId, 1));
+      await finishTask(db, taskId, 1, {
+        kind: "success",
+        content: {
+          queries: [{ text: options.queries[0].text }, { text: "Other query" }],
+          entries: [
+            {
+              title: "Market UPDATE",
+              snippet: "Berlin figures",
+              url: "https://example.org/a",
+              sources: [{ source: "web", queryIndex: 0, page: 1 }],
+            },
+            {
+              title: "Market update",
+              snippet: "Another city",
+              url: "https://example.org/b",
+              sources: [{ source: "web", queryIndex: 1, page: 1 }],
+            },
+            {
+              title: "Unrelated",
+              snippet: "Berlin conference",
+              url: "https://example.org/c",
+              sources: [{ source: "web", queryIndex: 0, page: 1 }],
+            },
+          ],
+        },
+      });
+      const record = await db.reportVersion.findUniqueOrThrow({
+        where: { taskId },
+      });
+      const historyPath = "reports?scope=";
+      const mine = await request(historyPath + "own", "GET", member).then(
+        (response) => response.json(),
+      );
+      assert.ok(
+        mine.items.some((item: { id: string }) => item.id === record.id),
+      );
+      const globals = await request(historyPath + "global", "GET", cookie).then(
+        (response) => response.json(),
+      );
+      assert.ok(
+        !globals.items.some((item: { id: string }) => item.id === record.id),
+      );
+      const delegated = await request(
+        historyPath + "user&owner=" + task.initiatedById,
+        "GET",
+        cookie,
+      );
+      assert.equal(delegated.status, 200);
+      assert.ok(
+        (await delegated.json()).items.some(
+          (item: { id: string }) => item.id === record.id,
+        ),
+      );
+      assert.equal(
+        (
+          await request(
+            historyPath + "user&owner=" + task.initiatedById,
+            "GET",
+            member,
+          )
+        ).status,
+        403,
+      );
+      const directory = await request("reports/owners", "GET", cookie).then(
+        (response) => response.json(),
+      );
+      assert.ok(
+        directory.owners.some(
+          (item: { id: string }) => item.id === task.initiatedById,
+        ),
+      );
+      const filter = await request(
+        "reports/" +
+          record.id +
+          "/preview?items=25&queries=0&q=Market%20Berlin",
+        "GET",
+        member,
+      );
+      assert.equal(filter.status, 200);
+      const filtered = await filter.json();
+      assert.equal(filtered.pageInfo.total, 1);
+      assert.equal(filtered.content.entries[0].url, "https://example.org/a");
+      assert.deepEqual(
+        await request("reports/owners", "GET", member).then((response) =>
+          response.json(),
+        ),
+        { allowed: false, owners: [] },
+      );
     },
   );
 }

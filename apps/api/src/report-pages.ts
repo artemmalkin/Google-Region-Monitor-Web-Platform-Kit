@@ -11,11 +11,28 @@ import { input } from "./inputs";
 import { signVisit } from "./report-visit";
 import type { Runtime } from "./runtime";
 
-export function articleRange(page?: string, items?: string) {
-  if (page === undefined && items === undefined) return undefined;
+export function articleRange(
+  page?: string,
+  items?: string,
+  queries?: string,
+  search?: string,
+) {
+  if ([page, items, queries, search].every((value) => value === undefined))
+    return undefined;
+  const ids = input(
+    z
+      .string()
+      .max(3000)
+      .regex(/^(?:[0-9]{1,5}(?:,[0-9]{1,5})*)?$/),
+    queries ?? "",
+  );
   return {
     page: input(z.coerce.number().int().min(1).max(100_000), page ?? "1"),
     size: input(z.enum(["25", "50", "100", "all"]), items ?? "25"),
+    queries: ids ? [...new Set(ids.split(",").map(Number))].slice(0, 500) : [],
+    keywords: input(z.string().trim().max(200), search ?? "")
+      .split(/\s+/)
+      .filter(Boolean),
   };
 }
 export type ArticleRange = NonNullable<ReturnType<typeof articleRange>>;
@@ -31,6 +48,30 @@ export async function reportPage(
   const publisher = source.live
     ? Prisma.sql`SELECT preview AS content FROM "CollectionRun" WHERE "taskId" = ${source.id}::uuid`
     : Prisma.sql`SELECT content FROM "ReportVersion" WHERE id = ${source.id}::uuid`;
+  const queryFilter = range.queries.length
+    ? Prisma.sql`
+    AND EXISTS (
+      SELECT 1 FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(item.entry->'sources') = 'array' THEN item.entry->'sources' ELSE '[]'::jsonb END
+      ) AS origin
+      WHERE origin->>'queryIndex' IN (${Prisma.join(range.queries.map(String))})
+    )`
+    : Prisma.empty;
+  const keywordFilter = range.keywords.length
+    ? Prisma.sql`
+    AND NOT EXISTS (
+      SELECT 1 FROM unnest(ARRAY[${Prisma.join(range.keywords)}]::text[]) word
+      WHERE strpos(lower(COALESCE(item.entry->>'title','') || ' ' || COALESCE(item.entry->>'snippet','')), lower(word)) = 0
+    )`
+    : Prisma.empty;
+  const filtered =
+    range.queries.length || range.keywords.length
+      ? Prisma.sql`SELECT content, COALESCE((
+        SELECT jsonb_agg(item.entry ORDER BY item.position)
+        FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
+        WHERE true ${queryFilter} ${keywordFilter}
+      ), '[]'::jsonb) AS entries FROM source_data`
+      : Prisma.sql`SELECT content, entries FROM source_data`;
   const [row] = await runtime.database.$queryRaw<
     {
       content: Prisma.JsonValue | null;
@@ -39,10 +80,10 @@ export async function reportPage(
       page: number;
     }[]
   >`
-    WITH doc AS (${publisher}), data AS (
+    WITH doc AS (${publisher}), source_data AS (
       SELECT content, CASE WHEN jsonb_typeof(content->'entries') = 'array'
         THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
-    ), totals AS (SELECT *, jsonb_array_length(entries) AS total FROM data),
+    ), data AS (${filtered}), totals AS (SELECT *, jsonb_array_length(entries) AS total FROM data),
     bounds AS (
       SELECT *, CASE WHEN ${size}::int = 0 THEN 1 ELSE
         LEAST(GREATEST(1, ceil(total::numeric / NULLIF(${size}::int, 0)))::int, ${range.page}::int) END AS page

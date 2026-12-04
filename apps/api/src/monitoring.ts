@@ -46,6 +46,7 @@ import {
 import {
   cancelTask,
   enqueueProfile,
+  personalReportTypes,
   taskLock,
 } from "../../../packages/core/src/tasks";
 import { exportReportCsv } from "../../../packages/core/src/collection/export";
@@ -102,7 +103,7 @@ function visibleTasks(access: Access, userId: string, profiles: string[]) {
       {
         profileId: { in: all },
         OR: [
-          { type: { not: "CUSTOM_QUERY" } },
+          { type: { notIn: personalReportTypes } },
           { initiatedById: userId },
           {
             profileId: {
@@ -116,7 +117,10 @@ function visibleTasks(access: Access, userId: string, profiles: string[]) {
       {
         profileId: { in: own },
         subscribers: { some: { userId } },
-        OR: [{ type: { not: "CUSTOM_QUERY" } }, { initiatedById: userId }],
+        OR: [
+          { type: { notIn: personalReportTypes } },
+          { initiatedById: userId },
+        ],
       },
     ],
   } satisfies Prisma.TaskWhereInput;
@@ -173,7 +177,7 @@ async function submitProfile(
 }
 
 const quickQueryBody = generationOptions
-  .omit({ groupIds: true, forceRefresh: true })
+  .omit({ groupIds: true, queryIndexes: true, forceRefresh: true })
   .extend({
     query: z.string().trim().min(1).max(2048),
   });
@@ -234,7 +238,15 @@ export class MonitoringService {
       const options = normalizedOptions(body);
       this.checkProvider(options);
       requireGeneration(access, id, options, quickQuery !== undefined);
-      if (body.forceRefresh) access.require("reports.force_refresh", scope);
+      if (
+        body.profileRevision !== undefined &&
+        body.profileRevision !== profile.currentRevision
+      )
+        throw new ConflictException();
+      if (body.forceRefresh) {
+        access.require("reports.force_refresh", scope);
+        if (profile.visibility !== "SHARED") throw new ConflictException();
+      }
       const revision = await tx.profileRevision.findUniqueOrThrow({
         where: {
           profileId_revision: {
@@ -249,6 +261,7 @@ export class MonitoringService {
         ...(quickQuery === undefined
           ? {}
           : { quickQuery, initiatedById: userId }),
+        global: body.forceRefresh,
         profileId: id,
         profileRevision: profile.currentRevision,
         profileConfig: revision.configJson,
@@ -407,8 +420,12 @@ export class MonitoringService {
         input(storedOptions, task.requestConfig),
       );
       this.checkProvider(options);
+      if (!personalReportTypes.includes(task.type))
+        access.require("reports.force_refresh", "profile:" + task.profileId);
       requireGeneration(access, task.profileId, options);
       return submitProfile(tx, {
+        global:
+          task.type === "PROFILE_REPORT" || task.type === "SCHEDULED_REPORT",
         profileId: task.profileId,
         profileRevision: task.profileRevision,
         profileConfig: task.revision.configJson,
@@ -491,7 +508,7 @@ export class MonitoringService {
     await visibleProfile(db, access, user, id);
     access.require("reports.view", "profile:" + id);
     return this.previewFor(
-      { profileId: id, type: { not: "CUSTOM_QUERY" } },
+      { profileId: id, type: { notIn: personalReportTypes } },
       { report: { key: "profile:" + id } },
       known,
       request.sessionId,
@@ -681,7 +698,42 @@ export class MonitoringService {
     return report.html;
   }
 
-  async history(request: SessionRequest, offset: number) {
+  async reportOwners(request: SessionRequest) {
+    const db = this.runtime.database;
+    const user = request.account.id;
+    const access = await readAccess(db, user, request.sessionId);
+    const privateProfiles = (await db.profile.findMany())
+      .filter(
+        (profile) =>
+          readProfile(access, profile, user) &&
+          access.allows("reports.view", "profile:" + profile.id) &&
+          access.allows("reports.view_all", "profile:" + profile.id),
+      )
+      .map(({ id }) => id);
+    if (!privateProfiles.length)
+      return { allowed: access.allows("reports.view_all"), owners: [] };
+    const owners = await db.user.findMany({
+      where: {
+        initiatedTasks: {
+          some: {
+            profileId: { in: privateProfiles },
+            type: { in: personalReportTypes },
+            reportVersion: { isNot: null },
+          },
+        },
+      },
+      select: { id: true, displayName: true, email: true },
+      orderBy: [{ displayName: "asc" }, { id: "asc" }],
+    });
+    return { allowed: true, owners };
+  }
+
+  async history(
+    request: SessionRequest,
+    offset: number,
+    scope: "all" | "global" | "own" | "user",
+    owner?: string,
+  ) {
     const db = this.runtime.database;
     const userId = request.account.id;
     const access = await readAccess(db, userId, request.sessionId);
@@ -694,17 +746,35 @@ export class MonitoringService {
     const privateAccess = readable.filter((id) =>
       access.allows("reports.view_all", "profile:" + id),
     );
+    if (scope === "user" && (!owner || !privateAccess.length))
+      throw new ForbiddenException();
+    const eligibility: Prisma.TaskWhereInput =
+      scope === "global"
+        ? { profileId: { in: readable }, type: { notIn: personalReportTypes } }
+        : scope === "own"
+          ? {
+              profileId: { in: readable },
+              type: { in: personalReportTypes },
+              initiatedById: userId,
+            }
+          : scope === "user"
+            ? {
+                profileId: { in: privateAccess },
+                type: { in: personalReportTypes },
+                initiatedById: owner,
+              }
+            : {
+                profileId: { in: readable },
+                OR: [
+                  { type: { notIn: personalReportTypes } },
+                  { initiatedById: userId },
+                  { profileId: { in: privateAccess } },
+                ],
+              };
     const pageSize = 25;
     const rows = await db.reportVersion.findMany({
       where: {
-        task: {
-          profileId: { in: readable },
-          OR: [
-            { type: { not: "CUSTOM_QUERY" } },
-            { initiatedById: userId },
-            { profileId: { in: privateAccess } },
-          ],
-        },
+        task: eligibility,
       },
       orderBy: [{ generatedAt: "desc" }, { id: "desc" }],
       skip: offset,
@@ -732,7 +802,7 @@ export class MonitoringService {
           ...row,
           taskId: task.id,
           profileName: task.profile.name,
-          private: task.type === "CUSTOM_QUERY",
+          private: personalReportTypes.includes(task.type),
           hasHtml: Boolean(rendererVersion),
           canDelete: access.allows(
             "reports.delete",
@@ -772,7 +842,7 @@ export class MonitoringService {
       !task ||
       !readProfile(access, task.profile, userId) ||
       !access.allows("reports.view", "profile:" + task.profileId) ||
-      (task.type === "CUSTOM_QUERY" &&
+      (personalReportTypes.includes(task.type) &&
         task.initiatedById !== userId &&
         !access.allows("reports.view_all", "profile:" + task.profileId))
     )
@@ -847,13 +917,17 @@ export class MonitoringService {
     if (
       !readProfile(access, task.profile, userId) ||
       !access.allows("reports.view", scope) ||
-      (task.type === "CUSTOM_QUERY" &&
+      (personalReportTypes.includes(task.type) &&
         task.initiatedById !== userId &&
         !access.allows("reports.view_all", scope))
     )
       throw new NotFoundException();
     if (request.apiTokenId) {
-      if (task.type === "CUSTOM_QUERY") throw new NotFoundException();
+      if (
+        personalReportTypes.includes(task.type) &&
+        task.initiatedById !== userId
+      )
+        throw new NotFoundException();
       access.require("api.reports.read", scope);
     }
     if (download || format !== "html") access.require("reports.export", scope);
@@ -1063,12 +1137,14 @@ export class MonitoringController {
     @Query("known") known?: string,
     @Query("page") page?: string,
     @Query("items") items?: string,
+    @Query("queries") queries?: string,
+    @Query("q") search?: string,
   ) {
     return this.service.reportPreview(
       request,
       input(profileId, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items),
+      articleRange(page, items, queries, search),
     );
   }
 
@@ -1079,12 +1155,14 @@ export class MonitoringController {
     @Query("known") known?: string,
     @Query("page") page?: string,
     @Query("items") items?: string,
+    @Query("queries") queries?: string,
+    @Query("q") search?: string,
   ) {
     return this.service.taskPreview(
       request,
       input(uuid, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items),
+      articleRange(page, items, queries, search),
     );
   }
 
@@ -1095,12 +1173,14 @@ export class MonitoringController {
     @Query("known") known?: string,
     @Query("page") page?: string,
     @Query("items") items?: string,
+    @Query("queries") queries?: string,
+    @Query("q") search?: string,
   ) {
     return this.service.versionPreview(
       request,
       input(uuid, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items),
+      articleRange(page, items, queries, search),
     );
   }
 
@@ -1146,14 +1226,23 @@ export class MonitoringController {
     return html;
   }
 
+  @Get("reports/owners")
+  owners(@Req() request: SessionRequest) {
+    return this.service.reportOwners(request);
+  }
+
   @Get("reports")
   history(
     @Req() request: SessionRequest,
-    @Query("offset") offset: string | undefined,
+    @Query("offset") offset?: string,
+    @Query("scope") scope?: string,
+    @Query("owner") owner?: string,
   ) {
     return this.service.history(
       request,
-      input(z.coerce.number().int().min(0).max(100000), offset ?? "0"),
+      optionalOffset(offset) ?? 0,
+      input(z.enum(["all", "global", "own", "user"]), scope ?? "all"),
+      owner === undefined ? undefined : input(uuid, owner),
     );
   }
 

@@ -22,6 +22,7 @@ const heartbeat = z.strictObject({
     "security",
     "tasks",
     "reports",
+    "my-reports",
     "integration",
     "schedules",
     "admin",

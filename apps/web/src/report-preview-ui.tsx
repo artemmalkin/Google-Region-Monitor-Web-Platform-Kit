@@ -1,3 +1,4 @@
+import { googleSearchUrl } from "../../../packages/core/src/search-url";
 import { useEffect, useState } from "react";
 import { api, messageFor, write } from "./api";
 import { Pagination } from "./pagination";
@@ -37,7 +38,16 @@ type Preview = {
   };
   content?: {
     summary?: { links: number; unresolved: number; pages: number };
-    queries?: { text: string }[];
+    queries?: { text: string; url?: string; groupId?: string | null }[];
+    period?: string;
+    mode?: string;
+    options?: {
+      region?: string;
+      interfaceLang?: string;
+      resultLanguageFilter?: string;
+      searchType?: string;
+    };
+
     diagnostics?: { message: string; queryIndex: number; source: string }[];
     answers?: { text: string; queryIndex: number; source: string }[];
     pages?: {
@@ -92,6 +102,17 @@ export function ReportPreview({
 }) {
   const [report, setReport] = useState<Preview>();
   const [error, setError] = useState("");
+  const [queryIndexes, setQueryIndexes] = useState<number[]>([]);
+  const [search, setSearch] = useState("");
+  const [keyword, setKeyword] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setKeyword(search.trim());
+      setPage(1);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+  const queryFilter = queryIndexes.join(",");
   const [size, setSize] = useState(articlePreference);
   const [page, setPage] = useState(1);
   const [reload, setReload] = useState(0);
@@ -166,6 +187,8 @@ export function ReportPreview({
               known: cursor,
               page: String(page),
               items: size,
+              queries: queryFilter,
+              q: keyword,
             }),
           { signal: controller.signal },
         );
@@ -192,7 +215,20 @@ export function ReportPreview({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [path, page, size, reload]);
+  }, [path, page, size, reload, queryFilter, keyword]);
+
+  const shown = (index: number) =>
+    !queryIndexes.length || queryIndexes.includes(index);
+  const science = report?.content;
+  const reportQueries = science?.queries ?? [];
+  function setQuery(index: number, checked: boolean) {
+    setQueryIndexes((previous) =>
+      checked
+        ? [...previous, index].sort((a, b) => a - b)
+        : previous.filter((item) => item !== index),
+    );
+    setPage(1);
+  }
 
   return (
     <section className="panel stack">
@@ -233,17 +269,90 @@ export function ReportPreview({
           {report.content.summary.unresolved}
         </p>
       )}
+      {science && (
+        <div className="stack report-filters">
+          <label>
+            Поиск по заголовкам и аннотациям
+            <input
+              type="search"
+              value={search}
+              maxLength={200}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+          {reportQueries.length > 0 && (
+            <details open={reportQueries.length <= 6 || undefined}>
+              <summary>
+                Запросы отчёта
+                {queryIndexes.length > 0
+                  ? " · выбрано " + queryIndexes.length
+                  : " · все"}
+              </summary>
+              <div className="stack query-launch">
+                {queryIndexes.length > 0 && (
+                  <button
+                    className="outline"
+                    type="button"
+                    onClick={() => {
+                      setQueryIndexes([]);
+                      setPage(1);
+                    }}
+                  >
+                    Показать все запросы
+                  </button>
+                )}
+                {reportQueries.map((query, index) => (
+                  <div className="query-row" key={index}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={queryIndexes.includes(index)}
+                        onChange={(event) =>
+                          setQuery(index, event.target.checked)
+                        }
+                      />
+                      <span className="sr-only">
+                        Фильтровать по запросу {query.text}
+                      </span>
+                    </label>
+                    <a
+                      href={
+                        googleSearchUrl(
+                          query.text,
+                          { ...science.options, period: science.period },
+                          science.mode === "2captcha_scrape"
+                            ? "scrape"
+                            : science.options?.searchType,
+                        ).href
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {query.text}
+                    </a>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+          {(queryFilter || keyword) && report?.pageInfo && (
+            <p>Совпадений среди статей — {report.pageInfo.total}</p>
+          )}
+        </div>
+      )}
       {!!report?.content?.diagnostics?.length && (
         <details>
           <summary>
             Предупреждения · {report.content.diagnostics.length}
           </summary>
           <ul>
-            {report.content.diagnostics.map((item, index) => (
-              <li key={index}>
-                {item.message} · {labels[item.source] ?? item.source}
-              </li>
-            ))}
+            {report.content.diagnostics
+              .filter((item) => shown(item.queryIndex))
+              .map((item, index) => (
+                <li key={index}>
+                  {item.message} · {labels[item.source] ?? item.source}
+                </li>
+              ))}
           </ul>
         </details>
       )}
@@ -251,9 +360,11 @@ export function ReportPreview({
         <details>
           <summary>Ответы Google AI</summary>
           <ul>
-            {report.content.answers.map((item, index) => (
-              <li key={index}>{item.text}</li>
-            ))}
+            {report.content.answers
+              .filter((item) => shown(item.queryIndex))
+              .map((item, index) => (
+                <li key={index}>{item.text}</li>
+              ))}
           </ul>
         </details>
       )}
@@ -261,13 +372,15 @@ export function ReportPreview({
         <details>
           <summary>Статистика страниц</summary>
           <ul>
-            {report.content.pages.map((item, index) => (
-              <li key={index}>
-                {report.content?.queries?.[item.queryIndex]?.text} ·{" "}
-                {labels[item.source] ?? item.source} · стр. {item.page} · ссылок{" "}
-                {item.count}
-              </li>
-            ))}
+            {report.content.pages
+              .filter((item) => shown(item.queryIndex))
+              .map((item, index) => (
+                <li key={index}>
+                  {report.content?.queries?.[item.queryIndex]?.text} ·{" "}
+                  {labels[item.source] ?? item.source} · стр. {item.page} ·
+                  ссылок {item.count}
+                </li>
+              ))}
           </ul>
         </details>
       )}

@@ -1,3 +1,4 @@
+import { PersonalReports } from "./personal-reports-ui";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -457,6 +458,13 @@ function Workspace({
           >
             API и расходы
           </button>
+          <button
+            className="secondary"
+            aria-pressed={page === "my-reports"}
+            onClick={() => setPage("my-reports")}
+          >
+            Мои отчёты
+          </button>
           {access?.permissions.includes("admin.schedules.manage") && (
             <button
               className="secondary"
@@ -511,8 +519,12 @@ function Workspace({
       )}
       {page === "tasks" && <Tasks />}
       {page === "reports" && (
-        <ReportsWorkspace initialVersion={initialVersion} />
+        <ReportsWorkspace
+          initialVersion={initialVersion}
+          onTasks={() => setPage("tasks")}
+        />
       )}
+      {page === "my-reports" && <PersonalReports />}
       {page === "integration" && access && (
         <Integration permissions={access.permissions} />
       )}

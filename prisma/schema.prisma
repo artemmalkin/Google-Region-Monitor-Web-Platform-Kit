@@ -195,6 +195,7 @@ enum TaskType {
   PROFILE_REPORT
   CUSTOM_QUERY
   SCHEDULED_REPORT
+  USER_REPORT
 }
 
 enum TaskStatus {

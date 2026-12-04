@@ -1,3 +1,4 @@
+import { personalReportTypes } from "../tasks";
 import type { PrismaClient } from "@prisma/client";
 import {
   twoCaptchaBalance,
@@ -22,7 +23,7 @@ export async function fetchProviderStats(
   const latest = await db.reportVersion.findFirst({
     where: {
       task: {
-        type: { not: "CUSTOM_QUERY" },
+        type: { notIn: personalReportTypes },
         collections: { some: { providerRef: { not: null } } },
       },
       status: { in: ["SUCCESS", "PARTIAL"] },

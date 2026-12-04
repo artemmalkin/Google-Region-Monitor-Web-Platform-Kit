@@ -12,7 +12,7 @@ export function ReportLinks({
   const path = "/api/v1/reports/" + encodeURIComponent(id) + "/content?format=";
   return (
     <div className="actions">
-      {hasHtml && (
+      {status !== "FAILED" && (
         <a
           href={"/?report=" + encodeURIComponent(id)}
           target="_blank"

@@ -316,7 +316,19 @@ export class ExternalController {
   async task(@Req() request: ExternalRequest, @Param("id") id: string) {
     requireScope(request, "api.tasks.read");
     const task = await this.monitoring.task(request, input(uuid, id));
-    return { taskId: task.id, status: task.status, errorCode: task.errorCode };
+    const version = task.reportVersion;
+    return {
+      taskId: task.id,
+      status: task.status,
+      errorCode: task.errorCode,
+      ...(version && {
+        reportVersionId: version.id,
+        contentUrl:
+          version.status !== "FAILED"
+            ? "/api/v1/external/report-versions/" + version.id
+            : null,
+      }),
+    };
   }
 
   @Get("external/report-versions/:id")

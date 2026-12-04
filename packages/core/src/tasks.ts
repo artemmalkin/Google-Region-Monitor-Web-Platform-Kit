@@ -3,6 +3,7 @@ import {
   type PrismaClient,
   type Task,
   type TaskStatus,
+  type TaskType,
 } from "@prisma/client";
 import {
   GenerationError,
@@ -28,10 +29,13 @@ export async function taskLock(tx: Prisma.TransactionClient) {
   await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(190482, 3)`;
 }
 
+export const personalReportTypes: TaskType[] = ["CUSTOM_QUERY", "USER_REPORT"];
+
 type Request = (
   | { quickQuery: string; initiatedById: string }
   | { quickQuery?: never; initiatedById?: string }
 ) & {
+  global?: boolean;
   profileId: string;
   profileRevision: number;
   profileConfig: Prisma.JsonValue;
@@ -104,8 +108,13 @@ export async function enqueueProfile(
   const dedupeKey = hashGeneration([
     request.profileId,
     request.profileRevision,
-    requestConfig,
-    ...(request.quickQuery ? ["CUSTOM_QUERY", request.initiatedById] : []),
+    { ...requestConfig, queryIndexes: undefined, overrides: undefined },
+    ...(request.initiatedById && !request.global
+      ? [
+          request.quickQuery ? "CUSTOM_QUERY" : "USER_REPORT",
+          request.initiatedById,
+        ]
+      : []),
   ]);
   const existing = await tx.task.findUnique({
     where: { activeKey: dedupeKey },
@@ -173,7 +182,9 @@ export async function enqueueProfile(
       type: request.quickQuery
         ? "CUSTOM_QUERY"
         : request.initiatedById
-          ? "PROFILE_REPORT"
+          ? request.global
+            ? "PROFILE_REPORT"
+            : "USER_REPORT"
           : "SCHEDULED_REPORT",
       profileId: request.profileId,
       profileRevision: request.profileRevision,
@@ -326,10 +337,9 @@ async function saveVersion(
     outcome.kind !== "failure"
   )
     return;
-  const key =
-    task.type === "CUSTOM_QUERY"
-      ? "query:" + task.id
-      : "profile:" + task.profileId;
+  const key = personalReportTypes.includes(task.type)
+    ? "query:" + task.id
+    : "profile:" + task.profileId;
   const report = await tx.report.upsert({
     where: { key },
     create: { key, profileId: task.profileId, nextVersion: 2 },

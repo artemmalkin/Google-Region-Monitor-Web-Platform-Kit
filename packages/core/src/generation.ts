@@ -8,6 +8,12 @@ export const collectionModes = [
 ] as const;
 export const apiTypes = ["web", "news", "web_news", "ai_mode"] as const;
 
+const language = z
+  .string()
+  .trim()
+  .regex(/^(?:[A-Za-z]{2}(?:-[A-Za-z0-9]{2,8})*)?$/);
+const domains = z.array(z.string().trim().min(1).max(253)).max(250);
+
 export const generationOptions = z.strictObject({
   mode: z.enum(collectionModes).default("google_api"),
   searchType: z.enum(apiTypes).default("web"),
@@ -17,6 +23,25 @@ export const generationOptions = z.strictObject({
     .default("day"),
   maxPages: z.number().int().min(1).max(10).default(1),
   groupIds: z.array(z.string().min(1).max(100)).max(100).default([]),
+  queryIndexes: z
+    .array(z.number().int().min(0).max(50_000))
+    .min(1)
+    .max(500)
+    .optional(),
+  profileRevision: z.number().int().positive().optional(),
+  overrides: z
+    .strictObject({
+      region: z
+        .string()
+        .trim()
+        .regex(/^(?:[A-Za-z]{2})?$/)
+        .optional(),
+      interfaceLang: language.optional(),
+      resultLangs: z.string().trim().max(2000).optional(),
+      allowedDomains: domains.optional(),
+      excludedDomains: domains.optional(),
+    })
+    .optional(),
   forceRefresh: z.boolean().default(false),
 });
 
@@ -33,6 +58,10 @@ export function normalizedOptions(input: z.infer<typeof generationOptions>) {
     period: input.period,
     maxPages: input.maxPages,
     groupIds: [...new Set(input.groupIds)].sort(),
+    ...(input.queryIndexes && {
+      queryIndexes: [...new Set(input.queryIndexes)].sort((a, b) => a - b),
+    }),
+    ...(input.overrides && { overrides: input.overrides }),
   };
 }
 
@@ -88,18 +117,25 @@ export function prepareGeneration(
     : options.groupIds.length
       ? groups.filter((group) => options.groupIds.includes(group.id))
       : groups;
-
   if (options.groupIds.some((id) => !selected.some((group) => group.id === id)))
     throw new GenerationError("UNKNOWN_QUERY_GROUP");
 
+  const candidates = groups.length
+    ? groups.flatMap((group) =>
+        group.queries.map((text) => ({ text, groupId: group.id })),
+      )
+    : (profile.queries ?? []).map((text) => ({ text, groupId: null }));
+  if (options.queryIndexes?.some((index) => !candidates[index]?.text.trim()))
+    throw new GenerationError("NO_QUERIES");
   const queries = (
     quickQuery
       ? [{ text: quickQuery, groupId: null }]
-      : selected.length
-        ? selected.flatMap((group) =>
-            group.queries.map((text) => ({ text, groupId: group.id })),
-          )
-        : (profile.queries ?? []).map((text) => ({ text, groupId: null }))
+      : candidates.filter(
+          ({ groupId }, index) =>
+            (!options.queryIndexes || options.queryIndexes.includes(index)) &&
+            (!options.groupIds.length ||
+              (groupId !== null && options.groupIds.includes(groupId))),
+        )
   ).filter((query) => query.text.trim());
   if (!queries.length) throw new GenerationError("NO_QUERIES");
 
@@ -107,11 +143,14 @@ export function prepareGeneration(
     ...options,
     groupIds: [...new Set(selected.map((group) => group.id))].sort(),
     queries,
-    region: profile.region ?? "",
-    interfaceLang: profile.interfaceLang ?? "",
-    resultLangs: profile.resultLangs ?? [],
-    allowedDomains: profile.allowedDomains ?? [],
-    excludedDomains: profile.excludedDomains ?? [],
+    region: options.overrides?.region ?? profile.region ?? "",
+    interfaceLang:
+      options.overrides?.interfaceLang ?? profile.interfaceLang ?? "",
+    resultLangs: options.overrides?.resultLangs ?? profile.resultLangs ?? [],
+    allowedDomains:
+      options.overrides?.allowedDomains ?? profile.allowedDomains ?? [],
+    excludedDomains:
+      options.overrides?.excludedDomains ?? profile.excludedDomains ?? [],
   };
 }
 

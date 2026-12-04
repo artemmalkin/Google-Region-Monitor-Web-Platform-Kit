@@ -1,20 +1,45 @@
 import { ReportPreview } from "./report-preview-ui";
 import { useEffect, useState } from "react";
-import { api, messageFor, type Profile } from "./api";
-import { ReportHistory } from "./monitoring-ui";
+import { api, messageFor, type Profile, type ProfileDetail } from "./api";
+import {
+  ProfileMonitoring,
+  ReportHistory,
+  type LaunchDefaults,
+} from "./monitoring-ui";
 import { groupProfiles } from "./profile-groups";
 import { ErrorNotice } from "./security-ui";
 
 export function ReportsWorkspace({
   initialVersion,
+  onTasks,
 }: {
   initialVersion?: string;
+  onTasks(): void;
 }) {
   const [profiles, setProfiles] = useState<Profile[]>();
   const [chosen, setChosen] = useState("");
   const [filter, setFilter] = useState("");
   const [history, setHistory] = useState(false);
   const [version, setVersion] = useState(initialVersion);
+  const [launch, setLaunch] = useState<{
+    profile: ProfileDetail;
+    initial?: LaunchDefaults;
+  }>();
+  async function prepareLaunch(id: string) {
+    try {
+      const path = "profiles/" + encodeURIComponent(id);
+      const [profile, report] = await Promise.all([
+        api<ProfileDetail>(path),
+        api<{ content?: LaunchDefaults }>(
+          path + "/report-preview?page=1&items=25",
+        ).catch(() => undefined),
+      ]);
+      setLaunch({ profile, initial: report?.content });
+      setError("");
+    } catch (failure) {
+      setError(messageFor(failure));
+    }
+  }
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
@@ -108,16 +133,37 @@ export function ReportsWorkspace({
               ))}
             </aside>
             {profile && (
-              <ReportPreview
-                key={profile.id}
-                title={profile.name}
-                path={
-                  "profiles/" +
-                  encodeURIComponent(profile.id) +
-                  "/report-preview"
-                }
-                canExport={profile.monitoring.canExport}
-              />
+              <div className="stack">
+                {(profile.monitoring.canGenerate ||
+                  profile.monitoring.canQuickSearch) && (
+                  <button
+                    type="button"
+                    className="outline"
+                    onClick={() => void prepareLaunch(profile.id)}
+                  >
+                    Настроить свой запуск
+                  </button>
+                )}
+                {launch?.profile.id === profile.id && (
+                  <ProfileMonitoring
+                    key={profile.id + "." + launch.profile.revision}
+                    profile={launch.profile}
+                    initial={launch.initial}
+                    generationOnly
+                    onTasks={onTasks}
+                  />
+                )}
+                <ReportPreview
+                  key={profile.id}
+                  title={profile.name}
+                  path={
+                    "profiles/" +
+                    encodeURIComponent(profile.id) +
+                    "/report-preview"
+                  }
+                  canExport={profile.monitoring.canExport}
+                />
+              </div>
             )}
           </div>
         )}

@@ -13,6 +13,7 @@ const pages: Record<string, string> = {
   security: "Безопасность",
   tasks: "Задания",
   reports: "Отчёты",
+  "my-reports": "Мои отчёты",
   integration: "API и расходы",
   schedules: "Расписания",
   admin: "Администрирование",
