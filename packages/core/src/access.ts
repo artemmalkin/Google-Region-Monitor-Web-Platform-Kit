@@ -7,6 +7,7 @@ export const permissionCatalog = {
   "api.reports.generate": "Генерация через внешний API",
   "admin.presence.view": "Просмотр присутствия на сайте",
   "admin.system_monitor.view": "Просмотр состояния сервисов",
+  "admin.report_retention.manage": "Настройка сроков хранения отчётов",
   "admin.settings.manage": "Настройка нагрузки 2Captcha",
   "admin.costs.view": "Просмотр всех расходов",
   "profiles.view": "Просмотр профилей",
@@ -35,6 +36,7 @@ export const permissionCatalog = {
   "reports.generate_profile": "Постановка отчёта в очередь",
   "reports.view_all": "Просмотр личных отчётов пользователей",
   "reports.generate_custom_query": "Запуск одноразового поиска",
+  "reports.delete": "Удаление версий отчётов",
   "reports.export": "Скачивание отчётов",
   "reports.view": "Просмотр отчётов",
 } as const;
@@ -52,6 +54,7 @@ export function isPrivileged(permission: string) {
       "tasks.cancel_all",
       "tasks.retry",
       "reports.view_all",
+      "reports.delete",
       "reports.force_refresh",
     ].includes(permission)
   );

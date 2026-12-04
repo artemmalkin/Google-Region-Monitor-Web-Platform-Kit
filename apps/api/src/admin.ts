@@ -1,3 +1,4 @@
+import { optionalOffset, pageResult, paging } from "./pagination";
 import {
   Body,
   ConflictException,
@@ -12,6 +13,7 @@ import {
   Post,
   Put,
   Req,
+  Query,
   UseGuards,
 } from "@nestjs/common";
 import { ApiCookieAuth, ApiTags } from "@nestjs/swagger";
@@ -177,15 +179,16 @@ export class AdminService {
     };
   }
 
-  async audit(request: SessionRequest) {
+  async audit(request: SessionRequest, offset?: number) {
     const db = this.runtime.database;
     const access = await readAccess(db, request.account.id, request.sessionId);
     access.require("admin.logs.view");
-    return db.auditEvent.findMany({
+    const items = await db.auditEvent.findMany({
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 100,
+      ...paging(offset, 100),
       include: { actor: { select: { displayName: true } } },
     });
+    return offset === undefined ? items : pageResult(items, offset);
   }
 
   private async issueInvitation(tx: Prisma.TransactionClient, userId: string) {
@@ -418,6 +421,7 @@ export class AdminService {
               "api.reports.generate",
               "api.tasks.read",
               "reports.export",
+              "reports.delete",
               "reports.force_refresh",
               "tasks.view_own",
               "tasks.cancel_own",
@@ -546,7 +550,7 @@ export class AdminController {
   }
 
   @Get("audit")
-  audit(@Req() request: SessionRequest) {
-    return this.service.audit(request);
+  audit(@Req() request: SessionRequest, @Query("offset") offset?: string) {
+    return this.service.audit(request, optionalOffset(offset));
   }
 }

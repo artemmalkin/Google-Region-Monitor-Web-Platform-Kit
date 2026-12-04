@@ -1,3 +1,4 @@
+import { optionalOffset, pageResult, paging } from "./pagination";
 import {
   Body,
   ConflictException,
@@ -10,6 +11,7 @@ import {
   Patch,
   Post,
   Req,
+  Query,
   UseGuards,
 } from "@nestjs/common";
 import { ApiCookieAuth, ApiOkResponse, ApiTags } from "@nestjs/swagger";
@@ -256,7 +258,7 @@ export class ProfileService {
     };
   }
 
-  async revisions(request: Request, id: string) {
+  async revisions(request: Request, id: string, offset?: number) {
     const db = this.runtime.database;
     const userId = request.account.id;
     const access = await readAccess(db, userId, request.sessionId);
@@ -264,6 +266,7 @@ export class ProfileService {
     const revisions = await db.profileRevision.findMany({
       where: { profileId: id },
       orderBy: { revision: "desc" },
+      ...paging(offset),
       select: {
         revision: true,
         baseRevision: true,
@@ -271,7 +274,14 @@ export class ProfileService {
         publishedAt: true,
       },
     });
-    return { currentRevision: profile.currentRevision, revisions };
+    if (offset === undefined)
+      return { currentRevision: profile.currentRevision, revisions };
+    const page = pageResult(revisions, offset);
+    return {
+      currentRevision: profile.currentRevision,
+      revisions: page.items,
+      nextOffset: page.nextOffset,
+    };
   }
 
   async revision(request: Request, id: string, revision: number) {
@@ -448,8 +458,16 @@ export class ProfilesController {
   }
 
   @Get(":id/revisions")
-  revisions(@Req() request: Request, @Param("id") id: string) {
-    return this.service.revisions(request, input(profileId, id));
+  revisions(
+    @Req() request: Request,
+    @Param("id") id: string,
+    @Query("offset") offset?: string,
+  ) {
+    return this.service.revisions(
+      request,
+      input(profileId, id),
+      optionalOffset(offset),
+    );
   }
 
   @Post(":id/revisions")

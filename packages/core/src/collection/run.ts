@@ -29,6 +29,7 @@ type Settings = {
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
   redirects?: RedirectServices;
+  onResolved?: (source: string, target: string) => Promise<void>;
 };
 
 const defaultPoll = 3500;
@@ -236,7 +237,14 @@ export function createCollectionProcessor(
                 errorCode: row.errorCode,
               })),
               new Date(),
-              (url) => resolveGoogleGoto(url, settings.redirects),
+              async (url) => {
+                const target = await resolveGoogleGoto(url, settings.redirects);
+                if (target)
+                  await settings
+                    .onResolved?.(url, target)
+                    .catch(() => undefined);
+                return target;
+              },
               settings.secret,
               async (preview) => {
                 await collectionTransaction(db, claim, async (tx) => {

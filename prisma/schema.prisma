@@ -361,6 +361,7 @@ model Report {
   id                        String          @id @default(uuid()) @db.Uuid
   key                       String          @unique
   profileId                 String
+  nextVersion               Int             @default(1)
   latestSuccessfulVersionId String?         @unique @db.Uuid
   createdAt                 DateTime        @default(now()) @db.Timestamptz(3)
   profile                   Profile         @relation(fields: [profileId], references: [id], onDelete: Restrict)
@@ -384,6 +385,7 @@ model ReportVersion {
   latestOf        Report?      @relation("LatestReport")
 
   @@unique([reportId, version])
+  @@index([generatedAt, id])
 }
 
 enum CollectionOperationStatus {
@@ -497,4 +499,10 @@ model ProviderLoadSample {
   at      DateTime @id @db.Timestamptz(3)
   queued  Int
   running Int
+}
+
+model ReportPolicy {
+  id         String @id
+  reportDays Int?
+  visitDays  Int    @default(30)
 }

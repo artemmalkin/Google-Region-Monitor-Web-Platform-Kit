@@ -1,3 +1,4 @@
+import { Pagination, type Page } from "./pagination";
 import { ReportLinks } from "./report-links";
 import { ReportPreview } from "./report-preview-ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -55,6 +56,7 @@ type Version = {
 type Reports = {
   latest: (Omit<Version, "status"> & { summary?: unknown }) | null;
   versions: Version[];
+  nextOffset?: number | null;
 };
 type Submitted = { taskId: string; status: string; deduplicated: boolean };
 
@@ -66,6 +68,7 @@ export function ProfileMonitoring({
   onTasks(): void;
 }) {
   const panel = profile.monitoring;
+  const [versionOffset, setVersionOffset] = useState(0);
   const [reports, setReports] = useState<Reports>();
   const [loadError, setLoadError] = useState("");
   const [quick, setQuick] = useState(
@@ -86,13 +89,15 @@ export function ProfileMonitoring({
   useEffect(() => {
     if (!panel.canReadReports) return;
     const controller = new AbortController();
-    void api<Reports>(path + "/report", { signal: controller.signal })
+    void api<Reports>(path + "/report?offset=" + versionOffset, {
+      signal: controller.signal,
+    })
       .then(setReports)
       .catch((failure) => {
         if (!controller.signal.aborted) setLoadError(messageFor(failure));
       });
     return () => controller.abort();
-  }, [path, panel.canReadReports]);
+  }, [path, panel.canReadReports, versionOffset]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -166,6 +171,11 @@ export function ProfileMonitoring({
               ))}
             </ul>
           )}
+          <Pagination
+            offset={versionOffset}
+            nextOffset={reports.nextOffset ?? null}
+            onChange={setVersionOffset}
+          />
         </>
       )}
       {(panel.canGenerate || panel.canQuickSearch) && validModes.length > 0 && (
@@ -325,6 +335,7 @@ type History = {
     profileName: string;
     private: boolean;
     canExport: boolean;
+    canDelete: boolean;
   })[];
   nextOffset: number | null;
 };
@@ -333,6 +344,22 @@ export function ReportHistory() {
   const [offset, setOffset] = useState(0);
   const [data, setData] = useState<History>();
   const [error, setError] = useState("");
+  const [historyRevision, setHistoryRevision] = useState(0);
+
+  async function remove(id: string) {
+    if (
+      !window.confirm(
+        "Удалить эту версию отчёта? Содержимое версии будет удалено.",
+      )
+    )
+      return;
+    try {
+      await api("reports/" + id, { method: "DELETE" });
+      setHistoryRevision((value) => value + 1);
+    } catch (failure) {
+      setError(messageFor(failure));
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
     void api<History>("reports?offset=" + offset, { signal: controller.signal })
@@ -343,7 +370,7 @@ export function ReportHistory() {
         if (!controller.signal.aborted) setError(messageFor(failure));
       });
     return () => controller.abort();
-  }, [offset]);
+  }, [offset, historyRevision]);
   function changePage(next: number) {
     setData(undefined);
     setError("");
@@ -370,31 +397,31 @@ export function ReportHistory() {
                 </time>
               </div>
               <ReportLinks {...entry} />
+              {entry.canDelete && (
+                <button
+                  className="outline"
+                  type="button"
+                  onClick={() => void remove(entry.id)}
+                >
+                  Удалить версию отчёта
+                </button>
+              )}
             </li>
           ))}
         </ul>
-        <div className="actions">
-          {offset > 0 && (
-            <button className="outline" onClick={() => changePage(offset - 25)}>
-              Предыдущая страница
-            </button>
-          )}
-          {data?.nextOffset != null && (
-            <button
-              className="outline"
-              onClick={() => changePage(data.nextOffset!)}
-            >
-              Следующая страница
-            </button>
-          )}
-        </div>
+        <Pagination
+          offset={offset}
+          nextOffset={data?.nextOffset ?? null}
+          onChange={changePage}
+        />
       </section>
     </main>
   );
 }
 
 export function Tasks() {
-  const [tasks, setTasks] = useState<Task[]>();
+  const [tasks, setTasks] = useState<Page<Task>>();
+  const [taskOffset, setTaskOffset] = useState(0);
   const [opened, setOpened] = useState<Task>();
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -405,7 +432,9 @@ export function Tasks() {
   useEffect(() => {
     const controller = new AbortController();
     const load = () =>
-      void api<Task[]>("tasks", { signal: controller.signal })
+      void api<Page<Task>>("tasks?offset=" + taskOffset, {
+        signal: controller.signal,
+      })
         .then((items) => {
           setTasks(items);
           setError("");
@@ -419,7 +448,7 @@ export function Tasks() {
       controller.abort();
       clearInterval(timer);
     };
-  }, [refresh]);
+  }, [refresh, taskOffset]);
 
   return (
     <main className="catalog">
@@ -445,9 +474,9 @@ export function Tasks() {
       <section className="panel stack">
         <ErrorNotice>{error || action.error}</ErrorNotice>
         <p role="status">{message}</p>
-        {tasks?.length === 0 && <p>У вас пока нет доступных заданий.</p>}
+        {tasks?.items.length === 0 && <p>У вас пока нет доступных заданий.</p>}
         <ul className="record-list">
-          {tasks?.map((task) => (
+          {tasks?.items.map((task) => (
             <li key={task.id}>
               <div className="stack compact">
                 <strong>{task.profile.name}</strong>
@@ -526,6 +555,11 @@ export function Tasks() {
             </li>
           ))}
         </ul>
+        <Pagination
+          offset={taskOffset}
+          nextOffset={tasks?.nextOffset ?? null}
+          onChange={setTaskOffset}
+        />
       </section>
     </main>
   );

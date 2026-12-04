@@ -5,10 +5,16 @@ import { ReportHistory } from "./monitoring-ui";
 import { groupProfiles } from "./profile-groups";
 import { ErrorNotice } from "./security-ui";
 
-export function ReportsWorkspace() {
+export function ReportsWorkspace({
+  initialVersion,
+}: {
+  initialVersion?: string;
+}) {
   const [profiles, setProfiles] = useState<Profile[]>();
   const [chosen, setChosen] = useState("");
+  const [filter, setFilter] = useState("");
   const [history, setHistory] = useState(false);
+  const [version, setVersion] = useState(initialVersion);
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
@@ -26,6 +32,13 @@ export function ReportsWorkspace() {
       });
     return () => controller.abort();
   }, []);
+  function clearVersion() {
+    setVersion(undefined);
+    const url = new URL(location.href);
+    url.searchParams.delete("report");
+    window.history.replaceState(null, "", url);
+  }
+
   const profile = profiles?.find((item) => item.id === chosen);
   return (
     <>
@@ -35,18 +48,47 @@ export function ReportsWorkspace() {
           <button
             className="outline"
             aria-pressed={history}
-            onClick={() => setHistory(!history)}
+            onClick={() => {
+              clearVersion();
+              setHistory(!history);
+            }}
           >
             {history ? "К последним отчётам" : "История всех отчётов"}
           </button>
         </div>
         <ErrorNotice>{error}</ErrorNotice>
-        {!history && (
+        {version && (
+          <ReportPreview
+            key={version}
+            title="Версия отчёта"
+            path={"reports/" + version + "/preview"}
+            canExport={false}
+            onDeleted={() => {
+              clearVersion();
+              setHistory(true);
+            }}
+          />
+        )}
+        {!history && !version && (
           <div className="catalog-grid reports-workspace">
             <aside className="profile-menu" aria-label="Профили по группам">
+              <label>
+                Поиск профиля
+                <input
+                  type="search"
+                  value={filter}
+                  onChange={(event) => setFilter(event.target.value)}
+                />
+              </label>
               {!profiles && !error && <p role="status">Загружаем профили…</p>}
               {profiles?.length === 0 && <p>Нет доступных профилей.</p>}
-              {groupProfiles(profiles ?? []).map(([group, entries]) => (
+              {groupProfiles(
+                (profiles ?? []).filter((item) =>
+                  (item.name + " " + (item.profileGroup ?? ""))
+                    .toLocaleLowerCase("ru")
+                    .includes(filter.trim().toLocaleLowerCase("ru")),
+                ),
+              ).map(([group, entries]) => (
                 <section key={group}>
                   <h2>{group || "Без группы"}</h2>
                   <ul>

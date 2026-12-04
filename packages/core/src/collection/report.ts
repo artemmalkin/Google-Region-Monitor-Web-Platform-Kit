@@ -10,6 +10,7 @@ import {
   type CollectionRequest,
   type Operation,
 } from "./plan";
+import { visitKey } from "../report-visits";
 import type { CollectionResult } from "./results";
 
 type Collected = {
@@ -24,6 +25,7 @@ type Entry = {
   url: string | null;
   display: string;
   redirectUrl?: string;
+  visitAlias?: string;
   sources: Source[];
 };
 type Compilation = Awaited<ReturnType<typeof compileReport>>["content"];
@@ -138,9 +140,7 @@ export async function compileReport(
               ? publicLink(candidate)
               : null;
           const wrapper =
-            !destination &&
-            item.redirect &&
-            !containsSecret(item.redirect, secret)
+            item.redirect && !containsSecret(item.redirect, secret)
               ? gotoLink(item.redirect, "https://www.google.com")
               : null;
           const encodedTarget = wrapper?.searchParams.get("url") ?? "";
@@ -186,7 +186,11 @@ export async function compileReport(
             snippet: item.snippet,
             url: destination?.href ?? null,
             display: destination?.hostname ?? item.display,
-            ...(safeWrapper && { redirectUrl: safeWrapper }),
+            ...(safeWrapper && !destination && { redirectUrl: safeWrapper }),
+            ...(safeWrapper &&
+              destination && {
+                visitAlias: visitKey(safeWrapper) ?? undefined,
+              }),
             sources: [scope],
           });
         }

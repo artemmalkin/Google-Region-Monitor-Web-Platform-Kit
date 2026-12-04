@@ -1,3 +1,4 @@
+import { Pagination, pageSize, type Page } from "./pagination";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
 import { dateLabel, ErrorNotice, useAction, type Access } from "./security-ui";
@@ -410,6 +411,8 @@ function GroupPanel({
 }
 
 const auditLabels: Record<string, string> = {
+  "reports.deleted": "Удалена версия отчёта",
+  "reports.retention_updated": "Изменены сроки хранения",
   "account.bootstrap": "Создан первый администратор",
   "account.invited": "Выдано приглашение",
   "account.invitation_reissued": "Приглашение перевыпущено",
@@ -438,7 +441,10 @@ export function Admin({ access }: { access: Access }) {
   );
   const [data, setData] = useState<Groups>();
   const [users, setUsers] = useState<User[]>();
-  const [audit, setAudit] = useState<Audit[]>();
+  const [audit, setAudit] = useState<Page<Audit>>();
+  const [auditOffset, setAuditOffset] = useState(0);
+  const [usersOffset, setUsersOffset] = useState(0);
+  const [groupsOffset, setGroupsOffset] = useState(0);
   const [invite, setInvite] = useState<Invite>();
   const [copy, setCopy] = useState<Group>();
   const [notice, setNotice] = useState("");
@@ -465,13 +471,15 @@ export function Admin({ access }: { access: Access }) {
   useEffect(() => {
     if (section !== "audit" || !allowAudit) return;
     const controller = new AbortController();
-    void api<Audit[]>("admin/audit", { signal: controller.signal })
+    void api<Page<Audit>>("admin/audit?offset=" + auditOffset, {
+      signal: controller.signal,
+    })
       .then(setAudit)
       .catch((failure) => {
         if (!controller.signal.aborted) setLoadError(messageFor(failure));
       });
     return () => controller.abort();
-  }, [section, allowAudit]);
+  }, [section, allowAudit, auditOffset]);
 
   const assignable = data?.groups.filter(
     (group) =>
@@ -597,7 +605,7 @@ export function Admin({ access }: { access: Access }) {
             )}
           </div>
           <section className="stack" aria-label="Список пользователей">
-            {users?.map((user) => (
+            {users?.slice(usersOffset, usersOffset + pageSize).map((user) => (
               <UserPanel
                 key={user.id}
                 user={user}
@@ -611,6 +619,15 @@ export function Admin({ access }: { access: Access }) {
                 }}
               />
             ))}
+            <Pagination
+              offset={usersOffset}
+              nextOffset={
+                (users?.length ?? 0) > usersOffset + pageSize
+                  ? usersOffset + pageSize
+                  : null
+              }
+              onChange={setUsersOffset}
+            />
           </section>
         </div>
       )}
@@ -634,16 +651,27 @@ export function Admin({ access }: { access: Access }) {
             )}
           </div>
           <div className="stack">
-            {data.groups.map((group) => (
-              <GroupPanel
-                key={group.id + group.name}
-                group={group}
-                labels={data.permissions}
-                access={access}
-                onChanged={async () => setData(await api("admin/groups"))}
-                onCopy={setCopy}
-              />
-            ))}
+            {data.groups
+              .slice(groupsOffset, groupsOffset + pageSize)
+              .map((group) => (
+                <GroupPanel
+                  key={group.id + group.name}
+                  group={group}
+                  labels={data.permissions}
+                  access={access}
+                  onChanged={async () => setData(await api("admin/groups"))}
+                  onCopy={setCopy}
+                />
+              ))}
+            <Pagination
+              offset={groupsOffset}
+              nextOffset={
+                data.groups.length > groupsOffset + pageSize
+                  ? groupsOffset + pageSize
+                  : null
+              }
+              onChange={setGroupsOffset}
+            />
           </div>
         </div>
       )}
@@ -651,7 +679,7 @@ export function Admin({ access }: { access: Access }) {
         <section className="panel stack">
           <h2>Последние действия</h2>
           <ul className="record-list">
-            {audit?.map((event) => (
+            {audit?.items.map((event) => (
               <li key={event.id}>
                 <div>
                   <strong>{auditLabels[event.action] ?? event.action}</strong>
@@ -665,6 +693,11 @@ export function Admin({ access }: { access: Access }) {
               </li>
             ))}
           </ul>
+          <Pagination
+            offset={auditOffset}
+            nextOffset={audit?.nextOffset ?? null}
+            onChange={setAuditOffset}
+          />
         </section>
       )}
     </main>

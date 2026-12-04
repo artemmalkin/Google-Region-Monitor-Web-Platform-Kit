@@ -4,6 +4,13 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { providerRequestGate } from "../packages/core/src/collection/provider-control";
 import { fetchProviderStats } from "../packages/core/src/collection/provider-stats";
+import { pruneExpiredReports } from "../packages/core/src/report-retention";
+import {
+  markVisits,
+  pruneVisits,
+  visitKey,
+  lookupVisits,
+} from "../packages/core/src/report-visits";
 import { reconcileTwoCaptcha } from "../packages/core/src/collection/costs";
 import { twoCaptchaHistory } from "../packages/core/src/collection/provider";
 import type { TestContext } from "node:test";
@@ -1056,6 +1063,199 @@ export async function testCollector(
       const otherUsage = await request("account/usage", "GET", premium);
       assert.equal(otherUsage.status, 200);
       assert.equal((await otherUsage.json()).costs.actual, null);
+    },
+  );
+  await t.test(
+    "report pages, shared visits, deletion and timed cleanup preserve independent versions",
+    async () => {
+      const member = await login({
+        email: "premium-monitoring@example.test",
+        password: "fixture-premium-secret",
+      });
+      const target = "https://news.example.org/shared-article";
+      const content = {
+        queries: [{ text: "fixture", groupId: null }],
+        entries: Array.from({ length: 31 }, (_, index) => ({
+          title: "Headline " + index,
+          snippet: "",
+          display: "news.example.org",
+          url: [0, 29].includes(index)
+            ? target + "#item-" + index
+            : target + "-" + index,
+          sources: [{ source: "web", queryIndex: 0, page: 1 }],
+        })),
+      };
+      async function publish(key: string) {
+        const job = await generate(key, "google_api", 9, "news");
+        assert.ok(await startTask(db, job.taskId, 1));
+        await finishTask(db, job.taskId, 1, {
+          kind: "success",
+          content,
+          html: "<h1>Read fixture</h1>",
+        });
+        return db.reportVersion.findUniqueOrThrow({
+          where: { taskId: job.taskId },
+        });
+      }
+      const yesterday = await publish("retention-yesterday");
+      const today = await publish("retention-today");
+      const newest = "reports/" + today.id;
+      const url = "reports/" + yesterday.id + "/preview";
+      assert.equal(
+        (await request(url + "?page=1&items=25", "GET")).status,
+        401,
+      );
+      async function preview(
+        path: string,
+        page: number,
+        items: string,
+        actor: string,
+      ) {
+        const response = await request(
+          path + "?page=" + page + "&items=" + items,
+          "GET",
+          actor,
+        );
+        assert.equal(response.status, 200);
+        return (await response.json()) as {
+          content: { entries: unknown[] };
+          marks: {
+            keys: string[];
+            signature: string;
+            expires: number;
+            visited: boolean;
+          }[];
+          pageInfo: { total: number; page: number; size: number };
+        };
+      }
+      const first = await preview(url, 1, "25", cookie);
+      assert.deepEqual(first.pageInfo, { page: 1, size: 25, total: 31 });
+      assert.equal(first.content.entries.length, 25);
+      assert.equal(first.marks[0].visited, false);
+      const { keys, signature, expires } = first.marks[0];
+      const receipt = { keys, signature, expires };
+      assert.equal(
+        (await request("account/report-visits", "POST", member, receipt))
+          .status,
+        403,
+      );
+      assert.equal(
+        (
+          await request("account/report-visits", "POST", cookie, {
+            ...receipt,
+            keys: ["a".repeat(64)],
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (await request("account/report-visits", "POST", cookie, receipt))
+          .status,
+        204,
+      );
+      const other = await preview(newest + "/preview", 2, "25", member);
+      assert.equal(other.content.entries.length, 6);
+      assert.equal(other.marks[4].visited, true);
+      const all = await preview(newest + "/preview", 1, "all", member);
+      assert.equal(all.content.entries.length, 31);
+      assert.equal(all.marks[0].visited, true);
+      assert.equal(all.marks[29].visited, true);
+      assert.equal(all.marks[1].visited, false);
+
+      assert.equal((await request(newest, "DELETE", member)).status, 403);
+      await db.collectionOperation.create({
+        data: {
+          taskId: today.taskId,
+          position: 0,
+          status: "DONE",
+          spec: {},
+          result: { stored: true },
+        },
+      });
+      assert.equal((await request(newest, "DELETE", cookie)).status, 204);
+      assert.equal(
+        (await request(newest + "/content?format=html", "GET", cookie)).status,
+        404,
+      );
+      assert.ok(await db.task.findUnique({ where: { id: today.taskId } }));
+      assert.equal(
+        (
+          await db.collectionOperation.findFirstOrThrow({
+            where: { taskId: today.taskId },
+          })
+        ).result,
+        null,
+      );
+      assert.equal(
+        (await db.report.findUniqueOrThrow({ where: { id: today.reportId } }))
+          .latestSuccessfulVersionId,
+        yesterday.id,
+      );
+      const next = await publish("retention-next-version");
+      assert.equal(next.version, today.version + 1);
+      assert.equal(
+        (await request(newest + "/preview?page=1&items=25", "GET", cookie))
+          .status,
+        404,
+      );
+
+      const configuration = "admin/report-policy";
+      assert.equal(
+        (
+          await request(configuration, "PUT", member, {
+            reportDays: 1,
+            visitDays: 1,
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await request(configuration, "PUT", cookie, {
+            reportDays: 1,
+            visitDays: 1,
+          })
+        ).status,
+        200,
+      );
+      await db.reportVersion.update({
+        where: { id: yesterday.id },
+        data: { generatedAt: new Date(Date.now() - 172_800_000) },
+      });
+      assert.ok((await pruneExpiredReports(db)) >= 1);
+      assert.equal(
+        await db.reportVersion.findUnique({ where: { id: yesterday.id } }),
+        null,
+      );
+      assert.ok(await db.reportVersion.findUnique({ where: { id: next.id } }));
+      assert.equal(
+        (
+          await request(configuration, "PUT", cookie, {
+            reportDays: null,
+            visitDays: 30,
+          })
+        ).status,
+        200,
+      );
+
+      const redis = new Redis(redisUrl);
+      const aged = visitKey("https://news.example.org/aged")!;
+      try {
+        await markVisits(redis, [aged], 30, Date.now() - 172_800_000);
+        assert.equal((await lookupVisits(redis, [aged], 30)).has(aged), true);
+        assert.equal((await lookupVisits(redis, [aged], 1)).has(aged), false);
+        await pruneVisits(redis, 1);
+        assert.equal((await lookupVisits(redis, [aged], 30)).has(aged), false);
+      } finally {
+        redis.disconnect();
+      }
+
+      const tasks = await request("tasks?offset=0", "GET", cookie);
+      assert.equal(tasks.status, 200);
+      assert.equal((await tasks.json()).items.length, 25);
+      const logs = await request("admin/audit?offset=0", "GET", cookie);
+      assert.equal(logs.status, 200);
+      assert.equal((await logs.json()).items.length, 25);
     },
   );
 }

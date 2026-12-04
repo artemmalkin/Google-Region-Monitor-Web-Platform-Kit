@@ -332,18 +332,14 @@ async function saveVersion(
       : "profile:" + task.profileId;
   const report = await tx.report.upsert({
     where: { key },
-    create: { key, profileId: task.profileId },
-    update: {},
-  });
-  const sequence = await tx.reportVersion.aggregate({
-    where: { reportId: report.id },
-    _max: { version: true },
+    create: { key, profileId: task.profileId, nextVersion: 2 },
+    update: { nextVersion: { increment: 1 } },
   });
   const version = await tx.reportVersion.create({
     data: {
       reportId: report.id,
       taskId: task.id,
-      version: (sequence._max.version ?? 0) + 1,
+      version: report.nextVersion - 1,
       generatedAt: now,
       status:
         outcome.kind === "failure"

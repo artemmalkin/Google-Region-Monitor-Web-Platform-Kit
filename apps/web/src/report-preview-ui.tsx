@@ -1,16 +1,38 @@
 import { useEffect, useState } from "react";
-import { api, messageFor } from "./api";
+import { api, messageFor, write } from "./api";
+import { Pagination } from "./pagination";
 import { ReportLinks } from "./report-links";
 import { dateLabel, ErrorNotice } from "./security-ui";
+
+type Mark = {
+  keys: string[];
+  expires: number;
+  signature: string;
+  visited: boolean;
+};
+const preference = "grm-report-articles";
+function articlePreference() {
+  try {
+    const saved = localStorage.getItem(preference);
+    if (saved && ["25", "50", "100", "all"].includes(saved)) return saved;
+  } catch {
+    // The browser may have disabled storage.
+  }
+  return "25";
+}
 
 type Preview = {
   cursor: string;
   live?: boolean;
+  canExport?: boolean;
+  marks?: (Mark | null)[];
+  pageInfo?: { total: number; page: number; size: number };
   version?: {
     id: string;
     version: number;
     status: string;
     hasHtml: boolean;
+    canDelete?: boolean;
     generatedAt: string;
   };
   content?: {
@@ -61,13 +83,75 @@ export function ReportPreview({
   title,
   path,
   canExport,
+  onDeleted,
 }: {
   title: string;
   path: string;
   canExport: boolean;
+  onDeleted?(): void;
 }) {
   const [report, setReport] = useState<Preview>();
   const [error, setError] = useState("");
+  const [size, setSize] = useState(articlePreference);
+  const [page, setPage] = useState(1);
+  const [reload, setReload] = useState(0);
+  const [pending, setPending] = useState(new Set<string>());
+  const [actionError, setActionError] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
+  async function mark(mark: Mark | null | undefined) {
+    if (!mark) return;
+    setPending((current) => new Set([...current, ...mark.keys]));
+    try {
+      const { keys, signature, expires } = mark;
+      await write("account/report-visits", "POST", {
+        keys,
+        signature,
+        expires,
+      });
+      setReport(
+        (current) =>
+          current && {
+            ...current,
+            marks: current.marks?.map((row) =>
+              row?.keys.some((key) => keys.includes(key))
+                ? { ...row, visited: true }
+                : row,
+            ),
+          },
+      );
+      setActionError("");
+    } catch (failure) {
+      setActionError(messageFor(failure));
+    } finally {
+      setPending(
+        (current) =>
+          new Set([...current].filter((key) => !mark.keys.includes(key))),
+      );
+    }
+  }
+
+  async function remove(id: string) {
+    if (
+      !window.confirm(
+        "Удалить эту версию отчёта? Содержимое версии будет удалено.",
+      )
+    )
+      return;
+    setDeleting(true);
+    try {
+      await api("reports/" + id, { method: "DELETE" });
+      setReport(undefined);
+      setPage(1);
+      setReload((value) => value + 1);
+      onDeleted?.();
+    } catch (failure) {
+      setActionError(messageFor(failure));
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   useEffect(() => {
     let cursor = "";
     let timer: ReturnType<typeof setTimeout>;
@@ -76,21 +160,31 @@ export function ReportPreview({
     async function refresh() {
       try {
         const value = await api<Preview>(
-          path + "?known=" + encodeURIComponent(cursor),
+          path +
+            "?" +
+            new URLSearchParams({
+              known: cursor,
+              page: String(page),
+              items: size,
+            }),
           { signal: controller.signal },
         );
         if (controller.signal.aborted) return;
-        if (value.cursor !== cursor) {
-          cursor = value.cursor;
-          live = Boolean(value.live);
-          setReport(value);
-        }
+        const changed = value.cursor !== cursor;
+        cursor = value.cursor;
+        live = Boolean(value.live);
+        setReport((previous) =>
+          changed ? value : ({ ...previous, ...value } as Preview),
+        );
         setError("");
       } catch (failure) {
         if (!controller.signal.aborted) setError(messageFor(failure));
       } finally {
         if (!controller.signal.aborted)
-          timer = setTimeout(() => void refresh(), live ? 1200 : 2500);
+          timer = setTimeout(
+            () => void refresh(),
+            live ? 1200 : size === "all" ? 8000 : 3000,
+          );
       }
     }
     void refresh();
@@ -98,12 +192,12 @@ export function ReportPreview({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [path]);
+  }, [path, page, size, reload]);
 
   return (
     <section className="panel stack">
       <h2>{title}</h2>
-      <ErrorNotice>{error}</ErrorNotice>
+      <ErrorNotice>{error || actionError}</ErrorNotice>
       {!report && !error && <p role="status">Загружаем отчёт…</p>}
       {report?.cursor === "empty" && <p>Результат пока недоступен.</p>}
       {report?.live && (
@@ -116,7 +210,20 @@ export function ReportPreview({
             {dateLabel(report.version.generatedAt)}
             {report.version.status === "PARTIAL" && " · Частичный результат"}
           </p>
-          <ReportLinks {...report.version} canExport={canExport} />
+          <ReportLinks
+            {...report.version}
+            canExport={report.canExport ?? canExport}
+          />
+          {report.version.canDelete && (
+            <button
+              type="button"
+              className="outline"
+              disabled={deleting}
+              onClick={() => void remove(report.version!.id)}
+            >
+              Удалить версию отчёта
+            </button>
+          )}
         </>
       )}
       {report?.content?.summary && (
@@ -164,10 +271,44 @@ export function ReportPreview({
           </ul>
         </details>
       )}
+      {report?.pageInfo && report.pageInfo.total > 0 && (
+        <label>
+          Статьи в отчёте
+          <select
+            value={size}
+            onChange={(event) => {
+              const value = event.target.value;
+              try {
+                localStorage.setItem(preference, value);
+              } catch {
+                /* Optional browser storage. */
+              }
+              setPage(1);
+              setSize(value);
+              setReport(undefined);
+            }}
+          >
+            <option value="25">По 25 на странице</option>
+            <option value="50">По 50 на странице</option>
+            <option value="100">По 100 на странице</option>
+            <option value="all">Показать все статьи</option>
+          </select>
+        </label>
+      )}
       {report?.content?.entries && (
-        <ol className="report-results">
+        <ol
+          className="report-results"
+          start={
+            report.pageInfo
+              ? (report.pageInfo.page - 1) * report.pageInfo.size + 1
+              : 1
+          }
+        >
           {report.content.entries.map((entry, index) => {
             const target = href(entry.url ?? entry.redirectUrl);
+            const receipt = report.marks?.[index];
+            const visited =
+              receipt?.visited || receipt?.keys.some((key) => pending.has(key));
             return (
               <li key={index}>
                 <article className="stack compact">
@@ -175,6 +316,12 @@ export function ReportPreview({
                     {target ? (
                       <a
                         href={target}
+                        className={visited ? "visited-report-link" : undefined}
+                        data-visited={visited || undefined}
+                        onClick={() => void mark(receipt)}
+                        onAuxClick={(event) => {
+                          if (event.button === 1) void mark(receipt);
+                        }}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
@@ -211,6 +358,22 @@ export function ReportPreview({
             );
           })}
         </ol>
+      )}
+      {!!report?.pageInfo?.size && (
+        <Pagination
+          offset={(report.pageInfo.page - 1) * report.pageInfo.size}
+          nextOffset={
+            report.pageInfo.page * report.pageInfo.size < report.pageInfo.total
+              ? report.pageInfo.page * report.pageInfo.size
+              : null
+          }
+          pages={Math.ceil(report.pageInfo.total / report.pageInfo.size)}
+          size={report.pageInfo.size}
+          onChange={(offset) => {
+            setPage(Math.floor(offset / report.pageInfo!.size) + 1);
+            setReport(undefined);
+          }}
+        />
       )}
     </section>
   );

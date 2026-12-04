@@ -13,7 +13,11 @@ export function ReportLinks({
   return (
     <div className="actions">
       {hasHtml && (
-        <a href={path + "html"} target="_blank" rel="noopener noreferrer">
+        <a
+          href={"/?report=" + encodeURIComponent(id)}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
           Открыть отчёт
         </a>
       )}

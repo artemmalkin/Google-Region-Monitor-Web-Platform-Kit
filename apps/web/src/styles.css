@@ -628,7 +628,16 @@ button.outline[aria-pressed="true"] {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.report-results a { color: #174e9e; }
+.report-results a {
+  color: #174e9e;
+}
 @media (max-width: 720px) {
-  .reports-workspace .profile-menu { position: static; max-height: 16rem; }
+  .reports-workspace .profile-menu {
+    position: static;
+    max-height: 16rem;
+  }
+}
+
+.report-results a.visited-report-link {
+  color: #681da8;
 }

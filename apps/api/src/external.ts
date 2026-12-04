@@ -1,3 +1,4 @@
+import { optionalOffset, pageResult, paging } from "./pagination";
 import {
   type CanActivate,
   Body,
@@ -14,6 +15,7 @@ import {
   Param,
   Post,
   Req,
+  Query,
   Res,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -60,13 +62,18 @@ export class ApiTokensController {
   constructor(private readonly runtime: Runtime) {}
 
   @Get()
-  list(@Req() request: SessionRequest) {
-    return this.runtime.database.apiToken.findMany({
+  async list(
+    @Req() request: SessionRequest,
+    @Query("offset") rawOffset?: string,
+  ) {
+    const offset = optionalOffset(rawOffset);
+    const items = await this.runtime.database.apiToken.findMany({
       where: { userId: request.account.id },
       select: tokenView,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 100,
+      ...paging(offset, 100),
     });
+    return offset === undefined ? items : pageResult(items, offset);
   }
 
   @Post()

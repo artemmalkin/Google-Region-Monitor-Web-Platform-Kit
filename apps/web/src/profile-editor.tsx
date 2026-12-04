@@ -1,3 +1,4 @@
+import { Pagination } from "./pagination";
 import { useEffect, useState, type FormEvent } from "react";
 import {
   api,
@@ -16,7 +17,11 @@ type Revision = {
   createdAt: string;
   publishedAt: string | null;
 };
-type History = { currentRevision: number; revisions: Revision[] };
+type History = {
+  currentRevision: number;
+  revisions: Revision[];
+  nextOffset?: number | null;
+};
 
 function split(value: FormDataEntryValue | null) {
   return String(value ?? "")
@@ -268,6 +273,7 @@ export function ProfileEditor({
 }) {
   const base = "profiles/" + encodeURIComponent(profile.id);
   const action = useAction();
+  const [historyOffset, setHistoryOffset] = useState(0);
   const [history, setHistory] = useState<History>();
   const [preview, setPreview] = useState<
     Revision & { configJson: ProfileConfig }
@@ -279,20 +285,23 @@ export function ProfileEditor({
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    void api<History>(base + "/revisions", { signal: controller.signal })
+    void api<History>(base + "/revisions?offset=" + historyOffset, {
+      signal: controller.signal,
+    })
       .then(setHistory)
       .catch((failure) => {
         if (!controller.signal.aborted) setError(messageFor(failure));
       });
     return () => controller.abort();
-  }, [base, open, profile.revision]);
+  }, [base, open, profile.revision, historyOffset]);
 
   async function draft(config: ProfileConfig) {
     await write(base + "/revisions", "POST", {
       baseRevision: profile.revision,
       config,
     });
-    setHistory(await api<History>(base + "/revisions"));
+    setHistoryOffset(0);
+    setHistory(await api<History>(base + "/revisions?offset=0"));
     setNotice("Черновик сохранён. Опубликуйте его, чтобы обновить профиль.");
   }
 
@@ -413,6 +422,11 @@ export function ProfileEditor({
               </li>
             ))}
           </ul>
+          <Pagination
+            offset={historyOffset}
+            nextOffset={history?.nextOffset ?? null}
+            onChange={setHistoryOffset}
+          />
           <h3>
             {preview
               ? "Новый черновик на основе версии " + preview.revision

@@ -1,4 +1,5 @@
-import { Controller, Get, Req, UseGuards } from "@nestjs/common";
+import { optionalOffset, pageResult, paging } from "./pagination";
+import { Controller, Get, Query, Req, UseGuards } from "@nestjs/common";
 import { ApiCookieAuth } from "@nestjs/swagger";
 import { costSummary } from "../../../packages/core/src/collection/costs";
 import { readAccess } from "./access";
@@ -22,7 +23,11 @@ export class UsageController {
   constructor(private readonly runtime: Runtime) {}
 
   @Get("account/usage")
-  async own(@Req() request: SessionRequest) {
+  async own(
+    @Req() request: SessionRequest,
+    @Query("offset") rawOffset?: string,
+  ) {
+    const offset = optionalOffset(rawOffset);
     const db = this.runtime.database;
     const userId = request.account.id;
     const [costs, requests] = await Promise.all([
@@ -31,10 +36,12 @@ export class UsageController {
         where: { token: { userId } },
         select: logView,
         orderBy: [{ createdAt: "desc" }, { requestId: "desc" }],
-        take: 50,
+        ...paging(offset, 50),
       }),
     ]);
-    return { costs, requests };
+    if (offset === undefined) return { costs, requests };
+    const page = pageResult(requests, offset);
+    return { costs, requests: page.items, nextOffset: page.nextOffset };
   }
 
   @Get("admin/costs")
@@ -46,14 +53,19 @@ export class UsageController {
   }
 
   @Get("admin/api-requests")
-  async requests(@Req() request: SessionRequest) {
+  async requests(
+    @Req() request: SessionRequest,
+    @Query("offset") rawOffset?: string,
+  ) {
+    const offset = optionalOffset(rawOffset);
     const db = this.runtime.database;
     const access = await readAccess(db, request.account.id, request.sessionId);
     access.require("admin.logs.view");
-    return db.apiRequestLog.findMany({
+    const items = await db.apiRequestLog.findMany({
       select: { ...logView, ipAddress: true },
       orderBy: [{ createdAt: "desc" }, { requestId: "desc" }],
-      take: 100,
+      ...paging(offset, 100),
     });
+    return offset === undefined ? items : pageResult(items, offset);
   }
 }

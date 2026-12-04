@@ -1,3 +1,4 @@
+import { Pagination, type Page } from "./pagination";
 import { ProviderPanel } from "./provider-ui";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
@@ -56,12 +57,15 @@ function Costs({
 }
 
 export function Integration({ permissions }: { permissions: string[] }) {
-  const [tokens, setTokens] = useState<Token[]>();
+  const [tokens, setTokens] = useState<Page<Token>>();
+  const [tokenOffset, setTokenOffset] = useState(0);
+  const [ownOffset, setOwnOffset] = useState(0);
+  const [globalOffset, setGlobalOffset] = useState(0);
   const [secret, setSecret] = useState("");
   const [totals, setTotals] = useState<Totals>();
   const [all, setAll] = useState<Totals>();
-  const [requests, setRequests] = useState<Entry[]>();
-  const [allRequests, setAllRequests] = useState<Entry[]>();
+  const [requests, setRequests] = useState<Page<Entry>>();
+  const [allRequests, setAllRequests] = useState<Page<Entry>>();
   const [loadError, setLoadError] = useState("");
   const action = useAction();
   const canManage = permissions.includes("api.tokens.manage_self");
@@ -77,23 +81,29 @@ export function Integration({ permissions }: { permissions: string[] }) {
     const failed = (error: unknown) => {
       if (!controller.signal.aborted) setLoadError(messageFor(error));
     };
-    void api<Token[]>("account/api-tokens", options)
+    void api<Page<Token>>("account/api-tokens?offset=" + tokenOffset, options)
       .then(setTokens)
       .catch(failed);
-    void api<{ costs: Totals; requests: Entry[] }>("account/usage", options)
+    void api<{ costs: Totals; requests: Entry[]; nextOffset: number | null }>(
+      "account/usage?offset=" + ownOffset,
+      options,
+    )
       .then((usage) => {
         setTotals(usage.costs);
-        setRequests(usage.requests);
+        setRequests({ items: usage.requests, nextOffset: usage.nextOffset });
       })
       .catch(failed);
     if (canReadCosts)
       void api<Totals>("admin/costs", options).then(setAll).catch(failed);
     if (canReadLogs)
-      void api<Entry[]>("admin/api-requests", options)
+      void api<Page<Entry>>(
+        "admin/api-requests?offset=" + globalOffset,
+        options,
+      )
         .then(setAllRequests)
         .catch(failed);
     return () => controller.abort();
-  }, [canReadCosts, canReadLogs]);
+  }, [canReadCosts, canReadLogs, tokenOffset, ownOffset, globalOffset]);
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -101,7 +111,7 @@ export function Integration({ permissions }: { permissions: string[] }) {
     const values = new FormData(form);
     setSecret("");
     void action.run(async () => {
-      const { token, ...entry } = await write<Token & { token: string }>(
+      const { token } = await write<Token & { token: string }>(
         "account/api-tokens",
         "POST",
         {
@@ -111,7 +121,8 @@ export function Integration({ permissions }: { permissions: string[] }) {
         },
       );
       setSecret(token);
-      setTokens((previous) => [entry, ...(previous ?? [])]);
+      setTokenOffset(0);
+      setTokens(await api("account/api-tokens?offset=0"));
       form.reset();
     });
   }
@@ -176,9 +187,9 @@ export function Integration({ permissions }: { permissions: string[] }) {
             </button>
           </div>
         )}
-        {tokens?.length === 0 && <p>Токенов пока нет.</p>}
+        {tokens?.items.length === 0 && <p>Токенов пока нет.</p>}
         <ul className="record-list">
-          {tokens?.map((token) => (
+          {tokens?.items.map((token) => (
             <li key={token.id}>
               <div className="stack compact">
                 <strong>{token.name}</strong>
@@ -202,12 +213,19 @@ export function Integration({ permissions }: { permissions: string[] }) {
                       await api("account/api-tokens/" + token.id, {
                         method: "DELETE",
                       });
-                      setTokens((current) =>
-                        current?.map((item) =>
-                          item.id === token.id
-                            ? { ...item, revokedAt: new Date().toISOString() }
-                            : item,
-                        ),
+                      setTokens(
+                        (current) =>
+                          current && {
+                            ...current,
+                            items: current.items.map((item) =>
+                              item.id === token.id
+                                ? {
+                                    ...item,
+                                    revokedAt: new Date().toISOString(),
+                                  }
+                                : item,
+                            ),
+                          },
                       );
                     });
                   }}
@@ -218,6 +236,11 @@ export function Integration({ permissions }: { permissions: string[] }) {
             </li>
           ))}
         </ul>
+        <Pagination
+          offset={tokenOffset}
+          nextOffset={tokens?.nextOffset ?? null}
+          onChange={setTokenOffset}
+        />
       </section>
       {totals && (
         <section className="panel stack">
@@ -241,9 +264,21 @@ export function Integration({ permissions }: { permissions: string[] }) {
           )}
         </section>
       )}
-      {requests && <RequestLog heading="Мои запросы API" entries={requests} />}
+      {requests && (
+        <RequestLog
+          heading="Мои запросы API"
+          entries={requests}
+          offset={ownOffset}
+          onChange={setOwnOffset}
+        />
+      )}
       {allRequests && (
-        <RequestLog heading="Журнал внешнего API" entries={allRequests} />
+        <RequestLog
+          heading="Журнал внешнего API"
+          entries={allRequests}
+          offset={globalOffset}
+          onChange={setGlobalOffset}
+        />
       )}
     </main>
   );
@@ -252,16 +287,20 @@ export function Integration({ permissions }: { permissions: string[] }) {
 function RequestLog({
   heading,
   entries,
+  offset,
+  onChange,
 }: {
   heading: string;
-  entries: Entry[];
+  entries: Page<Entry>;
+  offset: number;
+  onChange(offset: number): void;
 }) {
   return (
     <section className="panel stack">
       <h2>{heading}</h2>
-      {!entries.length && <p>Запросов пока нет.</p>}
+      {!entries.items.length && <p>Запросов пока нет.</p>}
       <ul className="record-list">
-        {entries.map((entry) => (
+        {entries.items.map((entry) => (
           <li key={entry.requestId}>
             <span>
               {entry.method} {entry.pathTemplate} · HTTP {entry.statusCode}
@@ -272,6 +311,11 @@ function RequestLog({
           </li>
         ))}
       </ul>
+      <Pagination
+        offset={offset}
+        nextOffset={entries.nextOffset}
+        onChange={onChange}
+      />
     </section>
   );
 }

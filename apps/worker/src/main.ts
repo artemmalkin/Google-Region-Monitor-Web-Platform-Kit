@@ -30,6 +30,15 @@ import {
   type CollectionJob,
 } from "../../../packages/core/src/collection/store";
 import { createCollectionProcessor } from "../../../packages/core/src/collection/run";
+import {
+  pruneExpiredReports,
+  readReportPolicy,
+} from "../../../packages/core/src/report-retention";
+import {
+  promoteVisit,
+  pruneVisits,
+  visitKey,
+} from "../../../packages/core/src/report-visits";
 import { fetchProviderStats } from "../../../packages/core/src/collection/provider-stats";
 import {
   providerRequestGate,
@@ -93,6 +102,10 @@ async function main() {
           where: { at: { lt: new Date(Date.now() - 172_800_000) } },
         }),
       ]);
+      for (let batch = 0; batch < 20; batch++) {
+        if ((await pruneExpiredReports(database)) < 100) break;
+      }
+      await pruneVisits(probe, (await readReportPolicy(database)).visitDays);
       return { removed: result.count };
     },
     { connection },
@@ -159,6 +172,17 @@ async function main() {
           searchTypes: config.TWO_CAPTCHA_GOOGLE_TYPES,
           withAi: config.TWO_CAPTCHA_WITH_AI,
           secret: config.TWO_CAPTCHA_API_KEY,
+          onResolved: async (source, target) => {
+            const from = visitKey(source);
+            const to = visitKey(target);
+            if (from && to)
+              await promoteVisit(
+                probe,
+                from,
+                to,
+                (await readReportPolicy(database)).visitDays,
+              );
+          },
           estimates: {
             google: config.TWO_CAPTCHA_ESTIMATED_GOOGLE_USD,
             scrape: config.TWO_CAPTCHA_ESTIMATED_SCRAPE_USD,

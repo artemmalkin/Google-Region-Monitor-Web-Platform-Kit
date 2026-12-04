@@ -1,3 +1,4 @@
+import { Pagination, pageSize } from "./pagination";
 import {
   useEffect,
   useRef,
@@ -127,6 +128,7 @@ export function Security({
   onSignedOut(message?: string): void;
 }) {
   const action = useAction();
+  const [offset, setOffset] = useState(0);
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
   const [loadError, setLoadError] = useState("");
   useEffect(() => {
@@ -194,7 +196,7 @@ export function Security({
           <h2>Активные сеансы</h2>
           <ErrorNotice>{loadError}</ErrorNotice>
           <ul className="record-list">
-            {sessions.map((session) => (
+            {sessions.slice(offset, offset + pageSize).map((session) => (
               <li key={session.id}>
                 <div className="stack compact">
                   <strong>
@@ -227,6 +229,13 @@ export function Security({
               </li>
             ))}
           </ul>
+          <Pagination
+            offset={offset}
+            nextOffset={
+              sessions.length > offset + pageSize ? offset + pageSize : null
+            }
+            onChange={setOffset}
+          />
         </section>
         <ErrorNotice>{action.error}</ErrorNotice>
       </div>

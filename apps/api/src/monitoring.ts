@@ -1,7 +1,9 @@
+import { optionalOffset, pageResult, paging } from "./pagination";
 import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Headers,
@@ -50,6 +52,8 @@ import { exportReportCsv } from "../../../packages/core/src/collection/export";
 import { readAccess, type Access } from "./access";
 import { ApiInput, input, profileId, uuid } from "./inputs";
 import { readProfile } from "./profiles";
+import { deleteReportVersions } from "../../../packages/core/src/report-retention";
+import { articleRange, reportPage, type ArticleRange } from "./report-pages";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
 
@@ -279,7 +283,7 @@ export class MonitoringService {
     });
   }
 
-  async list(request: SessionRequest) {
+  async list(request: SessionRequest, offset?: number) {
     const db = this.runtime.database;
     const user = request.account.id;
     const access = await readAccess(db, user, request.sessionId);
@@ -294,9 +298,9 @@ export class MonitoringService {
       ),
       select: taskView,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 100,
+      ...paging(offset, 100),
     });
-    return tasks.map((task) => ({
+    const items = tasks.map((task) => ({
       ...task,
       canCancel: cancellationAllowed(access, user, task),
       canReadReport: access.allows("reports.view", "profile:" + task.profileId),
@@ -310,6 +314,7 @@ export class MonitoringService {
         access.allows("tasks.retry", "profile:" + task.profileId) &&
         access.allows("reports.generate_profile", "profile:" + task.profileId),
     }));
+    return offset === undefined ? items : pageResult(items, offset);
   }
 
   async task(request: MonitoringActor, id: string) {
@@ -416,7 +421,7 @@ export class MonitoringService {
     });
   }
 
-  async reports(request: MonitoringActor, id: string) {
+  async reports(request: MonitoringActor, id: string, offset?: number) {
     const db = this.runtime.database;
     const userId = request.account.id;
     const access = await readAccess(
@@ -437,13 +442,13 @@ export class MonitoringService {
             version: true,
             generatedAt: true,
             summary: true,
-            content: true,
+            content: offset === undefined,
             rendererVersion: true,
           },
         },
         versions: {
           orderBy: { version: "desc" },
-          take: 30,
+          ...paging(offset, 30),
           select: {
             id: true,
             version: true,
@@ -462,15 +467,24 @@ export class MonitoringService {
       ...entry,
       hasHtml: Boolean(rendererVersion),
     });
+    const versions = report?.versions.map(withHtml) ?? [];
+    const paged =
+      offset === undefined ? undefined : pageResult(versions, offset);
     return {
       latest: report?.latestSuccessfulVersion
         ? withHtml(report.latestSuccessfulVersion)
         : null,
-      versions: report?.versions.map(withHtml) ?? [],
+      versions: paged?.items ?? versions,
+      ...(paged && { nextOffset: paged.nextOffset }),
     };
   }
 
-  async reportPreview(request: SessionRequest, id: string, known: string) {
+  async reportPreview(
+    request: SessionRequest,
+    id: string,
+    known: string,
+    range?: ArticleRange,
+  ) {
     const db = this.runtime.database;
     const user = request.account.id;
     const access = await readAccess(db, user, request.sessionId);
@@ -480,10 +494,18 @@ export class MonitoringService {
       { profileId: id, type: { not: "CUSTOM_QUERY" } },
       { report: { key: "profile:" + id } },
       known,
+      request.sessionId,
+      access.allows("reports.delete", "profile:" + id),
+      range,
     );
   }
 
-  async taskPreview(request: SessionRequest, id: string, known: string) {
+  async taskPreview(
+    request: SessionRequest,
+    id: string,
+    known: string,
+    range?: ArticleRange,
+  ) {
     const task = await this.task(request, id);
     const access = await readAccess(
       this.runtime.database,
@@ -491,25 +513,48 @@ export class MonitoringService {
       request.sessionId,
     );
     access.require("reports.view", "profile:" + task.profileId);
-    return this.previewFor({ id }, { taskId: id }, known);
+    return this.previewFor(
+      { id },
+      { taskId: id },
+      known,
+      request.sessionId,
+      access.allows("reports.delete", "profile:" + task.profileId),
+      range,
+    );
   }
 
   private async previewFor(
     task: Prisma.TaskWhereInput,
     report: Prisma.ReportVersionWhereInput,
     known: string,
+    sessionId: string,
+    canDelete: boolean,
+    range?: ArticleRange,
+    versionId?: string,
   ) {
     const db = this.runtime.database;
-    const live = await db.collectionRun.findFirst({
-      where: {
-        preview: { not: Prisma.DbNull },
-        task: { ...task, status: "RUNNING" },
-      },
-      orderBy: [{ task: { createdAt: "desc" } }, { taskId: "desc" }],
-      select: { taskId: true, liveRevision: true },
-    });
+    const live =
+      !versionId &&
+      (await db.collectionRun.findFirst({
+        where: {
+          preview: { not: Prisma.DbNull },
+          task: { ...task, status: "RUNNING" },
+        },
+        orderBy: [{ task: { createdAt: "desc" } }, { taskId: "desc" }],
+        select: { taskId: true, liveRevision: true },
+      }));
     if (live) {
       const cursor = live.taskId + "." + live.liveRevision;
+      if (range) {
+        const page = await reportPage(
+          this.runtime,
+          sessionId,
+          { live: true, id: live.taskId },
+          range,
+          cursor === known,
+        );
+        if (page) return { cursor, live: true, ...page };
+      }
       if (cursor === known) return { cursor };
       const row = await db.collectionRun.findUnique({
         where: { taskId: live.taskId },
@@ -520,7 +565,7 @@ export class MonitoringService {
     const version = await db.reportVersion.findFirst({
       where: {
         ...report,
-        status: { in: ["SUCCESS", "PARTIAL"] },
+        ...(!versionId && { status: { in: ["SUCCESS", "PARTIAL"] } }),
       },
       orderBy: { version: "desc" },
       select: {
@@ -532,13 +577,35 @@ export class MonitoringService {
       },
     });
     const cursor = version?.id ?? "empty";
+    if (range && version) {
+      const page = await reportPage(
+        this.runtime,
+        sessionId,
+        { live: false, id: version.id },
+        range,
+        cursor === known,
+      );
+      if (page)
+        return {
+          cursor,
+          live: false,
+          version: {
+            ...version,
+            hasHtml: Boolean(version.rendererVersion),
+            canDelete,
+          },
+          ...page,
+        };
+    }
     if (cursor === known) return { cursor };
     const stored =
       version &&
-      (await db.reportVersion.findUniqueOrThrow({
+      (await db.reportVersion.findUnique({
         where: { id: version.id },
         select: { content: true },
       }));
+    if (version && !stored)
+      return { cursor: "empty", live: false, content: null };
     return {
       cursor,
       live: false,
@@ -546,6 +613,7 @@ export class MonitoringService {
       version: version && {
         ...version,
         hasHtml: Boolean(version.rendererVersion),
+        canDelete,
       },
     };
   }
@@ -666,6 +734,10 @@ export class MonitoringService {
           profileName: task.profile.name,
           private: task.type === "CUSTOM_QUERY",
           hasHtml: Boolean(rendererVersion),
+          canDelete: access.allows(
+            "reports.delete",
+            "profile:" + task.profileId,
+          ),
           canExport: access.allows(
             "reports.export",
             "profile:" + task.profileId,
@@ -673,6 +745,82 @@ export class MonitoringService {
         })),
       nextOffset: rows.length > pageSize ? offset + pageSize : null,
     };
+  }
+
+  private async visibleVersion(
+    db: Prisma.TransactionClient,
+    access: Access,
+    userId: string,
+    id: string,
+  ) {
+    const row = await db.reportVersion.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        task: {
+          select: {
+            type: true,
+            profileId: true,
+            initiatedById: true,
+            profile: true,
+          },
+        },
+      },
+    });
+    const task = row?.task;
+    if (
+      !task ||
+      !readProfile(access, task.profile, userId) ||
+      !access.allows("reports.view", "profile:" + task.profileId) ||
+      (task.type === "CUSTOM_QUERY" &&
+        task.initiatedById !== userId &&
+        !access.allows("reports.view_all", "profile:" + task.profileId))
+    )
+      throw new NotFoundException();
+    return task.profileId;
+  }
+
+  async versionPreview(
+    request: SessionRequest,
+    id: string,
+    known: string,
+    range?: ArticleRange,
+  ) {
+    const db = this.runtime.database;
+    const access = await readAccess(db, request.account.id, request.sessionId);
+    const profile = await this.visibleVersion(
+      db,
+      access,
+      request.account.id,
+      id,
+    );
+    const preview = await this.previewFor(
+      {},
+      { id },
+      known,
+      request.sessionId,
+      access.allows("reports.delete", "profile:" + profile),
+      range,
+      id,
+    );
+    return {
+      ...preview,
+      canExport: access.allows("reports.export", "profile:" + profile),
+    };
+  }
+
+  deleteVersion(request: SessionRequest, id: string) {
+    return this.mutate(request, async (tx, access) => {
+      const profile = await this.visibleVersion(
+        tx,
+        access,
+        request.account.id,
+        id,
+      );
+      access.require("reports.delete", "profile:" + profile);
+      await deleteReportVersions(tx, [id]);
+      await recordAudit(tx, request.account.id, "reports.deleted", id);
+    });
   }
 
   async versionContent(
@@ -869,8 +1017,8 @@ export class MonitoringController {
   }
 
   @Get("tasks")
-  tasks(@Req() request: SessionRequest) {
-    return this.service.list(request);
+  tasks(@Req() request: SessionRequest, @Query("offset") offset?: string) {
+    return this.service.list(request, optionalOffset(offset));
   }
 
   @Get("tasks/:id")
@@ -896,8 +1044,16 @@ export class MonitoringController {
   }
 
   @Get("profiles/:id/report")
-  report(@Req() request: SessionRequest, @Param("id") id: string) {
-    return this.service.reports(request, input(profileId, id));
+  report(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Query("offset") offset?: string,
+  ) {
+    return this.service.reports(
+      request,
+      input(profileId, id),
+      optionalOffset(offset),
+    );
   }
 
   @Get("profiles/:id/report-preview")
@@ -905,11 +1061,14 @@ export class MonitoringController {
     @Req() request: SessionRequest,
     @Param("id") id: string,
     @Query("known") known?: string,
+    @Query("page") page?: string,
+    @Query("items") items?: string,
   ) {
     return this.service.reportPreview(
       request,
       input(profileId, id),
       input(z.string().max(80), known ?? ""),
+      articleRange(page, items),
     );
   }
 
@@ -918,12 +1077,37 @@ export class MonitoringController {
     @Req() request: SessionRequest,
     @Param("id") id: string,
     @Query("known") known?: string,
+    @Query("page") page?: string,
+    @Query("items") items?: string,
   ) {
     return this.service.taskPreview(
       request,
       input(uuid, id),
       input(z.string().max(80), known ?? ""),
+      articleRange(page, items),
     );
+  }
+
+  @Get("reports/:id/preview")
+  versionPreview(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Query("known") known?: string,
+    @Query("page") page?: string,
+    @Query("items") items?: string,
+  ) {
+    return this.service.versionPreview(
+      request,
+      input(uuid, id),
+      input(z.string().max(80), known ?? ""),
+      articleRange(page, items),
+    );
+  }
+
+  @Delete("reports/:id")
+  @HttpCode(204)
+  async deleteVersion(@Req() request: SessionRequest, @Param("id") id: string) {
+    await this.service.deleteVersion(request, input(uuid, id));
   }
 
   @Get("profiles/:id/report/:version/html")

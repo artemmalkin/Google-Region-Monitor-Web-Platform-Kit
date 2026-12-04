@@ -1,3 +1,5 @@
+import { Pagination, pageSize } from "./pagination";
+import { ReportPolicy } from "./report-policy-ui";
 import { TaskLoad } from "./load-ui";
 import { useEffect, useRef, useState } from "react";
 import { api, messageFor } from "./api";
@@ -139,6 +141,7 @@ function duration(seconds: number) {
 }
 
 export function Operations({ permissions }: { permissions: string[] }) {
+  const [presenceOffset, setPresenceOffset] = useState(0);
   const [presence, setPresence] = useState<Presence>();
   const [system, setSystem] = useState<System>();
   const [presenceError, setPresenceError] = useState("");
@@ -261,6 +264,9 @@ export function Operations({ permissions }: { permissions: string[] }) {
           )}
         </section>
       )}
+      {permissions.includes("admin.report_retention.manage") && (
+        <ReportPolicy />
+      )}
       {canSystem && <TaskLoad />}
       {canPresence && (
         <section className="panel stack">
@@ -273,26 +279,37 @@ export function Operations({ permissions }: { permissions: string[] }) {
             <>
               <p>Пользователей в сети — {presence.onlineCount}</p>
               <ul className="record-list">
-                {presence.accounts.map((account) => (
-                  <li key={account.id}>
-                    <div className="stack compact">
-                      <strong>
-                        {account.displayName} · {statuses[account.status]}
-                      </strong>
-                      <span>
-                        Последний визит — {dateLabel(account.lastVisit)}
-                      </span>
-                      {account.tabs.map((tab) => (
-                        <span key={tab.tabId}>
-                          {pages[tab.page]} · {statuses[tab.status]} · в разделе{" "}
-                          {duration(tab.pageSeconds)} · сеанс открыт{" "}
-                          {duration(tab.sessionSeconds)}
+                {presence.accounts
+                  .slice(presenceOffset, presenceOffset + pageSize)
+                  .map((account) => (
+                    <li key={account.id}>
+                      <div className="stack compact">
+                        <strong>
+                          {account.displayName} · {statuses[account.status]}
+                        </strong>
+                        <span>
+                          Последний визит — {dateLabel(account.lastVisit)}
                         </span>
-                      ))}
-                    </div>
-                  </li>
-                ))}
+                        {account.tabs.map((tab) => (
+                          <span key={tab.tabId}>
+                            {pages[tab.page]} · {statuses[tab.status]} · в
+                            разделе {duration(tab.pageSeconds)} · сеанс открыт{" "}
+                            {duration(tab.sessionSeconds)}
+                          </span>
+                        ))}
+                      </div>
+                    </li>
+                  ))}
               </ul>
+              <Pagination
+                offset={presenceOffset}
+                nextOffset={
+                  presence.accounts.length > presenceOffset + pageSize
+                    ? presenceOffset + pageSize
+                    : null
+                }
+                onChange={setPresenceOffset}
+              />
             </>
           )}
         </section>

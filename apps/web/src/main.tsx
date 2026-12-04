@@ -380,7 +380,9 @@ function Workspace({
   account: Account;
   onSignedOut(message?: string): void;
 }) {
-  const [page, setPage] = useState("catalog");
+  const initialVersion =
+    new URLSearchParams(location.search).get("report") ?? undefined;
+  const [page, setPage] = useState(initialVersion ? "reports" : "catalog");
   usePresence(page);
   const [access, setAccess] = useState<Access>();
   const [loadError, setLoadError] = useState("");
@@ -410,7 +412,9 @@ function Workspace({
 
   const operations = access?.permissions.some(
     (key) =>
-      key === "admin.presence.view" || key === "admin.system_monitor.view",
+      key === "admin.presence.view" ||
+      key === "admin.system_monitor.view" ||
+      key === "admin.report_retention.manage",
   );
 
   return (
@@ -506,7 +510,9 @@ function Workspace({
         />
       )}
       {page === "tasks" && <Tasks />}
-      {page === "reports" && <ReportsWorkspace />}
+      {page === "reports" && (
+        <ReportsWorkspace initialVersion={initialVersion} />
+      )}
       {page === "integration" && access && (
         <Integration permissions={access.permissions} />
       )}

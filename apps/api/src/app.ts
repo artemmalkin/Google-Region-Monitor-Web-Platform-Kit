@@ -17,6 +17,8 @@ import { AccountController, HealthController } from "./controllers";
 import { Runtime } from "./runtime";
 import { UsageController } from "./usage";
 import { PresenceController } from "./presence";
+import { ReportPolicyController } from "./report-policy";
+import { ReportVisitController } from "./report-visit";
 import { ProviderAdminController } from "./provider-admin";
 import { OperationsController } from "./operations";
 import { ProfilesController, ProfileService } from "./profiles";
@@ -46,6 +48,8 @@ import {
     PresenceController,
     OperationsController,
     ProviderAdminController,
+    ReportVisitController,
+    ReportPolicyController,
   ],
   providers: [
     Runtime,
