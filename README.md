@@ -14,6 +14,7 @@
 - [Первая загрузка на GitHub и сохранение версий](GITHUB_START_RU.md)
 - [Расширение Chrome и Edge для открытых отчётов](deployment/07_BROWSER_COMPANION_RU.md)
 - [Ежедневные отчёты DOCX и проверка обработанных ссылок](deployment/08_DAILY_DOCX_RU.md)
+- [Подключение расширения, отмена загрузок и уведомления](deployment/09_WORKSPACE_RU.md)
 
 ## Запуск на Windows и Linux
 

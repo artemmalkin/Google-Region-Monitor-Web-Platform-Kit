@@ -8,7 +8,13 @@ import {
 } from "react";
 import { api, ApiError, messageFor, write } from "./api";
 
-export type Access = { permissions: string[]; system: boolean };
+export type Access = {
+  permissions: string[];
+  scopedPermissions: string[];
+  system: boolean;
+  administrator: boolean;
+  companionPaired: boolean;
+};
 
 export function useAction() {
   const running = useRef(false);

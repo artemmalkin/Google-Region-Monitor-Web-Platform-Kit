@@ -10,6 +10,12 @@ import {
   type ProfileDetail,
 } from "./api";
 import { Admin } from "./admin-ui";
+import {
+  ExtensionBanner,
+  ExtensionSetup,
+  useCompanionStatus,
+} from "./extension-setup-ui";
+import { Notices } from "./notices-ui";
 import { canOpenDailyLinks, DailyLinks } from "./daily-links-ui";
 import { ProfileCreate, ProfileEditor } from "./profile-editor";
 import {
@@ -385,7 +391,6 @@ function Workspace({
   const initialVersion =
     new URLSearchParams(location.search).get("report") ?? undefined;
   const [page, setPage] = useState(initialVersion ? "reports" : "catalog");
-  usePresence(page);
   const [access, setAccess] = useState<Access>();
   const [loadError, setLoadError] = useState("");
   const [accessRevision, setAccessRevision] = useState(0);
@@ -404,158 +409,185 @@ function Workspace({
     return () => controller.abort();
   }, [onSignedOut, accessRevision]);
 
-  const admin = access?.permissions.some((key) =>
-    [
-      "admin.users.manage",
-      "admin.groups.manage",
-      "admin.permissions.manage",
-      "admin.logs.view",
-    ].includes(key),
+  const permissions = access?.permissions ?? [];
+  const has = (...keys: string[]) =>
+    keys.some((key) => permissions.includes(key));
+  const hasProfile = (...keys: string[]) =>
+    has(...keys) ||
+    keys.some((key) => access?.scopedPermissions?.includes(key));
+  const admin = has(
+    "admin.users.manage",
+    "admin.groups.manage",
+    "admin.permissions.manage",
+    "admin.logs.view",
   );
-
   const operations =
-    access?.system ||
-    access?.permissions.some(
-      (key) =>
-        key === "admin.presence.view" ||
-        key === "admin.system_monitor.view" ||
-        key === "admin.report_retention.manage",
+    Boolean(access?.system) ||
+    has(
+      "admin.presence.view",
+      "admin.system_monitor.view",
+      "admin.report_retention.manage",
     );
+  const extension = has("companion.connect", "daily_links.view");
+  const canReports = hasProfile("profiles.view") && hasProfile("reports.view");
+  const [unread, setUnread] = useState(0);
+  const refreshUnread = useCallback(() => {
+    void api<{ count: number }>("notices/unread")
+      .then(({ count }) => setUnread(count))
+      .catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    refreshUnread();
+    const timer = window.setInterval(refreshUnread, 20_000);
+    return () => window.clearInterval(timer);
+  }, [refreshUnread]);
+
+  const tabs = [
+    {
+      id: "catalog",
+      name: "Профили",
+      show: hasProfile("profiles.view", "profiles.create_custom"),
+    },
+    { id: "reports", name: "Отчёты", show: canReports },
+    { id: "my-reports", name: "Мои отчёты", show: canReports },
+    {
+      id: "tasks",
+      name: "Задания",
+      show:
+        hasProfile("profiles.view") &&
+        hasProfile("tasks.view_own", "tasks.view_all"),
+    },
+    {
+      id: "daily-links",
+      name: "Ежедневные отчёты",
+      show: canOpenDailyLinks(permissions, access?.administrator),
+    },
+    {
+      id: "schedules",
+      name: "Расписания",
+      show: has("admin.schedules.manage"),
+    },
+    {
+      id: "integration",
+      name: "API и расходы",
+      show: has(
+        "api.tokens.manage_self",
+        "api.tasks.read",
+        "api.reports.read",
+        "api.reports.generate",
+        "admin.costs.view",
+        "admin.logs.view",
+        "admin.settings.manage",
+        "reports.generate_profile",
+        "reports.generate_custom_query",
+      ),
+    },
+    { id: "operations", name: "Состояние системы", show: operations },
+    { id: "admin", name: "Администрирование", show: admin },
+    { id: "notifications", name: "Уведомления", show: true },
+    { id: "extension", name: "Расширение", show: extension },
+    { id: "security", name: "Безопасность", show: true },
+  ].filter((tab) => tab.show);
+  const current = tabs.some((tab) => tab.id === page)
+    ? page
+    : (tabs[0]?.id ?? "security");
+  usePresence(current);
+  const companion = useCompanionStatus(extension);
 
   return (
     <>
-      <header className="bar">
-        <Brand />
-        <nav className="workspace-nav" aria-label="Основная навигация">
-          <button
-            className="secondary"
-            aria-pressed={page === "catalog"}
-            onClick={() => setPage("catalog")}
-          >
-            Профили
-          </button>
-          <button
-            className="secondary"
-            aria-pressed={page === "security"}
-            onClick={() => setPage("security")}
-          >
-            Безопасность
-          </button>
-          <button
-            className="secondary"
-            aria-pressed={page === "tasks"}
-            onClick={() => setPage("tasks")}
-          >
-            Задания
-          </button>
-          <button
-            className="secondary"
-            aria-pressed={page === "reports"}
-            onClick={() => setPage("reports")}
-          >
-            Отчёты
-          </button>
-          <button
-            className="secondary"
-            aria-pressed={page === "integration"}
-            onClick={() => setPage("integration")}
-          >
-            API и расходы
-          </button>
-          <button
-            className="secondary"
-            aria-pressed={page === "my-reports"}
-            onClick={() => setPage("my-reports")}
-          >
-            Мои отчёты
-          </button>
-          {access?.permissions.includes("admin.schedules.manage") && (
+      <header className="bar workspace-bar">
+        <div className="workspace-top">
+          <Brand />
+          <div className="actions workspace-account">
+            <span>{account.displayName}</span>
             <button
               className="secondary"
-              aria-pressed={page === "schedules"}
-              onClick={() => setPage("schedules")}
+              disabled={action.busy}
+              onClick={() =>
+                void action.run(async () => {
+                  await api("account/logout", { method: "POST" });
+                  onSignedOut();
+                })
+              }
             >
-              Расписания
+              Выйти
             </button>
-          )}
-          {access && canOpenDailyLinks(access.permissions) && (
-            <button
-              className="secondary"
-              aria-pressed={page === "daily-links"}
-              onClick={() => setPage("daily-links")}
-            >
-              Ежедневные отчёты
-            </button>
-          )}
-          {operations && (
-            <button
-              className="secondary"
-              aria-pressed={page === "operations"}
-              onClick={() => setPage("operations")}
-            >
-              Состояние системы
-            </button>
-          )}
-          {admin && (
-            <button
-              className="secondary"
-              aria-pressed={page === "admin"}
-              onClick={() => setPage("admin")}
-            >
-              Администрирование
-            </button>
-          )}
-        </nav>
-        <div>
-          <span>{account.displayName}</span>
-          <button
-            className="secondary"
-            disabled={action.busy}
-            onClick={() =>
-              void action.run(async () => {
-                await api("account/logout", { method: "POST" });
-                onSignedOut();
-              })
-            }
-          >
-            Выйти
-          </button>
+          </div>
         </div>
+        <nav className="workspace-nav" aria-label="Основная навигация">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              className="secondary"
+              aria-pressed={current === tab.id}
+              onClick={() => setPage(tab.id)}
+            >
+              {tab.name}
+              {tab.id === "notifications" && unread > 0 && (
+                <span
+                  className="notice-count"
+                  aria-label={"Непрочитанных — " + unread}
+                >
+                  {unread > 99 ? "99+" : unread}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
       </header>
       <ErrorNotice>{loadError || action.error}</ErrorNotice>
-      {page === "catalog" && (
+      {!access && !loadError && (
+        <p className="catalog" role="status">
+          Загружаем меню…
+        </p>
+      )}
+      {access && extension && current !== "extension" && (
+        <ExtensionBanner
+          known={access.companionPaired || companion.seen}
+          status={companion.status}
+          onSetup={() => setPage("extension")}
+        />
+      )}
+      {access && current === "catalog" && (
         <Catalog
           access={access}
           onLogout={onSignedOut}
           onTasks={() => setPage("tasks")}
         />
       )}
-      {page === "tasks" && <Tasks />}
-      {page === "reports" && (
+      {current === "tasks" && <Tasks />}
+      {current === "reports" && (
         <ReportsWorkspace
           initialVersion={initialVersion}
           onTasks={() => setPage("tasks")}
         />
       )}
-      {page === "my-reports" && <PersonalReports />}
-      {page === "integration" && access && (
-        <Integration permissions={access.permissions} />
-      )}
-      {page === "schedules" && <Schedules />}
-      {page === "security" && (
-        <Security
-          onSignedOut={onSignedOut}
-          permissions={access?.permissions ?? []}
+      {current === "my-reports" && <PersonalReports />}
+      {current === "integration" && <Integration permissions={permissions} />}
+      {current === "schedules" && <Schedules />}
+      {access && current === "notifications" && (
+        <Notices
+          canSend={has("admin.notices.send")}
+          unread={unread}
+          onChange={refreshUnread}
         />
       )}
-      {page === "daily-links" &&
-        access &&
-        canOpenDailyLinks(access.permissions) && (
-          <DailyLinks permissions={access.permissions} />
-        )}
-      {page === "operations" && operations && access && (
+      {current === "extension" && (
+        <ExtensionSetup permissions={permissions} status={companion.status} />
+      )}
+      {access && current === "security" && (
+        <Security onSignedOut={onSignedOut} permissions={permissions} />
+      )}
+      {current === "daily-links" && access && (
+        <DailyLinks
+          permissions={permissions}
+          administrator={access.administrator}
+        />
+      )}
+      {current === "operations" && access && (
         <Operations
-          permissions={access.permissions}
+          permissions={permissions}
           systemAdmin={access.system}
           onImported={(signInAgain) => {
             if (signInAgain)
@@ -564,7 +596,7 @@ function Workspace({
           }}
         />
       )}
-      {page === "admin" && admin && access && <Admin access={access} />}
+      {current === "admin" && access && <Admin access={access} />}
     </>
   );
 }

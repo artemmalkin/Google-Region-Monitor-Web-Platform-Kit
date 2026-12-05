@@ -120,7 +120,25 @@ export class AccountSecurity {
       request.account.id,
       request.sessionId,
     );
-    return { permissions: access.permissions, system: access.system };
+    const companionPaired =
+      (access.allows("companion.connect") ||
+        access.allows("daily_links.view")) &&
+      Boolean(
+        await this.runtime.database.apiToken.findFirst({
+          where: {
+            userId: request.account.id,
+            lastCompanionSeenAt: { not: null },
+          },
+          select: { id: true },
+        }),
+      );
+    return {
+      permissions: access.permissions,
+      scopedPermissions: access.scopedPermissions,
+      system: access.system,
+      administrator: access.administrator,
+      companionPaired,
+    };
   }
 
   async listSessions(request: SessionRequest) {

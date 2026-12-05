@@ -66,6 +66,8 @@ test("the extension accepts only the chosen origin and observes its own manual G
     assert.deepEqual(await send("https://monitor.example.com", "hello"), {
       status: "ready",
       capabilities: ["goto.resolve"],
+      paired: false,
+      version: undefined,
     });
     assert.deepEqual(
       await send("https://monitor.example.com", "goto.resolve"),

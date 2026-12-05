@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY . .
 RUN npm ci --no-audit --no-fund \
     && npm run build \
+    && chmod -R a+rX /app/apps/web/dist \
     && npm prune --omit=dev --ignore-scripts --no-audit --no-fund \
     && npm cache clean --force
 

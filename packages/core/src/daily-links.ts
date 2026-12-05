@@ -32,13 +32,15 @@ export async function dailyLinkSources(
     where: { key: { in: keys } },
     select: {
       key: true,
-      sources: { select: { fileName: true }, orderBy: { fileName: "asc" } },
+      sources: { select: { upload: { select: { fileName: true } } } },
     },
   });
   return new Map(
     rows.map(({ key, sources }) => [
       key,
-      sources.map(({ fileName }) => fileName),
+      [...new Set(sources.map(({ upload }) => upload.fileName))].sort((a, b) =>
+        a.localeCompare(b, "ru"),
+      ),
     ]),
   );
 }
@@ -94,5 +96,6 @@ export async function pruneDailyLinks(db: PrismaClient, now = Date.now()) {
     await tx.dailyLink.deleteMany({
       where: { addedAt: { lt: new Date(now - days * 86_400_000) } },
     });
+    await tx.dailyUpload.deleteMany({ where: { links: { none: {} } } });
   });
 }

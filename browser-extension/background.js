@@ -1,4 +1,4 @@
-import { startBackgroundConnection } from "./connection.js";
+import { connectionSettings, startBackgroundConnection } from "./connection.js";
 import { checkTabHistory } from "./history.js";
 import {
   capability,
@@ -76,7 +76,12 @@ function readLocation(url) {
 }
 
 async function accept(message, sender) {
-  const { website } = await chrome.storage.local.get("website");
+  const saved = await chrome.storage.local.get([
+    "website",
+    "companionToken",
+    "historyToken",
+  ]);
+  const { website } = saved;
   if (
     !website ||
     sender.origin !== website ||
@@ -85,7 +90,12 @@ async function accept(message, sender) {
   )
     return { status: "disconnected" };
   if (message.type === "hello")
-    return { status: "ready", capabilities: [capability] };
+    return {
+      status: "ready",
+      capabilities: [capability],
+      paired: Boolean(connectionSettings(saved)),
+      version: chrome.runtime.getManifest?.().version,
+    };
   if (message.type !== capability) return { status: "unsupported" };
   const target = await resolveAssignment(message.url);
   return target === undefined ? { status: "busy" } : { status: "done", target };

@@ -15,6 +15,7 @@ import { Prisma } from "@prisma/client";
 import helmet from "helmet";
 import { AccountController, HealthController } from "./controllers";
 import { Runtime } from "./runtime";
+import { NoticesController } from "./notices";
 import {
   CompanionController,
   CompanionQueue,
@@ -54,6 +55,7 @@ import {
 @Module({
   controllers: [
     AccountController,
+    NoticesController,
     CompanionController,
     ExtensionController,
     DailyLinksController,

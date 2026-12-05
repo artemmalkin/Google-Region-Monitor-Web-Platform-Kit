@@ -29,6 +29,8 @@ const heartbeat = z.strictObject({
     "admin",
     "operations",
     "daily-links",
+    "extension",
+    "notifications",
   ]),
   sequence: z.number().int().min(1).max(2147483647),
   focused: z.boolean(),

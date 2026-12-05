@@ -1,4 +1,8 @@
-import { connectionSettings, extensionRequest } from "./connection.js";
+import {
+  connectionSettings,
+  extensionRequest,
+  registerSiteBridge,
+} from "./connection.js";
 import { historyOrigins, historyScript, requestHistory } from "./history.js";
 import { siteOrigin } from "./protocol.js";
 
@@ -7,6 +11,10 @@ const field = document.querySelector("#website");
 const keyField = document.querySelector("#companion-token");
 const message = document.querySelector("#status");
 const remove = document.querySelector("#remove");
+const release = document.querySelector("#release");
+const releaseStatus = document.querySelector("#release-status");
+const releaseDownload = document.querySelector("#download-release");
+const updates = document.querySelector("#update-instructions");
 const section = document.querySelector("#history");
 const historyForm = document.querySelector("#history-form");
 const historyMessage = document.querySelector("#history-status");
@@ -28,6 +36,7 @@ const pattern = (origin) => {
 function show() {
   field.value = connection?.website ?? saved.website ?? "";
   remove.hidden = !connection;
+  release.hidden = !connection;
   section.hidden = !connection || capabilities?.history === false;
   historyRemove.hidden = !dailyEnabled;
   historyForm.querySelector("button[type=submit], button:not([type])").hidden =
@@ -40,6 +49,42 @@ function show() {
       ? "Подключено для проверки ссылок. Для GOTO нужен ключ с правом фонового подключения."
       : "Подключено. Расширение работает и при закрытой вкладке сайта."
     : "Создайте ключ в разделе «Безопасность» на сайте.";
+}
+
+async function checkRelease() {
+  releaseDownload.hidden = true;
+  updates.hidden = true;
+  if (!connection) return;
+  const { website } = connection;
+  const installed = chrome.runtime.getManifest().version;
+  releaseStatus.textContent = "Установлена версия " + installed + ".";
+  try {
+    const response = await fetch(
+      new URL("/downloads/companion.json", website),
+      {
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+        signal: AbortSignal.timeout(6000),
+      },
+    );
+    if (!response.ok || connection?.website !== website) return;
+    const { version } = await response.json();
+    if (typeof version !== "string" || !/^\d+(?:\.\d+){1,3}$/.test(version))
+      return;
+    const currentParts = installed.split(".").map(Number);
+    const latest = version.split(".").map(Number);
+    const difference = latest
+      .map((part, index) => part - (currentParts[index] ?? 0))
+      .find((part) => part !== 0);
+    if (!difference || difference < 0) return;
+    releaseStatus.textContent = "Доступно обновление " + version + ".";
+    releaseDownload.href = new URL("/downloads/companion.zip", website).href;
+    releaseDownload.hidden = false;
+    updates.hidden = false;
+  } catch {
+    // The local extension remains usable when the release endpoint is unreachable.
+  }
 }
 
 async function unregister(id) {
@@ -83,11 +128,13 @@ form.addEventListener("submit", async (event) => {
     await chrome.storage.local.remove("historyToken");
     if (previous && pattern(previous) !== origin)
       await chrome.permissions.remove({ origins: [pattern(previous)] });
+    await registerSiteBridge(chosen.website).catch(() => undefined);
     connection = chosen;
     capabilities = result.capabilities;
     dailyEnabled = keepHistory;
     keyField.value = "";
     show();
+    void checkRelease();
   } catch {
     message.textContent =
       "Проверьте адрес, версию сайта и действующий ключ расширения.";
@@ -189,6 +236,7 @@ historyRemove.addEventListener("click", async () => {
 });
 
 show();
+void checkRelease();
 if (connection) {
   void extensionRequest(connection, "pulse", { claim: false })
     .then((result) => {

@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 export const permissionCatalog = {
+  "admin.notices.send": "Отправка уведомлений пользователям",
   "companion.connect": "Фоновое подключение расширения и раскрытие GOTO",
   "daily_links.view": "Проверка ссылок из ежедневных отчётов",
   "daily_links.upload": "Загрузка ежедневных отчётов DOCX",

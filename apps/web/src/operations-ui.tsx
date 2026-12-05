@@ -20,6 +20,8 @@ const pages: Record<string, string> = {
   admin: "Администрирование",
   operations: "Состояние системы",
   "daily-links": "Ежедневные отчёты",
+  extension: "Расширение",
+  notifications: "Уведомления",
 };
 
 export function usePresence(page: string) {

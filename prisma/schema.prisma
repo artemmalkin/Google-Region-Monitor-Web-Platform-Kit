@@ -51,6 +51,9 @@ model User {
   taskSubscriptions TaskSubscriber[]
   taskRequests      TaskRequest[]
   apiTokens         ApiToken[]
+  dailyUploads      DailyUpload[]
+  sentNotices       SiteNotice[]
+  receivedNotices   NoticeRecipient[]
 }
 
 model PermissionGroup {
@@ -543,20 +546,58 @@ model ReportPolicy {
 }
 
 model DailyLink {
-  key     String            @id @db.Char(64)
-  url     String
-  addedAt DateTime          @default(now()) @db.Timestamptz(3)
-  sources DailyLinkSource[]
+  key                    String            @id @db.Char(64)
+  url                    String
+  addedAt                DateTime          @default(now()) @db.Timestamptz(3)
+  sources                DailyLinkSource[]
+  preserveWithoutSources Boolean           @default(false)
 
   @@index([addedAt])
 }
 
-model DailyLinkSource {
-  linkKey  String    @db.Char(64)
-  fileName String
-  link     DailyLink @relation(fields: [linkKey], references: [key], onDelete: Cascade)
+model DailyUpload {
+  id        String            @id @default(uuid()) @db.Uuid
+  fileName  String
+  ownerId   String?           @db.Uuid
+  createdAt DateTime          @default(now()) @db.Timestamptz(3)
+  owner     User?             @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  links     DailyLinkSource[]
 
-  @@id([linkKey, fileName])
+  @@index([ownerId, createdAt, id])
+  @@index([createdAt, id])
+}
+
+model DailyLinkSource {
+  linkKey  String      @db.Char(64)
+  uploadId String      @db.Uuid
+  link     DailyLink   @relation(fields: [linkKey], references: [key], onDelete: Cascade)
+  upload   DailyUpload @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+
+  @@id([linkKey, uploadId])
+  @@index([uploadId])
+}
+
+model SiteNotice {
+  id         String            @id @default(uuid()) @db.Uuid
+  authorId   String?           @db.Uuid
+  title      String
+  body       String
+  createdAt  DateTime          @default(now()) @db.Timestamptz(3)
+  author     User?             @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  recipients NoticeRecipient[]
+
+  @@index([createdAt, id])
+}
+
+model NoticeRecipient {
+  noticeId String     @db.Uuid
+  userId   String     @db.Uuid
+  readAt   DateTime?  @db.Timestamptz(3)
+  notice   SiteNotice @relation(fields: [noticeId], references: [id], onDelete: Cascade)
+  user     User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([noticeId, userId])
+  @@index([userId, readAt])
 }
 
 model DailyLinkPolicy {

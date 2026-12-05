@@ -56,6 +56,26 @@ export async function processCompanion(settings, resolve, signal) {
   );
 }
 
+export async function registerSiteBridge(website) {
+  if (!website || !chrome.scripting) return;
+  const url = new URL(website);
+  const pattern = url.protocol + "//" + url.hostname + "/*";
+  const id = "grm-website";
+  if (
+    (await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length
+  )
+    await chrome.scripting.updateContentScripts([{ id, matches: [pattern] }]);
+  else
+    await chrome.scripting.registerContentScripts([
+      {
+        id,
+        matches: [pattern],
+        js: ["site-bridge.js"],
+        runAt: "document_idle",
+      },
+    ]);
+}
+
 export function startBackgroundConnection(resolve) {
   if (!chrome.alarms) return;
   let active;
@@ -107,7 +127,13 @@ export function startBackgroundConnection(resolve) {
   chrome.alarms.onAlarm.addListener(({ name }) => {
     if (name === alarmName) void poll();
   });
-  chrome.runtime.onInstalled.addListener(restart);
+  chrome.runtime.onInstalled.addListener(() => {
+    restart();
+    void chrome.storage.local
+      .get(storedKeys)
+      .then((saved) => registerSiteBridge(connectionSettings(saved)?.website))
+      .catch(() => undefined);
+  });
   chrome.runtime.onStartup.addListener(restart);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (

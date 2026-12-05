@@ -411,6 +411,8 @@ function GroupPanel({
 }
 
 const auditLabels: Record<string, string> = {
+  "daily_links.undo_upload": "Отменена загрузка DOCX",
+  "notices.sent": "Отправлено уведомление",
   "daily_links.upload": "Загружены ссылки из DOCX",
   "daily_links.policy": "Изменён срок хранения ежедневных ссылок",
   "daily_links.clear": "Очищена история ежедневных ссылок",

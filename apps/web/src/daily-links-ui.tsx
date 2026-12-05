@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, messageFor, write } from "./api";
+import { DailyUploads } from "./daily-uploads-ui";
 import { DailyLinkCheck, DailyLinkSources } from "./daily-link-check-ui";
 import { CompanionKey, ErrorNotice, useAction } from "./security-ui";
 
-type Overview = { count: number; days: number | null };
+type Overview = { count: number; days: number | null; hasUploads: boolean };
 type FileResult =
   | { name: string; error: string }
   | { name: string; added: number; duplicates: string[] };
@@ -17,13 +18,26 @@ const viewPermission = "daily_links.view";
 const uploadPermission = "daily_links.upload";
 const managePermission = "admin.daily_links.manage";
 
-export function canOpenDailyLinks(permissions: string[]) {
-  return [viewPermission, uploadPermission, managePermission].some((key) =>
-    permissions.includes(key),
+export function canOpenDailyLinks(
+  permissions: string[],
+  administrator = false,
+) {
+  return (
+    permissions.includes(viewPermission) ||
+    permissions.includes(uploadPermission) ||
+    (administrator && permissions.includes(managePermission))
   );
 }
 
-export function DailyLinks({ permissions }: { permissions: string[] }) {
+export function DailyLinks({
+  permissions,
+  administrator,
+}: {
+  permissions: string[];
+  administrator: boolean;
+}) {
+  const canManage = administrator && permissions.includes(managePermission);
+  const [uploadRevision, setUploadRevision] = useState(0);
   const [overview, setOverview] = useState<Overview>();
   const [loadError, setLoadError] = useState("");
   const [uploadResult, setUploadResult] = useState<UploadResult>();
@@ -64,6 +78,7 @@ export function DailyLinks({ permissions }: { permissions: string[] }) {
           body,
         });
         setUploadResult(result);
+        setUploadRevision((value) => value + 1);
         setOverview((value) => value && { ...value, count: result.count });
         form.reset();
       },
@@ -104,6 +119,7 @@ export function DailyLinks({ permissions }: { permissions: string[] }) {
       });
       setOverview((value) => value && { ...value, count: 0 });
       setUploadResult(undefined);
+      setUploadRevision((value) => value + 1);
       setNotice("Удалено ссылок — " + count + ".");
     });
   }
@@ -185,8 +201,20 @@ export function DailyLinks({ permissions }: { permissions: string[] }) {
           )}
         </section>
       )}
+      {(permissions.includes(uploadPermission) ||
+        canManage ||
+        overview?.hasUploads) && (
+        <DailyUploads
+          admin={canManage}
+          revision={uploadRevision}
+          onChange={(count) => {
+            setOverview((value) => value && { ...value, count });
+            setUploadResult(undefined);
+          }}
+        />
+      )}
       <CompanionKey permissions={permissions} />
-      {permissions.includes(managePermission) && overview && (
+      {canManage && overview && (
         <section className="panel stack">
           <h2>Хранение ссылок</h2>
           <form className="stack" onSubmit={save}>

@@ -38,7 +38,12 @@ export async function readAccess(
       groupAssignment: {
         select: {
           group: {
-            select: { isSystem: true, isArchived: true, permissions: true },
+            select: {
+              name: true,
+              isSystem: true,
+              isArchived: true,
+              permissions: true,
+            },
           },
         },
       },
@@ -75,11 +80,26 @@ export async function readAccess(
 
   return {
     system,
+    administrator: Boolean(
+      group && !group.isArchived && (system || group.name === "Admin"),
+    ),
     allows,
     require(key: PermissionKey, scope = "global") {
       if (!allows(key, scope)) throw new ForbiddenException();
     },
     permissions: permissionKeys.filter((key) => allows(key)),
+    scopedPermissions: [
+      ...new Set(
+        overrides
+          .filter(
+            ({ permissionKey, scope }) =>
+              scope.startsWith("profile:") &&
+              permissionKeys.includes(permissionKey as PermissionKey) &&
+              allows(permissionKey as PermissionKey, scope),
+          )
+          .map(({ permissionKey }) => permissionKey),
+      ),
+    ],
   };
 }
 

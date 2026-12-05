@@ -8,6 +8,8 @@ import {
   Get,
   HttpCode,
   Injectable,
+  NotFoundException,
+  Param,
   Post,
   Put,
   Query,
@@ -38,7 +40,8 @@ import {
 } from "../../../packages/core/src/docx-links";
 import { readAccess } from "./access";
 import { ExternalGuard, type ExternalRequest } from "./external";
-import { ApiInput, input } from "./inputs";
+import { ApiInput, input, uuid } from "./inputs";
+import { optionalOffset, pageResult, paging } from "./pagination";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
 
@@ -96,7 +99,15 @@ export class DailyLinksController {
       !access.allows("admin.daily_links.manage")
     )
       throw new ForbiddenException();
-    return { count: await db.dailyLink.count(), ...(await dailyPolicy(db)) };
+    const [count, policy, ownUpload] = await Promise.all([
+      db.dailyLink.count(),
+      dailyPolicy(db),
+      db.dailyUpload.findFirst({
+        where: { ownerId: request.account.id },
+        select: { id: true },
+      }),
+    ]);
+    return { count, ...policy, hasUploads: Boolean(ownUpload) };
   }
 
   @Post("check")
@@ -180,18 +191,20 @@ export class DailyLinksController {
           return { name: file.name, added, duplicates };
         });
         if (newLinks.length) await tx.dailyLink.createMany({ data: newLinks });
-        const sources = files.flatMap(
-          (file) =>
-            file.links?.map(({ key }) => ({
-              linkKey: key,
+        for (const file of files) {
+          if (!file.links?.length) continue;
+          await tx.dailyUpload.create({
+            data: {
               fileName: file.name,
-            })) ?? [],
-        );
-        if (sources.length)
-          await tx.dailyLinkSource.createMany({
-            data: sources,
-            skipDuplicates: true,
+              ownerId: request.account.id,
+              links: {
+                createMany: {
+                  data: file.links.map(({ key }) => ({ linkKey: key })),
+                },
+              },
+            },
           });
+        }
         let duplicateSources: Record<string, string[]> | undefined;
         if (access.allows("daily_links.view")) {
           const names = await dailyLinkSources(tx, [...duplicateLinks.keys()]);
@@ -222,6 +235,71 @@ export class DailyLinksController {
     );
   }
 
+  @Get("uploads")
+  async uploads(
+    @Req() request: SessionRequest,
+    @Query("scope") rawScope?: string,
+    @Query("offset") rawOffset?: string,
+  ) {
+    const db = this.runtime.database;
+    const access = await readAccess(db, request.account.id, request.sessionId);
+    const all = input(z.enum(["own", "all"]), rawScope ?? "own") === "all";
+    if (all) {
+      if (!access.administrator) throw new ForbiddenException();
+      access.require("admin.daily_links.manage");
+    }
+    const offset = optionalOffset(rawOffset) ?? 0;
+    const uploads = await db.dailyUpload.findMany({
+      where: all ? {} : { ownerId: request.account.id },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: {
+        id: true,
+        fileName: true,
+        createdAt: true,
+        owner: { select: { displayName: true } },
+        _count: { select: { links: true } },
+      },
+      ...paging(offset),
+    });
+    return pageResult(uploads, offset);
+  }
+
+  @Delete("uploads/:id")
+  async undoUpload(@Req() request: SessionRequest, @Param("id") rawId: string) {
+    const id = input(uuid, rawId);
+    return this.runtime.database.$transaction(async (tx) => {
+      await identityLock(tx);
+      const access = await readAccess(
+        tx,
+        request.account.id,
+        request.sessionId,
+      );
+      await dailyLinkLock(tx);
+      const upload = await tx.dailyUpload.findUnique({
+        where: { id },
+        select: { ownerId: true, links: { select: { linkKey: true } } },
+      });
+      if (
+        !upload ||
+        (upload.ownerId !== request.account.id &&
+          !(access.administrator && access.allows("admin.daily_links.manage")))
+      )
+        throw new NotFoundException();
+      await tx.dailyUpload.delete({ where: { id } });
+      const { count } = await tx.dailyLink.deleteMany({
+        where: {
+          key: { in: upload.links.map(({ linkKey }) => linkKey) },
+          preserveWithoutSources: false,
+          sources: { none: {} },
+        },
+      });
+      await recordAudit(tx, request.account.id, "daily_links.undo_upload", id, {
+        removed: count,
+      });
+      return { removed: count, count: await tx.dailyLink.count() };
+    });
+  }
+
   @Put("policy")
   @ApiInput(dailyLinkPolicyInput)
   policy(@Req() request: SessionRequest, @Body() value: unknown) {
@@ -247,6 +325,7 @@ export class DailyLinksController {
   clear(@Req() request: SessionRequest) {
     return this.manage(request, async (tx) => {
       const { count } = await tx.dailyLink.deleteMany();
+      await tx.dailyUpload.deleteMany();
       await recordAudit(
         tx,
         request.account.id,
@@ -266,9 +345,13 @@ export class DailyLinksController {
   ) {
     return this.runtime.database.$transaction(async (tx) => {
       await identityLock(tx);
-      (await readAccess(tx, request.account.id, request.sessionId)).require(
-        "admin.daily_links.manage",
+      const access = await readAccess(
+        tx,
+        request.account.id,
+        request.sessionId,
       );
+      if (!access.administrator) throw new ForbiddenException();
+      access.require("admin.daily_links.manage");
       await dailyLinkLock(tx);
       return action(tx);
     });

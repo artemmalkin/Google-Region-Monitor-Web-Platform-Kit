@@ -233,10 +233,174 @@ export async function testDailyLinks(
         await db.dailyLinkSource.count({
           where: { linkKey: dailyLinkKey(article) },
         }),
-        3,
+        4,
       );
       await db.userPermissionOverride.deleteMany({
         where: { userId: member.id, permissionKey: "daily_links.view" },
+      });
+
+      const colleague = await db.user.create({
+        data: {
+          email: "upload-colleague@example.test",
+          displayName: "Upload colleague",
+          status: "ACTIVE",
+          groupAssignment: { create: { groupId: standard.id } },
+        },
+      });
+      const other = await cookie(colleague.id);
+      const adminApi = (
+        route: string,
+        session: string,
+        method = "GET",
+        data?: object,
+      ) =>
+        request(route, {
+          method,
+          headers: {
+            Origin: origin,
+            Cookie: session,
+            ...(data && { "Content-Type": "application/json" }),
+          },
+          body: data ? JSON.stringify(data) : undefined,
+        });
+      const uploadList = (session: string, scope = "own") =>
+        adminApi("daily-links/uploads?scope=" + scope, session);
+      const undo = (session: string, id: string) =>
+        adminApi("daily-links/uploads/" + id, session, "DELETE");
+      assert.equal((await uploadList(person, "all")).status, 403);
+      await db.userPermissionOverride.create({
+        data: {
+          userId: member.id,
+          permissionKey: "admin.daily_links.manage",
+          scope: "global",
+          effect: "ALLOW",
+        },
+      });
+      assert.equal((await uploadList(person, "all")).status, 403);
+      assert.equal(
+        (
+          await upload(
+            [
+              [
+                "colleague.docx",
+                docx("<w:p><w:r><w:t>" + article + "</w:t></w:r></w:p>"),
+              ],
+            ],
+            other,
+          )
+        ).status,
+        200,
+      );
+      const colleagueRows = (await (await uploadList(other)).json()).items;
+      assert.deepEqual(
+        colleagueRows.map(({ fileName }: { fileName: string }) => fileName),
+        ["colleague.docx"],
+      );
+      assert.equal((await undo(person, colleagueRows[0].id)).status, 404);
+      assert.equal((await undo(other, colleagueRows[0].id)).status, 200);
+      assert.ok(
+        await db.dailyLink.findUnique({
+          where: { key: dailyLinkKey(article) },
+        }),
+      );
+      const adminRows = (await (await uploadList(root, "all")).json()).items;
+      const originalUpload = adminRows.find(
+        ({ fileName }: { fileName: string }) => fileName === "Ежедневный.docx",
+      );
+      assert.equal((await undo(root, originalUpload.id)).status, 200);
+      const afterUndo = await (await check(article, person)).json();
+      assert.deepEqual(
+        new Set(afterUndo.links[0].fileNames),
+        new Set(["second.docx", "repeat.docx"]),
+      );
+
+      assert.equal(
+        (
+          await upload(
+            [
+              [
+                "only.docx",
+                docx(
+                  "<w:p><w:r><w:t>https://news.example.org/only-this-file</w:t></w:r></w:p>",
+                ),
+              ],
+            ],
+            person,
+          )
+        ).status,
+        200,
+      );
+      const own = (await (await uploadList(person)).json()).items;
+      const only = own.find(
+        ({ fileName }: { fileName: string }) => fileName === "only.docx",
+      );
+      assert.deepEqual(await (await undo(person, only.id)).json(), {
+        removed: 1,
+        count: 4,
+      });
+
+      assert.equal(
+        (
+          await adminApi("notices", person, "POST", {
+            audience: "everyone",
+            title: "Rejected",
+            body: "Not sent",
+          })
+        ).status,
+        403,
+      );
+      assert.equal((await adminApi("notices/recipients", person)).status, 403);
+      const target = await adminApi("notices", root, "POST", {
+        audience: "selected",
+        userIds: [member.id],
+        title: "Выбранный",
+        body: "Личное уведомление",
+      });
+      assert.equal(target.status, 201);
+      assert.deepEqual(await target.json(), { count: 1 });
+      const personNotices = (await (await adminApi("notices", person)).json())
+        .items;
+      assert.equal(personNotices[0].title, "Выбранный");
+      assert.deepEqual(
+        (await (await adminApi("notices", other)).json()).items,
+        [],
+      );
+      assert.equal(
+        (
+          await adminApi("notices/read", other, "POST", {
+            id: personNotices[0].id,
+          })
+        ).status,
+        204,
+      );
+      assert.deepEqual(
+        await (await adminApi("notices/unread", person)).json(),
+        { count: 1 },
+      );
+      assert.equal(
+        (
+          await adminApi("notices/read", person, "POST", {
+            id: personNotices[0].id,
+          })
+        ).status,
+        204,
+      );
+      assert.deepEqual(
+        await (await adminApi("notices/unread", person)).json(),
+        { count: 0 },
+      );
+      const everyone = await adminApi("notices", root, "POST", {
+        audience: "everyone",
+        title: "Для всех",
+        body: "Общее уведомление",
+      });
+      assert.equal(everyone.status, 201);
+      assert.equal(
+        (await (await adminApi("notices", other)).json()).items[0].title,
+        "Для всех",
+      );
+      await db.userPermissionOverride.deleteMany({
+        where: { userId: member.id, permissionKey: "admin.daily_links.manage" },
       });
 
       async function issue(scope: string) {
@@ -316,6 +480,7 @@ export async function testDailyLinks(
       assert.deepEqual(await (await clear(root)).json(), { count: 2 });
       assert.equal(await db.dailyLink.count(), 0);
       assert.equal(await db.dailyLinkSource.count(), 0);
+      assert.equal(await db.dailyUpload.count(), 0);
     },
   );
 }
