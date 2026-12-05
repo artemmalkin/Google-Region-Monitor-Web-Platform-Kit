@@ -2,6 +2,12 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { identityLock, profileLock } from "./access";
 import { TransferProblem } from "./transfer-file";
+import {
+  dailyLinkLock,
+  dailyLinkPolicyInput,
+  dailyPolicy,
+  dailyPolicyId,
+} from "./daily-links";
 
 export const transferSections = ["settings", "profiles", "users"] as const;
 export type TransferSection = (typeof transferSections)[number];
@@ -30,7 +36,12 @@ const snapshotSchema = z
       .optional(),
     profiles: z.object({ profiles: rows, revisions: rows }).optional(),
     settings: z
-      .object({ schedules: rows, provider: rows, reports: rows })
+      .object({
+        schedules: rows,
+        provider: rows,
+        reports: rows,
+        dailyLinks: dailyLinkPolicyInput.optional(),
+      })
       .optional(),
   })
   .strict()
@@ -128,6 +139,7 @@ export async function exportData(
           schedules: await readRows(tx, schedule),
           provider: await readRows(tx, provider),
           reports: await readRows(tx, reports),
+          dailyLinks: await dailyPolicy(tx),
         };
       return snapshotSchema.parse(snapshot);
     },
@@ -185,6 +197,7 @@ async function restoreAccess(
 ) {
   if (!snapshot.access) return new Map<string, string>();
   const { groups, permissions, rules } = snapshot.access;
+  const knownPermissions = permissions.map((entry) => textField(entry, "key"));
   await writeRows(tx, permission, permissions, false);
   const used = new Set(
     restoreUsers
@@ -224,7 +237,7 @@ async function restoreAccess(
       updateRules.add(id);
     } else {
       const current = await tx.groupPermission.findMany({
-        where: { groupId: targetId },
+        where: { groupId: targetId, permissionKey: { in: knownPermissions } },
       });
       const ruleData = (entries: Row[]) =>
         entries.map((rule) => canonical({ ...rule, groupId: null })).sort();
@@ -242,7 +255,10 @@ async function restoreAccess(
 
   if (updateRules.size) {
     await tx.groupPermission.deleteMany({
-      where: { groupId: { in: [...updateRules].map((id) => mapped.get(id)!) } },
+      where: {
+        groupId: { in: [...updateRules].map((id) => mapped.get(id)!) },
+        permissionKey: { in: knownPermissions },
+      },
     });
     await writeRows(
       tx,
@@ -448,6 +464,14 @@ export async function importData(
           await writeRows(tx, provider, settings.provider);
           await writeRows(tx, reports, settings.reports);
           await writeRows(tx, schedule, settings.schedules);
+          if (settings.dailyLinks) {
+            await dailyLinkLock(tx);
+            await tx.dailyLinkPolicy.upsert({
+              where: { id: dailyPolicyId },
+              create: { id: dailyPolicyId, ...settings.dailyLinks },
+              update: settings.dailyLinks,
+            });
+          }
         }
         if (
           (hadAdmin || users?.accounts.length) &&

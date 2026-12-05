@@ -11,6 +11,7 @@ import { ApiCookieAuth } from "@nestjs/swagger";
 import { z } from "zod";
 import { identityLock } from "../../../packages/core/src/access";
 import { readAccess } from "./access";
+import { companionScope } from "./companion";
 import { ApiInput, input, uuid } from "./inputs";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
@@ -27,6 +28,7 @@ const heartbeat = z.strictObject({
     "schedules",
     "admin",
     "operations",
+    "daily-links",
   ]),
   sequence: z.number().int().min(1).max(2147483647),
   focused: z.boolean(),
@@ -100,6 +102,18 @@ export class PresenceController {
         lastSeenAt: true,
         lastLoginAt: true,
         status: true,
+        apiTokens: {
+          where: {
+            revokedAt: null,
+            expiresAt: { gt: now },
+            user: { status: "ACTIVE" },
+            scopes: { hasSome: [companionScope, "daily_links.view"] },
+            lastCompanionSeenAt: { not: null },
+          },
+          select: { lastCompanionSeenAt: true },
+          orderBy: { lastCompanionSeenAt: "desc" },
+          take: 1,
+        },
         sessions: {
           where: {
             revokedAt: null,
@@ -118,7 +132,15 @@ export class PresenceController {
       orderBy: [{ displayName: "asc" }, { id: "asc" }],
     });
     const accountsWithPresence = accounts.map(
-      ({ sessions, status, lastSeenAt, lastLoginAt, ...account }) => {
+      ({
+        sessions,
+        apiTokens,
+        status,
+        lastSeenAt,
+        lastLoginAt,
+        ...account
+      }) => {
+        const lastCompanionSeenAt = apiTokens[0]?.lastCompanionSeenAt ?? null;
         const tabs = sessions.flatMap((session) =>
           session.presence.map((tab) => ({
             tabId: tab.tabId,
@@ -139,6 +161,10 @@ export class PresenceController {
         return {
           ...account,
           accountStatus: status,
+          companionOnline: Boolean(
+            lastCompanionSeenAt && lastCompanionSeenAt >= cutoff,
+          ),
+          lastCompanionSeenAt,
           status: tabs.some((tab) => tab.status === "online")
             ? "online"
             : tabs.length
@@ -155,6 +181,9 @@ export class PresenceController {
     return {
       onlineCount: accountsWithPresence.filter(
         (account) => account.status === "online",
+      ).length,
+      companionOnlineCount: accountsWithPresence.filter(
+        ({ companionOnline }) => companionOnline,
       ).length,
       accounts: accountsWithPresence,
     };

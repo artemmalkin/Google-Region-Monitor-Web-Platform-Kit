@@ -1,11 +1,6 @@
 import { googleSearchUrl } from "../search-url";
 import { domainToASCII } from "node:url";
-import {
-  containsSecret,
-  gotoLink,
-  publicLink,
-  resolveGoogleGoto,
-} from "./links";
+import { containsSecret, gotoLink, publicLink } from "./links";
 import {
   resultLanguageFilter,
   type CollectionRequest,
@@ -29,7 +24,7 @@ type Entry = {
   visitAlias?: string;
   sources: Source[];
 };
-type Compilation = Awaited<ReturnType<typeof compileReport>>["content"];
+type Compilation = ReturnType<typeof compileReport>["content"];
 const sources: Record<Source["source"], string> = {
   web: "Google Search API · Web",
   news: "Google Search API · News",
@@ -74,18 +69,15 @@ function matches(host: string, rules: string[]) {
   return rules.some((rule) => host === rule || host.endsWith("." + rule));
 }
 
-export async function compileReport(
+export function compileReport(
   profileName: string,
   config: CollectionRequest,
   operations: Collected[],
   generatedAt: Date,
-  resolve = resolveGoogleGoto,
   secret = "",
-  publish?: (report: object) => Promise<void>,
 ) {
   const exclude = config.excludedDomains.map(domainRule).filter(Boolean);
   const allow = config.allowedDomains.map(domainRule).filter(Boolean);
-  const redirectCandidates = new Set<string>();
   const resolved = new Map<string, string | null>();
   for (const { result } of operations) {
     for (const { items } of result?.pages ?? []) {
@@ -93,184 +85,241 @@ export async function compileReport(
         if (!item.redirect || containsSecret(item.redirect, secret)) continue;
         if (item.url && !containsSecret(item.url, secret))
           resolved.set(item.redirect, item.url);
-        else redirectCandidates.add(item.redirect);
       }
     }
   }
 
-  const pending = [...redirectCandidates].filter((url) => !resolved.has(url));
-  function build() {
-    const entries = new Map<string, Entry>();
-    const pages = [];
-    const diagnostics = [];
-    const answers: {
-      queryIndex: number;
-      source: Operation["source"];
-      text: string;
-    }[] = [];
-    let filtered = 0;
-    let unresolved = 0;
-    for (const row of operations) {
-      const { queryIndex, source, firstPage, lastPage } = row.operation;
-      const warnings = new Set(row.result?.warnings ?? []);
-      if (row.errorCode) warnings.add(row.errorCode);
-      for (const warning of warnings)
-        diagnostics.push({
-          queryIndex,
-          source,
-          firstPage,
-          lastPage,
-          code: warning,
-          message: messages[warning] ?? "Сбор завершён с предупреждением.",
-        });
+  const entries = new Map<string, Entry>();
+  const pages = [];
+  const diagnostics = [];
+  const answers: {
+    queryIndex: number;
+    source: Operation["source"];
+    text: string;
+  }[] = [];
+  let filtered = 0;
+  for (const row of operations) {
+    const { queryIndex, source, firstPage, lastPage } = row.operation;
+    const warnings = new Set(row.result?.warnings ?? []);
+    if (row.errorCode) warnings.add(row.errorCode);
+    for (const warning of warnings)
+      diagnostics.push({
+        queryIndex,
+        source,
+        firstPage,
+        lastPage,
+        code: warning,
+        message: messages[warning] ?? "Сбор завершён с предупреждением.",
+      });
 
-      for (const page of row.result?.pages ?? []) {
-        pages.push({
-          queryIndex,
-          source,
-          page: page.page,
-          count: page.items.length,
-        });
-        if (page.answer)
-          answers.push({ queryIndex, source, text: page.answer });
-        for (const [index, item] of page.items.entries()) {
-          const candidate =
-            item.url ?? (item.redirect ? resolved.get(item.redirect) : null);
-          const destination =
-            candidate && !containsSecret(candidate, secret)
-              ? publicLink(candidate)
-              : null;
-          const wrapper =
-            item.redirect && !containsSecret(item.redirect, secret)
-              ? gotoLink(item.redirect, "https://www.google.com")
-              : null;
-          const encodedTarget = wrapper?.searchParams.get("url") ?? "";
-          const wrappedTarget = publicLink(encodedTarget);
-          const safeWrapper =
-            wrapper &&
-            (wrappedTarget || /^[A-Za-z0-9._~+%/=-]+$/.test(encodedTarget))
-              ? wrapper.href
-              : null;
-          if (!destination && item.redirect) unresolved++;
-          const host =
-            (destination ?? wrappedTarget)?.hostname.replace(/\.$/, "") ||
-            domainRule(item.display.split(/\s+[›»|]/)[0]);
-          const provisional = safeWrapper && !resolved.has(safeWrapper) && host;
-          if (
-            (host && matches(host, exclude)) ||
+    for (const page of row.result?.pages ?? []) {
+      pages.push({
+        queryIndex,
+        source,
+        page: page.page,
+        count: page.items.length,
+      });
+      if (page.answer) answers.push({ queryIndex, source, text: page.answer });
+      for (const [index, item] of page.items.entries()) {
+        const candidate =
+          item.url ?? (item.redirect ? resolved.get(item.redirect) : null);
+        const destination =
+          candidate && !containsSecret(candidate, secret)
+            ? publicLink(candidate)
+            : null;
+        const wrapper =
+          item.redirect && !containsSecret(item.redirect, secret)
+            ? gotoLink(item.redirect, "https://www.google.com")
+            : null;
+        const encodedTarget = wrapper?.searchParams.get("url") ?? "";
+        const wrappedTarget = publicLink(encodedTarget);
+        const safeWrapper =
+          wrapper &&
+          (wrappedTarget || /^[A-Za-z0-9._~+%/=-]+$/.test(encodedTarget))
+            ? wrapper.href
+            : null;
+        const host =
+          (destination ?? wrappedTarget)?.hostname.replace(/\.$/, "") ||
+          domainRule(item.display.split(/\s+[›»|]/)[0]);
+        if (
+          (destination || !safeWrapper) &&
+          ((host && matches(host, exclude)) ||
             (config.allowedDomains.some((value) => value.trim()) &&
-              (!(destination || provisional) || !matches(host, allow)))
-          ) {
-            filtered++;
-            continue;
-          }
-          const scope = { queryIndex, source, page: page.page };
-          const key =
-            destination?.href ??
-            item.redirect ??
-            JSON.stringify([scope, index]);
-          const found = entries.get(key);
-          if (found) {
-            if (
-              !found.sources.some(
-                (from) =>
-                  from.queryIndex === queryIndex &&
-                  from.source === source &&
-                  from.page === page.page,
-              )
-            )
-              found.sources.push(scope);
-            continue;
-          }
-          entries.set(key, {
-            title: item.title,
-            snippet: item.snippet,
-            url: destination?.href ?? null,
-            display: destination?.hostname ?? item.display,
-            ...(safeWrapper && !destination && { redirectUrl: safeWrapper }),
-            ...(safeWrapper &&
-              destination && {
-                visitAlias: visitKey(safeWrapper) ?? undefined,
-              }),
-            sources: [scope],
-          });
+              (!destination || !matches(host, allow))))
+        ) {
+          filtered++;
+          continue;
         }
+        const scope = { queryIndex, source, page: page.page };
+        const key =
+          destination?.href ?? item.redirect ?? JSON.stringify([scope, index]);
+        const found = entries.get(key);
+        if (found) {
+          if (
+            !found.sources.some(
+              (from) =>
+                from.queryIndex === queryIndex &&
+                from.source === source &&
+                from.page === page.page,
+            )
+          )
+            found.sources.push(scope);
+          continue;
+        }
+        entries.set(key, {
+          title: item.title,
+          snippet: item.snippet,
+          url: destination?.href ?? null,
+          display: destination?.hostname ?? item.display,
+          ...(safeWrapper && !destination && { redirectUrl: safeWrapper }),
+          ...(safeWrapper &&
+            destination && {
+              visitAlias: visitKey(safeWrapper) ?? undefined,
+            }),
+          sources: [scope],
+        });
       }
     }
+  }
 
-    const summary = {
-      requests: operations.length,
-      pages: pages.length,
-      expectedPages: operations.reduce(
-        (sum, { operation }) =>
-          sum + operation.lastPage - operation.firstPage + 1,
-        0,
-      ),
-      links: entries.size,
-      filtered,
-      unresolved,
-      diagnostics: diagnostics.length,
-    };
-    const clean = (value: string) =>
-      secret ? value.replaceAll(secret, "[скрыто]") : value;
-    const cleanName = clean(profileName).slice(0, 100);
-    const cleanQueries = config.queries.map(({ text, groupId }) => ({
-      text: secret ? text.replaceAll(secret, "[скрыто]") : text,
-      url: googleSearchUrl(
-        clean(text),
-        {
-          interfaceLang: clean(config.interfaceLang),
-          region: clean(config.region),
-          resultLangs: config.resultLangs,
-          period: config.period,
-        },
-        config.mode === "2captcha_scrape" ? "scrape" : config.searchType,
-      ).href,
-      groupId:
-        secret && groupId ? groupId.replaceAll(secret, "[скрыто]") : groupId,
-    }));
-    const content = {
-      profileName: cleanName,
-      generatedAt: generatedAt.toISOString(),
-      mode: config.mode,
-      period: config.period,
-      options: {
+  const summary = {
+    requests: operations.length,
+    pages: pages.length,
+    expectedPages: operations.reduce(
+      (sum, { operation }) =>
+        sum + operation.lastPage - operation.firstPage + 1,
+      0,
+    ),
+    links: entries.size,
+    filtered,
+    unresolved: [...entries.values()].filter((entry) => entry.redirectUrl)
+      .length,
+    diagnostics: diagnostics.length,
+  };
+  const clean = (value: string) =>
+    secret ? value.replaceAll(secret, "[скрыто]") : value;
+  const cleanName = clean(profileName).slice(0, 100);
+  const cleanQueries = config.queries.map(({ text, groupId }) => ({
+    text: secret ? text.replaceAll(secret, "[скрыто]") : text,
+    url: googleSearchUrl(
+      clean(text),
+      {
         interfaceLang: clean(config.interfaceLang),
         region: clean(config.region),
-        resultLanguageFilter: resultLanguageFilter(config.resultLangs),
-        pagesPerQuery: config.maxPages,
-        searchType: config.searchType,
-        withAi: config.withAi,
-        allowedDomains: config.allowedDomains.map(clean),
-        excludedDomains: config.excludedDomains.map(clean),
+        resultLangs: config.resultLangs,
+        period: config.period,
       },
-      summary,
-      queries: cleanQueries,
-      pages,
-      diagnostics,
-      answers,
-      entries: [...entries.values()],
-    };
-    return { summary, content };
-  }
+      config.mode === "2captcha_scrape" ? "scrape" : config.searchType,
+    ).href,
+    groupId:
+      secret && groupId ? groupId.replaceAll(secret, "[скрыто]") : groupId,
+  }));
+  const content = {
+    profileName: cleanName,
+    generatedAt: generatedAt.toISOString(),
+    mode: config.mode,
+    period: config.period,
+    options: {
+      interfaceLang: clean(config.interfaceLang),
+      region: clean(config.region),
+      resultLanguageFilter: resultLanguageFilter(config.resultLangs),
+      pagesPerQuery: config.maxPages,
+      searchType: config.searchType,
+      withAi: config.withAi,
+      allowedDomains: config.allowedDomains.map(clean),
+      excludedDomains: config.excludedDomains.map(clean),
+    },
+    summary,
+    queries: cleanQueries,
+    pages,
+    diagnostics,
+    answers,
+    entries: [...entries.values()],
+  };
+  return { summary, content };
+}
 
-  if (pending.length && publish) await publish(build().content);
-  let nextPublish = Date.now() + 400;
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(5, pending.length) }, async () => {
-      while (next < pending.length) {
-        const url = pending[next++];
-        resolved.set(url, await resolve(url));
-        if (publish && Date.now() >= nextPublish) {
-          nextPublish = Date.now() + 400;
-          const draft = build().content;
-          await publish(draft);
-        }
+export function applyGotoDestinations(
+  report: Compilation,
+  targets: Map<string, string>,
+): Compilation {
+  const allow = report.options.allowedDomains.map(domainRule).filter(Boolean);
+  const exclude = report.options.excludedDomains
+    .map(domainRule)
+    .filter(Boolean);
+  const entries = new Map<string, Entry>();
+  let filtered = report.summary.filtered;
+  for (const [index, item] of report.entries.entries()) {
+    const target = item.redirectUrl && targets.get(item.redirectUrl);
+    let entry = item;
+    if (target) {
+      const host = new URL(target).hostname.replace(/\.$/, "");
+      if (
+        matches(host, exclude) ||
+        (report.options.allowedDomains.some((value) => value.trim()) &&
+          !matches(host, allow))
+      ) {
+        filtered++;
+        continue;
       }
-    }),
+      const { redirectUrl, ...rest } = item;
+      entry = {
+        ...rest,
+        url: target,
+        display: host,
+        visitAlias: visitKey(redirectUrl) ?? undefined,
+      };
+    }
+    const key = entry.url ?? entry.redirectUrl ?? String(index);
+    const found = entries.get(key);
+    if (!found) {
+      entries.set(key, entry);
+      continue;
+    }
+    entries.set(key, {
+      ...found,
+      visitAlias: found.visitAlias ?? entry.visitAlias,
+      sources: [
+        ...found.sources,
+        ...entry.sources.filter(
+          (source) =>
+            !found.sources.some(
+              (existing) =>
+                existing.queryIndex === source.queryIndex &&
+                existing.source === source.source &&
+                existing.page === source.page,
+            ),
+        ),
+      ],
+    });
+  }
+  return {
+    ...report,
+    entries: [...entries.values()],
+    summary: {
+      ...report.summary,
+      links: entries.size,
+      filtered,
+      unresolved: [...entries.values()].filter((entry) => entry.redirectUrl)
+        .length,
+    },
+  };
+}
+
+export function isRenderedReport(value: unknown): value is Compilation {
+  if (!value || typeof value !== "object") return false;
+  const report = value as Compilation;
+  return (
+    !!report.options &&
+    !!report.summary &&
+    Array.isArray(report.options.allowedDomains) &&
+    Array.isArray(report.options.excludedDomains) &&
+    Array.isArray(report.entries) &&
+    Array.isArray(report.queries) &&
+    Array.isArray(report.pages) &&
+    Array.isArray(report.diagnostics) &&
+    Array.isArray(report.answers)
   );
-  return build();
 }
 
 function escape(value: string) {

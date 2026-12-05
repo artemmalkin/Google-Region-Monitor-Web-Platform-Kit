@@ -371,22 +371,55 @@ model Report {
 }
 
 model ReportVersion {
-  id              String       @id @default(uuid()) @db.Uuid
-  reportId        String       @db.Uuid
-  taskId          String       @unique @db.Uuid
-  version         Int
-  status          ReportStatus
-  generatedAt     DateTime     @db.Timestamptz(3)
-  content         Json?
-  html            String?
-  rendererVersion String?
-  summary         Json?
-  report          Report       @relation("ReportVersions", fields: [reportId], references: [id], onDelete: Restrict)
-  task            Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
-  latestOf        Report?      @relation("LatestReport")
+  id               String       @id @default(uuid()) @db.Uuid
+  reportId         String       @db.Uuid
+  taskId           String       @unique @db.Uuid
+  version          Int
+  status           ReportStatus
+  generatedAt      DateTime     @db.Timestamptz(3)
+  content          Json?
+  html             String?
+  rendererVersion  String?
+  summary          Json?
+  report           Report       @relation("ReportVersions", fields: [reportId], references: [id], onDelete: Restrict)
+  task             Task         @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  latestOf         Report?      @relation("LatestReport")
+  gotoIndexed      Boolean      @default(false)
+  gotoRevision     Int          @default(0)
+  gotoWatchedUntil DateTime?    @db.Timestamptz(3)
+  gotoLastServedAt DateTime?    @db.Timestamptz(3)
+  gotoEntries      ReportGoto[]
 
   @@unique([reportId, version])
   @@index([generatedAt, id])
+  @@index([gotoWatchedUntil])
+}
+
+model GotoResolution {
+  id         String       @id @db.Char(64)
+  url        String
+  target     String?
+  attempts   Int          @default(0)
+  readyAt    DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime     @updatedAt @db.Timestamptz(3)
+  leaseId    String?      @unique @db.Uuid
+  leasedTo   String?      @db.Uuid
+  leaseUntil DateTime?    @db.Timestamptz(3)
+  resolvedBy String?      @db.Uuid
+  reports    ReportGoto[]
+
+  @@index([leasedTo, leaseUntil])
+  @@index([updatedAt])
+}
+
+model ReportGoto {
+  reportId   String         @db.Uuid
+  gotoId     String         @db.Char(64)
+  report     ReportVersion  @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  resolution GotoResolution @relation(fields: [gotoId], references: [id], onDelete: Cascade)
+
+  @@id([reportId, gotoId])
+  @@index([gotoId])
 }
 
 enum CollectionOperationStatus {
@@ -432,15 +465,16 @@ model CollectionOperation {
 }
 
 model ApiToken {
-  id         String    @id @default(uuid()) @db.Uuid
-  userId     String    @db.Uuid
-  name       String
-  tokenHash  String    @unique
-  scopes     String[]
-  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
-  expiresAt  DateTime  @db.Timestamptz(3)
-  revokedAt  DateTime? @db.Timestamptz(3)
-  lastUsedAt DateTime? @db.Timestamptz(3)
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @db.Uuid
+  name                String
+  tokenHash           String    @unique
+  scopes              String[]
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt           DateTime  @db.Timestamptz(3)
+  revokedAt           DateTime? @db.Timestamptz(3)
+  lastUsedAt          DateTime? @db.Timestamptz(3)
+  lastCompanionSeenAt DateTime? @db.Timestamptz(3)
 
   user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   requests ApiRequestLog[]
@@ -506,4 +540,26 @@ model ReportPolicy {
   id         String @id
   reportDays Int?
   visitDays  Int    @default(30)
+}
+
+model DailyLink {
+  key     String            @id @db.Char(64)
+  url     String
+  addedAt DateTime          @default(now()) @db.Timestamptz(3)
+  sources DailyLinkSource[]
+
+  @@index([addedAt])
+}
+
+model DailyLinkSource {
+  linkKey  String    @db.Char(64)
+  fileName String
+  link     DailyLink @relation(fields: [linkKey], references: [key], onDelete: Cascade)
+
+  @@id([linkKey, fileName])
+}
+
+model DailyLinkPolicy {
+  id   String @id
+  days Int?
 }

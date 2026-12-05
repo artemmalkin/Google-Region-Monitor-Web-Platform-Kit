@@ -122,9 +122,61 @@ type ActiveSession = {
   current: boolean;
 };
 
+export function CompanionKey({ permissions }: { permissions: string[] }) {
+  const action = useAction();
+  const [token, setToken] = useState("");
+  const scopes = ["companion.connect", "daily_links.view"].filter((scope) =>
+    permissions.includes(scope),
+  );
+  if (!permissions.includes("api.tokens.manage_self") || !scopes.length)
+    return null;
+  return (
+    <section className="panel stack">
+      <h2>Подключение расширения</h2>
+      <p>
+        Создайте ключ и вставьте его в расширение Google Region Monitor. Ключ
+        действует 90 дней.
+      </p>
+      <button
+        disabled={action.busy}
+        onClick={() =>
+          void action.run(async () => {
+            const result = await write<{ token: string }>(
+              "account/api-tokens",
+              "POST",
+              {
+                name: "Расширение Google Region Monitor",
+                scopes,
+                expiresInDays: 90,
+              },
+            );
+            setToken(result.token);
+          })
+        }
+      >
+        Создать ключ для расширения
+      </button>
+      {token && (
+        <label>
+          Ключ для расширения
+          <input
+            readOnly
+            value={token}
+            onFocus={(event) => event.target.select()}
+            autoComplete="off"
+          />
+        </label>
+      )}
+      <ErrorNotice>{action.error}</ErrorNotice>
+    </section>
+  );
+}
+
 export function Security({
   onSignedOut,
+  permissions,
 }: {
+  permissions: string[];
   onSignedOut(message?: string): void;
 }) {
   const action = useAction();
@@ -163,7 +215,7 @@ export function Security({
   }
 
   return (
-    <main className="catalog">
+    <main className="catalog stack">
       <h1>Безопасность</h1>
       <div className="manage-grid">
         <form className="panel stack" onSubmit={change}>
@@ -239,6 +291,7 @@ export function Security({
         </section>
         <ErrorNotice>{action.error}</ErrorNotice>
       </div>
+      <CompanionKey permissions={permissions} />
     </main>
   );
 }

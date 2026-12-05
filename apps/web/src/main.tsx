@@ -10,6 +10,7 @@ import {
   type ProfileDetail,
 } from "./api";
 import { Admin } from "./admin-ui";
+import { canOpenDailyLinks, DailyLinks } from "./daily-links-ui";
 import { ProfileCreate, ProfileEditor } from "./profile-editor";
 import {
   ErrorNotice,
@@ -477,6 +478,15 @@ function Workspace({
               Расписания
             </button>
           )}
+          {access && canOpenDailyLinks(access.permissions) && (
+            <button
+              className="secondary"
+              aria-pressed={page === "daily-links"}
+              onClick={() => setPage("daily-links")}
+            >
+              Ежедневные отчёты
+            </button>
+          )}
           {operations && (
             <button
               className="secondary"
@@ -532,7 +542,17 @@ function Workspace({
         <Integration permissions={access.permissions} />
       )}
       {page === "schedules" && <Schedules />}
-      {page === "security" && <Security onSignedOut={onSignedOut} />}
+      {page === "security" && (
+        <Security
+          onSignedOut={onSignedOut}
+          permissions={access?.permissions ?? []}
+        />
+      )}
+      {page === "daily-links" &&
+        access &&
+        canOpenDailyLinks(access.permissions) && (
+          <DailyLinks permissions={access.permissions} />
+        )}
       {page === "operations" && operations && access && (
         <Operations
           permissions={access.permissions}

@@ -189,6 +189,7 @@ export function ReportPreview({
               items: size,
               queries: queryFilter,
               q: keyword,
+              watch: "1",
             }),
           { signal: controller.signal },
         );
@@ -447,9 +448,7 @@ export function ReportPreview({
                   {entry.display && <small>{entry.display}</small>}
                   {entry.redirectUrl && (
                     <small className="muted">
-                      {report.live
-                        ? "Google /goto · адрес уточняется"
-                        : "Google /goto · адрес не подтверждён"}
+                      Google /goto · ожидает раскрытия
                     </small>
                   )}
                   {entry.snippet && <span>{entry.snippet}</span>}

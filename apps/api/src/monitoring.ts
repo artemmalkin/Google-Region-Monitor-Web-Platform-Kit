@@ -1,3 +1,4 @@
+import { updateReportGoto } from "../../../packages/core/src/goto-queue";
 import { optionalOffset, pageResult, paging } from "./pagination";
 import {
   Body,
@@ -591,9 +592,28 @@ export class MonitoringService {
         status: true,
         generatedAt: true,
         rendererVersion: true,
+        gotoIndexed: true,
+        gotoRevision: true,
+        gotoWatchedUntil: true,
       },
     });
-    const cursor = version?.id ?? "empty";
+    const revision = version
+      ? await updateReportGoto(db, version, Boolean(range?.watch))
+      : 0;
+    const cursor = version
+      ? revision
+        ? version.id + "." + revision
+        : version.id
+      : "empty";
+    const versionInfo = version && {
+      id: version.id,
+      version: version.version,
+      status: version.status,
+      generatedAt: version.generatedAt,
+      rendererVersion: version.rendererVersion,
+      hasHtml: Boolean(version.rendererVersion),
+      canDelete,
+    };
     if (range && version) {
       const page = await reportPage(
         this.runtime,
@@ -606,11 +626,7 @@ export class MonitoringService {
         return {
           cursor,
           live: false,
-          version: {
-            ...version,
-            hasHtml: Boolean(version.rendererVersion),
-            canDelete,
-          },
+          version: versionInfo,
           ...page,
         };
     }
@@ -627,11 +643,7 @@ export class MonitoringService {
       cursor,
       live: false,
       content: stored?.content ?? null,
-      version: version && {
-        ...version,
-        hasHtml: Boolean(version.rendererVersion),
-        canDelete,
-      },
+      version: versionInfo,
     };
   }
 
@@ -692,10 +704,23 @@ export class MonitoringService {
     if (download) access.require("reports.export", "profile:" + id);
     const report = await db.reportVersion.findFirst({
       where: { version, report: { key: "profile:" + id } },
-      select: { html: true },
+      select: {
+        id: true,
+        html: true,
+        gotoIndexed: true,
+        gotoRevision: true,
+        gotoWatchedUntil: true,
+      },
     });
     if (!report?.html) throw new NotFoundException();
-    return report.html;
+    if ((await updateReportGoto(db, report, false)) === report.gotoRevision)
+      return report.html;
+    const updated = await db.reportVersion.findUnique({
+      where: { id: report.id },
+      select: { html: true },
+    });
+    if (!updated?.html) throw new NotFoundException();
+    return updated.html;
   }
 
   async reportOwners(request: SessionRequest) {
@@ -907,7 +932,7 @@ export class MonitoringService {
       request.sessionId,
       request.apiTokenId,
     );
-    const version = await db.reportVersion.findUnique({
+    let version = await db.reportVersion.findUnique({
       where: { id },
       include: { task: { include: { profile: true } } },
     });
@@ -931,6 +956,13 @@ export class MonitoringService {
       access.require("api.reports.read", scope);
     }
     if (download || format !== "html") access.require("reports.export", scope);
+    if ((await updateReportGoto(db, version, false)) !== version.gotoRevision) {
+      version = await db.reportVersion.findUnique({
+        where: { id },
+        include: { task: { include: { profile: true } } },
+      });
+      if (!version) throw new NotFoundException();
+    }
     if (format === "html" && version.html) return version.html;
     if (format === "json" && version.content !== null)
       return JSON.stringify(
@@ -1139,12 +1171,13 @@ export class MonitoringController {
     @Query("items") items?: string,
     @Query("queries") queries?: string,
     @Query("q") search?: string,
+    @Query("watch") watch?: string,
   ) {
     return this.service.reportPreview(
       request,
       input(profileId, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items, queries, search),
+      articleRange(page, items, queries, search, watch),
     );
   }
 
@@ -1157,12 +1190,13 @@ export class MonitoringController {
     @Query("items") items?: string,
     @Query("queries") queries?: string,
     @Query("q") search?: string,
+    @Query("watch") watch?: string,
   ) {
     return this.service.taskPreview(
       request,
       input(uuid, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items, queries, search),
+      articleRange(page, items, queries, search, watch),
     );
   }
 
@@ -1175,12 +1209,13 @@ export class MonitoringController {
     @Query("items") items?: string,
     @Query("queries") queries?: string,
     @Query("q") search?: string,
+    @Query("watch") watch?: string,
   ) {
     return this.service.versionPreview(
       request,
       input(uuid, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items, queries, search),
+      articleRange(page, items, queries, search, watch),
     );
   }
 

@@ -8,10 +8,12 @@ import {
 } from "../packages/core/src/collection/plan";
 import {
   isPublicIp,
-  resolveGoogleGoto,
+  directLink,
+  gotoLink,
 } from "../packages/core/src/collection/links";
 import { parseProviderResult } from "../packages/core/src/collection/results";
 import {
+  applyGotoDestinations,
   compileReport,
   renderReport,
 } from "../packages/core/src/collection/report";
@@ -97,7 +99,7 @@ test("collector gives direct addresses priority, fills HTML fallback pages and d
   );
 });
 
-test("Google link resolver pins public addresses and keeps requests on Google's redirect endpoint", async () => {
+test("report link validation accepts only Google GOTO wrappers and safe public destinations", () => {
   for (const address of [
     "127.0.0.1",
     "10.0.0.1",
@@ -112,44 +114,21 @@ test("Google link resolver pins public addresses and keeps requests on Google's 
   assert.equal(isPublicIp("8.8.8.8"), true);
   assert.equal(isPublicIp("2606:4700:4700::1111"), true);
 
-  const traffic: { host: string; pinned: string }[] = [];
-  const resolved = await resolveGoogleGoto(
-    "https://www.google.com/goto?url=one",
-    {
-      addresses: async () => [{ address: "8.8.8.8", family: 4 }],
-      location: async (target, pinned) => {
-        traffic.push({ host: target.hostname, pinned: pinned.address });
-        return target.searchParams.get("url") === "one"
-          ? "/goto?url=two"
-          : "https://example.com/article#tracking";
-      },
-    },
-  );
-  assert.equal(resolved, "https://example.com/article");
-  assert.deepEqual(traffic, [
-    { host: "www.google.com", pinned: "8.8.8.8" },
-    { host: "www.google.com", pinned: "8.8.8.8" },
-  ]);
+  const base = "https://www.google.com/goto?url=one";
   assert.equal(
-    await resolveGoogleGoto("https://www.google.com/goto?url=one", {
-      addresses: async (host) =>
-        host === "www.google.com"
-          ? [{ address: "8.8.8.8", family: 4 }]
-          : [
-              { address: "8.8.8.8", family: 4 },
-              { address: "10.1.1.1", family: 4 },
-            ],
-      location: async () => "https://example.com/",
-    }),
+    gotoLink("/goto?url=two#ignored", base)?.href,
+    "https://www.google.com/goto?url=two",
+  );
+  assert.equal(gotoLink("https://example.com/goto?url=one", base), null);
+  assert.equal(
+    gotoLink("https://user@www.google.com/goto?url=one", base),
     null,
   );
+  assert.equal(directLink("https://127.0.0.1/private", base), null);
+  assert.equal(directLink("/sorry/index", base), null);
   assert.equal(
-    await resolveGoogleGoto("https://user@www.google.com/goto?url=one", {
-      addresses: async () =>
-        assert.fail("Credentials must be rejected before lookup"),
-      location: async () => assert.fail("Request must not be sent"),
-    }),
-    null,
+    directLink("https://example.com/article#tracking", base)?.href,
+    "https://example.com/article",
   );
 });
 
@@ -173,7 +152,7 @@ test("collector filters after redirect resolution, merges origins and escapes of
     http_code: 200,
     body: page("https://press.com.ar/article"),
   });
-  const compiled = await compileReport(
+  const compiled = compileReport(
     evil,
     config,
     [
@@ -181,18 +160,20 @@ test("collector filters after redirect resolution, merges origins and escapes of
       { operation: plan[2], result: scrape, errorCode: null },
     ],
     new Date(),
-    async (url) => {
-      assert.equal(url, opaque);
-      return "https://press.com.ar/article";
-    },
   );
-  assert.equal(compiled.summary.filtered, 2);
-  assert.equal(compiled.summary.links, 1);
+  assert.equal(compiled.content.entries[0].redirectUrl, opaque);
+  const resolved = applyGotoDestinations(
+    compiled.content,
+    new Map([[opaque, "https://press.com.ar/article"]]),
+  );
+  assert.equal(resolved.summary.filtered, 2);
+  assert.equal(resolved.summary.links, 1);
+  assert.equal(resolved.summary.unresolved, 0);
   assert.deepEqual(
-    compiled.content.entries[0].sources.map((item) => item.source),
+    resolved.entries[0].sources.map((item) => item.source),
     ["web", "scrape"],
   );
-  const html = renderReport(compiled.content);
+  const html = renderReport(resolved);
   assert.ok(!html.includes("<script>"));
   assert.match(html, /&lt;script&gt;/);
   assert.ok(!html.includes(opaque));

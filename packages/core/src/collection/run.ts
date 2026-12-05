@@ -1,11 +1,9 @@
-import type { CollectionOperation, Prisma, PrismaClient } from "@prisma/client";
+import type { CollectionOperation, PrismaClient } from "@prisma/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CollectionProvider } from "./provider";
 import { collectionPlan, collectionRequest, operationSchema } from "./plan";
 import { collectionResultSchema, object, parseProviderResult } from "./results";
 import { compileReport, renderReport } from "./report";
-import type { RedirectServices } from "./links";
-import { resolveGoogleGoto } from "./links";
 import {
   claimCollection,
   collectionTransaction,
@@ -28,8 +26,6 @@ type Settings = {
   secret: string;
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
-  redirects?: RedirectServices;
-  onResolved?: (source: string, target: string) => Promise<void>;
 };
 
 const defaultPoll = 3500;
@@ -226,7 +222,7 @@ export function createCollectionProcessor(
             await finishCollection(db, claim, { kind: "cancelled" });
           else {
             const profileName = object(task.revision.configJson).name;
-            const compiled = await compileReport(
+            const compiled = compileReport(
               typeof profileName === "string" ? profileName : task.profileId,
               config,
               rows.map((row) => ({
@@ -237,26 +233,7 @@ export function createCollectionProcessor(
                 errorCode: row.errorCode,
               })),
               new Date(),
-              async (url) => {
-                const target = await resolveGoogleGoto(url, settings.redirects);
-                if (target)
-                  await settings
-                    .onResolved?.(url, target)
-                    .catch(() => undefined);
-                return target;
-              },
               settings.secret,
-              async (preview) => {
-                await collectionTransaction(db, claim, async (tx) => {
-                  await tx.collectionRun.update({
-                    where: { taskId: task.id },
-                    data: {
-                      preview: preview as Prisma.InputJsonObject,
-                      liveRevision: { increment: 1 },
-                    },
-                  });
-                });
-              },
             );
             if (!compiled.summary.pages) {
               await finishCollection(db, claim, {

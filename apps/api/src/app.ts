@@ -15,6 +15,17 @@ import { Prisma } from "@prisma/client";
 import helmet from "helmet";
 import { AccountController, HealthController } from "./controllers";
 import { Runtime } from "./runtime";
+import {
+  CompanionController,
+  CompanionQueue,
+  ExtensionController,
+  isExtensionRequest,
+} from "./companion";
+import {
+  DailyLinksController,
+  DailyLinkLookupController,
+  DailyUploadAccess,
+} from "./daily-links";
 import { UsageController } from "./usage";
 import { TransferProblem } from "../../../packages/core/src/transfer-file";
 import {
@@ -43,6 +54,10 @@ import {
 @Module({
   controllers: [
     AccountController,
+    CompanionController,
+    ExtensionController,
+    DailyLinksController,
+    DailyLinkLookupController,
     HealthController,
     ProfilesController,
     AdminController,
@@ -60,6 +75,7 @@ import {
   ],
   providers: [
     Runtime,
+    CompanionQueue,
     Sessions,
     SessionGuard,
     TransferAccess,
@@ -69,6 +85,7 @@ import {
     AccountSecurity,
     MonitoringService,
     ExternalGuard,
+    DailyUploadAccess,
   ],
 })
 class AppModule {}
@@ -108,7 +125,8 @@ class SafeErrors {
       writeError(
         response,
         error.getStatus(),
-        Boolean(externalPath(host.switchToHttp().getRequest<Request>())),
+        Boolean(externalPath(host.switchToHttp().getRequest<Request>())) ||
+          isExtensionRequest(host.switchToHttp().getRequest<Request>()),
       );
     } else if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -139,6 +157,7 @@ export async function makeApp() {
     if (path) auditExternal(runtime, request, response, path);
     if (
       !(path && !request.headers.origin) &&
+      !isExtensionRequest(request) &&
       !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
       request.headers.origin !== localOrigin
     ) {

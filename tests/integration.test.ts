@@ -1,3 +1,4 @@
+import { testDailyLinks } from "./daily-links-cases";
 import {
   schedulerTickKey,
   workerHeartbeatKey,
@@ -677,4 +678,5 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
       );
     },
   );
+  await testDailyLinks(t, base, origin, database, sampleLogin.email);
 });

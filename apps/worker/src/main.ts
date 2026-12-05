@@ -34,11 +34,9 @@ import {
   pruneExpiredReports,
   readReportPolicy,
 } from "../../../packages/core/src/report-retention";
-import {
-  promoteVisit,
-  pruneVisits,
-  visitKey,
-} from "../../../packages/core/src/report-visits";
+import { pruneVisits } from "../../../packages/core/src/report-visits";
+import { pruneDailyLinks } from "../../../packages/core/src/daily-links";
+import { pruneUnusedGoto } from "../../../packages/core/src/goto-queue";
 import { fetchProviderStats } from "../../../packages/core/src/collection/provider-stats";
 import {
   providerRequestGate,
@@ -106,6 +104,8 @@ async function main() {
         if ((await pruneExpiredReports(database)) < 100) break;
       }
       await pruneVisits(probe, (await readReportPolicy(database)).visitDays);
+      await pruneUnusedGoto(database);
+      await pruneDailyLinks(database);
       return { removed: result.count };
     },
     { connection },
@@ -172,17 +172,6 @@ async function main() {
           searchTypes: config.TWO_CAPTCHA_GOOGLE_TYPES,
           withAi: config.TWO_CAPTCHA_WITH_AI,
           secret: config.TWO_CAPTCHA_API_KEY,
-          onResolved: async (source, target) => {
-            const from = visitKey(source);
-            const to = visitKey(target);
-            if (from && to)
-              await promoteVisit(
-                probe,
-                from,
-                to,
-                (await readReportPolicy(database)).visitDays,
-              );
-          },
           estimates: {
             google: config.TWO_CAPTCHA_ESTIMATED_GOOGLE_USD,
             scrape: config.TWO_CAPTCHA_ESTIMATED_SCRAPE_USD,

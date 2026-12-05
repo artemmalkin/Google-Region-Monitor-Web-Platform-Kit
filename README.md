@@ -12,6 +12,8 @@
 - [Доступ с других устройств по HTTPS](deployment/03_USER_ACCESS_AND_GO_LIVE_RU.md)
 - [Резервное копирование, пробное восстановление и перенос](deployment/05_BACKUP_AND_RESTORE_RU.md)
 - [Первая загрузка на GitHub и сохранение версий](GITHUB_START_RU.md)
+- [Расширение Chrome и Edge для открытых отчётов](deployment/07_BROWSER_COMPANION_RU.md)
+- [Ежедневные отчёты DOCX и проверка обработанных ссылок](deployment/08_DAILY_DOCX_RU.md)
 
 ## Запуск на Windows и Linux
 

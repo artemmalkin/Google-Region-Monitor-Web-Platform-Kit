@@ -1,6 +1,10 @@
 import type { Prisma } from "@prisma/client";
 
 export const permissionCatalog = {
+  "companion.connect": "Фоновое подключение расширения и раскрытие GOTO",
+  "daily_links.view": "Проверка ссылок из ежедневных отчётов",
+  "daily_links.upload": "Загрузка ежедневных отчётов DOCX",
+  "admin.daily_links.manage": "Очистка базы ссылок и настройка срока хранения",
   "api.tokens.manage_self": "Управление собственными токенами API",
   "api.tasks.read": "Просмотр заданий через внешний API",
   "api.reports.read": "Чтение отчётов через внешний API",
@@ -68,6 +72,9 @@ export const personalProfileKeys: PermissionKey[] = [
   "api.reports.read",
   "api.tokens.manage_self",
   "api.tasks.read",
+  "daily_links.view",
+  "daily_links.upload",
+  "companion.connect",
   "reports.export",
   "tasks.view_own",
 ];

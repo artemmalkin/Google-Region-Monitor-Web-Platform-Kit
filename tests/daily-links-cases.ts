@@ -1,0 +1,321 @@
+import assert from "node:assert/strict";
+import { crc32, deflateRawSync } from "node:zlib";
+import type { PrismaClient } from "@prisma/client";
+import type { TestContext } from "node:test";
+import {
+  dailyLinkKey,
+  pruneDailyLinks,
+} from "../packages/core/src/daily-links";
+import { exportData } from "../packages/core/src/data-transfer";
+import { randomToken, tokenHash } from "../packages/core/src/identity";
+
+function docx(text: string, relation?: string) {
+  const parts: Record<string, string> = {
+    "[Content_Types].xml":
+      '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    "word/document.xml":
+      '<w:document xmlns:w="urn:word"><w:body>' +
+      text +
+      "</w:body></w:document>",
+  };
+  if (relation)
+    parts["word/_rels/document.xml.rels"] =
+      '<Relationships><Relationship Type="https://schemas.example.org/hyperlink" Target="' +
+      relation +
+      '"/></Relationships>';
+
+  const local: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  let directorySize = 0;
+  for (const [part, xml] of Object.entries(parts)) {
+    const name = Buffer.from(part);
+    const raw = Buffer.from(xml);
+    const compressed = deflateRawSync(raw);
+    const header = Buffer.alloc(30);
+    header.writeUInt32LE(0x04034b50);
+    header.writeUInt16LE(20, 4);
+    header.writeUInt16LE(8, 8);
+    header.writeUInt32LE(crc32(raw), 14);
+    header.writeUInt32LE(compressed.length, 18);
+    header.writeUInt32LE(raw.length, 22);
+    header.writeUInt16LE(name.length, 26);
+
+    const descriptor = Buffer.alloc(46);
+    descriptor.writeUInt32LE(0x02014b50);
+    descriptor.writeUInt16LE(20, 4);
+    header.copy(descriptor, 6, 4);
+    descriptor.writeUInt32LE(offset, 42);
+    local.push(header, name, compressed);
+    central.push(descriptor, name);
+    offset += header.length + name.length + compressed.length;
+    directorySize += descriptor.length + name.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(Object.keys(parts).length, 8);
+  end.writeUInt16LE(Object.keys(parts).length, 10);
+  end.writeUInt32LE(directorySize, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, ...central, end]);
+}
+
+export async function testDailyLinks(
+  t: TestContext,
+  base: string,
+  origin: string,
+  db: PrismaClient,
+  adminEmail: string,
+) {
+  await t.test(
+    "daily DOCX batches deduplicate, pair the companion and enforce retention rights",
+    async () => {
+      const admin = await db.user.findUniqueOrThrow({
+        where: { email: adminEmail },
+      });
+      const standard = await db.permissionGroup.findUniqueOrThrow({
+        where: { name: "Standard" },
+      });
+      const member = await db.user.create({
+        data: {
+          email: "daily-docx@example.test",
+          displayName: "Daily links member",
+          status: "ACTIVE",
+          groupAssignment: { create: { groupId: standard.id } },
+        },
+      });
+      async function cookie(id: string) {
+        const session = randomToken();
+        await db.userSession.create({
+          data: {
+            userId: id,
+            tokenHash: tokenHash(session),
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        return (
+          (origin.startsWith("https:")
+            ? "__Host-grm_session="
+            : "grm_session=") + session
+        );
+      }
+      const root = await cookie(admin.id);
+      const person = await cookie(member.id);
+      const request = (path: string, init?: RequestInit) =>
+        fetch(base + "/api/v1/" + path, init);
+      const article = "https://news.example.org/article";
+      const second = "https://news.example.org/second?lang=ru";
+      const field = "https://news.example.org/word-field";
+      const a = docx(
+        "<w:p><w:r><w:t>Источник (https://news.example.</w:t></w:r><w:r><w:t>org/article?utm_medium=feed#top).</w:t></w:r></w:p>" +
+          "<w:p><w:r><w:instrText>HYPERLINK &quot;https://news.example.org/</w:instrText></w:r><w:r><w:instrText>word-field&quot;</w:instrText></w:r></w:p>",
+        second + "&amp;fbclid=tracking",
+      );
+      const b = docx(
+        '<w:p><w:fldSimple w:instr="HYPERLINK &quot;' +
+          field +
+          '&quot;"><w:r><w:t>Ссылка</w:t></w:r></w:fldSimple></w:p>',
+        article,
+      );
+      function upload(files: [string, Buffer][], session?: string) {
+        const form = new FormData();
+        for (const [name, data] of files)
+          form.append("files", new Blob([new Uint8Array(data)]), name);
+        return request("daily-links/upload", {
+          method: "POST",
+          headers: { Origin: origin, ...(session && { Cookie: session }) },
+          body: form,
+        });
+      }
+      assert.equal((await upload([["test.docx", a]])).status, 401);
+      const first = await upload(
+        [
+          ["Ежедневный.docx", a],
+          ["second.docx", b],
+          ["broken.docx", Buffer.from("broken")],
+        ],
+        person,
+      );
+      assert.equal(first.status, 200);
+      const imported = await first.json();
+      assert.equal(imported.count, 3);
+      assert.deepEqual(imported.files[0], {
+        name: "Ежедневный.docx",
+        added: 3,
+        duplicates: [],
+      });
+      assert.deepEqual(imported.files[1], {
+        name: "second.docx",
+        added: 0,
+        duplicates: [field, article],
+      });
+      assert.equal(typeof imported.files[2].error, "string");
+      assert.deepEqual(
+        new Set(imported.duplicateSources[article]),
+        new Set(["Ежедневный.docx", "second.docx"]),
+      );
+      const repeated = await upload([["repeat.docx", a]], person);
+      assert.equal(repeated.status, 200);
+      assert.deepEqual(
+        new Set((await repeated.json()).files[0].duplicates),
+        new Set([article, second, field]),
+      );
+
+      const legacyUrl = "https://news.example.org/already-in-history";
+      await db.dailyLink.create({
+        data: {
+          key: dailyLinkKey(legacyUrl),
+          url: legacyUrl,
+          addedAt: new Date(0),
+        },
+      });
+      function check(text: string, session?: string) {
+        return request("daily-links/check", {
+          method: "POST",
+          headers: {
+            Origin: origin,
+            "Content-Type": "application/json",
+            ...(session && { Cookie: session }),
+          },
+          body: JSON.stringify({ text }),
+        });
+      }
+      const missing = "https://news.example.org/missing";
+      const text = [
+        article + "?utm_source=team",
+        "",
+        "  " + article + "#top  ",
+        missing,
+        legacyUrl,
+        "broken url",
+        missing,
+      ].join("\r\n");
+      assert.equal((await check(text)).status, 401);
+      const checked = await check(text, person);
+      assert.equal(checked.status, 200);
+      const batch = await checked.json();
+      assert.equal(batch.links[0].url, article);
+      assert.deepEqual(batch.links[0].lines, [1, 3]);
+      assert.deepEqual(
+        new Set(batch.links[0].fileNames),
+        new Set(["Ежедневный.docx", "second.docx", "repeat.docx"]),
+      );
+      assert.deepEqual(batch.links[1], {
+        url: missing,
+        lines: [4, 7],
+        fileNames: null,
+      });
+      assert.deepEqual(batch.links[2], {
+        url: legacyUrl,
+        lines: [5],
+        fileNames: [],
+      });
+      assert.deepEqual(batch.invalid, [{ line: 6, text: "broken url" }]);
+      assert.equal(await db.dailyLink.count(), 4);
+      assert.equal(
+        (await check(Array(201).fill(article).join("\n"), person)).status,
+        400,
+      );
+
+      await db.userPermissionOverride.create({
+        data: {
+          userId: member.id,
+          permissionKey: "daily_links.view",
+          scope: "global",
+          effect: "DENY",
+        },
+      });
+      assert.equal((await check(text, person)).status, 403);
+      const noView = await upload([["repeat.docx", a]], person);
+      assert.equal(noView.status, 200);
+      assert.equal((await noView.json()).duplicateSources, undefined);
+      assert.equal(
+        await db.dailyLinkSource.count({
+          where: { linkKey: dailyLinkKey(article) },
+        }),
+        3,
+      );
+      await db.userPermissionOverride.deleteMany({
+        where: { userId: member.id, permissionKey: "daily_links.view" },
+      });
+
+      async function issue(scope: string) {
+        const response = await request("account/api-tokens", {
+          method: "POST",
+          headers: {
+            Origin: origin,
+            Cookie: person,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            name: "Daily companion test",
+            scopes: [scope],
+          }),
+        });
+        assert.equal(response.status, 201);
+        return (await response.json()).token;
+      }
+      const token = await issue("daily_links.view");
+      const wrongToken = await issue("api.tasks.read");
+      const row = await db.dailyLink.findFirstOrThrow({
+        where: { url: article },
+      });
+      const lookup = (secret: string) =>
+        request("companion/v1/history/lookup?key=" + row.key, {
+          headers: { Authorization: "Bearer " + secret },
+        });
+      assert.equal((await lookup(wrongToken)).status, 403);
+      assert.deepEqual(await (await lookup(token)).json(), { matched: true });
+      const standalone = await request("companion/v1/extension/pulse", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ claim: true }),
+      });
+      assert.equal(standalone.status, 200);
+      assert.deepEqual(await standalone.json(), {
+        capabilities: { goto: false, history: true },
+        job: null,
+      });
+
+      const policy = (session: string) =>
+        request("daily-links/policy", {
+          method: "PUT",
+          headers: {
+            Origin: origin,
+            Cookie: session,
+            "Content-Type": "application/json",
+          },
+          body: '{"days":14}',
+        });
+      const clear = (session: string) =>
+        request("daily-links", {
+          method: "DELETE",
+          headers: { Origin: origin, Cookie: session },
+        });
+      assert.equal((await policy(person)).status, 403);
+      assert.equal((await clear(person)).status, 403);
+      assert.equal((await policy(root)).status, 200);
+      assert.deepEqual(
+        (await exportData(db, ["settings"])).settings?.dailyLinks,
+        { days: 14 },
+      );
+      await db.dailyLink.update({
+        where: { key: row.key },
+        data: { addedAt: new Date(0) },
+      });
+      await pruneDailyLinks(db);
+      assert.deepEqual(await (await lookup(token)).json(), { matched: false });
+      assert.equal(await db.dailyLink.count(), 2);
+      assert.equal(
+        await db.dailyLinkSource.count({ where: { linkKey: row.key } }),
+        0,
+      );
+      assert.deepEqual(await (await clear(root)).json(), { count: 2 });
+      assert.equal(await db.dailyLink.count(), 0);
+      assert.equal(await db.dailyLinkSource.count(), 0);
+    },
+  );
+}

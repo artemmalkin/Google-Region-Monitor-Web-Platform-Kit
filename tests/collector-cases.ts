@@ -1,3 +1,4 @@
+import { randomToken, tokenHash } from "../packages/core/src/identity";
 import { finishTask, startTask } from "../packages/core/src/tasks";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -124,23 +125,93 @@ export async function testCollector(
   }
 
   await t.test(
-    "report preview progressively replaces opaque Google wrappers and publishes a final version",
+    "a paired extension processes private GOTO and shows online without a website session",
     async () => {
-      const item = await generate(
-        "live-goto-progress",
-        "google_api",
-        1,
-        "news",
-      );
-      function deferred() {
-        let resolve!: (target: string) => void;
-        const promise = new Promise<string>((done) => {
-          resolve = done;
+      const item = await generate("browser-goto", "google_api", 1, "news");
+      const helper = await db.user.create({
+        data: {
+          email: "goto-helper@example.test",
+          displayName: "Goto Helper",
+          status: "ACTIVE",
+          overrides: {
+            create: {
+              permissionKey: "companion.connect",
+              scope: "global",
+              effect: "ALLOW",
+            },
+          },
+        },
+      });
+      const token = randomToken();
+      const helperSession = await db.userSession.create({
+        data: {
+          userId: helper.id,
+          tokenHash: tokenHash(token),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const helperCookie =
+        (origin.startsWith("https:") ? "__Host-grm_session=" : "grm_session=") +
+        token;
+      const extensionToken = "grm_" + randomToken();
+      const extensionKey = await db.apiToken.create({
+        data: {
+          userId: helper.id,
+          name: "Browser companion",
+          scopes: ["companion.connect"],
+          tokenHash: tokenHash(extensionToken),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      function extensionPost(
+        action: string,
+        value: unknown,
+        from = "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+        auth = extensionToken,
+      ) {
+        return fetch(base + "/api/v1/companion/v1/extension/" + action, {
+          method: "POST",
+          headers: {
+            Origin: from,
+            Authorization: "Bearer " + auth,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(value),
         });
-        return { promise, resolve };
       }
-      const first = deferred();
-      const last = deferred();
+      const claimFromExtension = async () => {
+        const response = await extensionPost("pulse", { claim: true });
+        assert.equal(response.status, 200);
+        const data = (await response.json()) as {
+          capabilities: { goto: boolean; history: boolean };
+          job: { leaseId: string; url: string } | null;
+        };
+        assert.deepEqual(data.capabilities, { goto: true, history: false });
+        return data.job;
+      };
+      const completeFromExtension = async (leaseId: string, target: string) => {
+        assert.equal(
+          (await extensionPost("complete", { leaseId, target })).status,
+          204,
+        );
+      };
+      async function presence() {
+        const response = await request("admin/presence", "GET", cookie);
+        assert.equal(response.status, 200);
+        const data = (await response.json()) as {
+          accounts: {
+            id: string;
+            status: string;
+            companionOnline: boolean;
+            lastCompanionSeenAt: string | null;
+          }[];
+          companionOnlineCount: number;
+        };
+        return {
+          account: data.accounts.find(({ id }) => id === helper.id)!,
+          count: data.companionOnlineCount,
+        };
+      }
       const wrappers = ["opaque_one", "opaque_two"].map(
         (id) => "https://www.google.com/goto?url=" + id,
       );
@@ -162,17 +233,13 @@ export async function testCollector(
         }),
         poll: async () => assert.fail("Immediate result should not poll"),
       };
-      const working = createCollectionProcessor(db, provider, {
-        ...settings,
-        redirects: {
-          addresses: async () => [{ address: "8.8.8.8", family: 4 }],
-          location: async (target) =>
-            target.href === wrappers[0] ? first.promise : last.promise,
-        },
-      })(item);
-      const previewPath = path + "/report-preview";
+      await createCollectionProcessor(db, provider, settings)(item);
+      const version = await db.reportVersion.findUniqueOrThrow({
+        where: { taskId: item.taskId },
+      });
+      const previewPath = "reports/" + version.id + "/preview";
       async function readPreview() {
-        const response = await request(previewPath, "GET", cookie);
+        const response = await request(previewPath + "?watch=1", "GET", cookie);
         assert.equal(response.status, 200);
         return (await response.json()) as {
           cursor: string;
@@ -180,53 +247,148 @@ export async function testCollector(
           content?: { entries: { url: string | null; redirectUrl?: string }[] };
         };
       }
-      try {
-        assert.equal((await request(previewPath, "GET")).status, 401);
-        let view = await readPreview();
-        for (let attempt = 0; !view.live && attempt < 30; attempt++) {
-          await delay(50);
-          view = await readPreview();
-        }
-        assert.equal(view.live, true);
-        assert.deepEqual(
-          view.content?.entries.map((entry) => entry.redirectUrl),
-          wrappers,
+      const claim = async (session: string) => {
+        const response = await request(
+          "companion/v1/goto/claim",
+          "POST",
+          session,
         );
-        const unchanged = await request(
-          previewPath + "?known=" + view.cursor,
-          "GET",
-          cookie,
-        );
-        assert.deepEqual(await unchanged.json(), { cursor: view.cursor });
-        await delay(450);
-        first.resolve("https://news.example.org/original-one");
-        for (
-          let attempt = 0;
-          !view.content?.entries[0]?.url && attempt < 30;
-          attempt++
-        ) {
-          await delay(50);
-          view = await readPreview();
-        }
-        assert.equal(view.live, true);
+        assert.equal(response.status, 200);
+        return (await response.json()).job as {
+          leaseId: string;
+          url: string;
+        } | null;
+      };
+      const complete = async (
+        session: string,
+        leaseId: string,
+        target: string,
+      ) =>
         assert.equal(
-          view.content?.entries[0].url,
-          "https://news.example.org/original-one",
+          (
+            await request("companion/v1/goto/complete", "POST", session, {
+              leaseId,
+              target,
+            })
+          ).status,
+          204,
         );
-        assert.equal(view.content?.entries[1].redirectUrl, wrappers[1]);
-        last.resolve("https://news.example.org/original-two");
-        await working;
-        const complete = await readPreview();
-        assert.equal(complete.live, false);
-        assert.equal(
-          complete.content?.entries[1].url,
-          "https://news.example.org/original-two",
-        );
-      } finally {
-        first.resolve("https://news.example.org/original-one");
-        last.resolve("https://news.example.org/original-two");
-        await working;
-      }
+
+      assert.equal(
+        (await request(previewPath + "?watch=1", "GET", helperCookie)).status,
+        404,
+      );
+      assert.equal(
+        (await request("companion/v1/goto/claim", "POST")).status,
+        401,
+      );
+      await db.userSession.update({
+        where: { id: helperSession.id },
+        data: { revokedAt: new Date() },
+      });
+      assert.equal(
+        (await request("account/me", "GET", helperCookie)).status,
+        401,
+      );
+      assert.equal(
+        (
+          await extensionPost(
+            "pulse",
+            { claim: false },
+            "https://other.example.test",
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (await extensionPost("pulse", { claim: false }, undefined, "invalid"))
+          .status,
+        401,
+      );
+      assert.equal((await presence()).account.companionOnline, false);
+      assert.equal(await claimFromExtension(), null);
+      const connected = await presence();
+      assert.equal(connected.account.status, "offline");
+      assert.equal(connected.account.companionOnline, true);
+      assert.ok(connected.account.lastCompanionSeenAt);
+      assert.equal(connected.count, 1);
+      let view = await readPreview();
+      assert.equal(view.live, false);
+      assert.deepEqual(
+        view.content?.entries.map((entry) => entry.redirectUrl),
+        wrappers,
+      );
+
+      const helperJob = await claimFromExtension();
+      const ownerJob = await claim(cookie);
+      assert.ok(helperJob && ownerJob);
+      assert.deepEqual(Object.keys(helperJob).sort(), ["leaseId", "url"]);
+      assert.deepEqual(
+        new Set([helperJob.url, ownerJob.url]),
+        new Set(wrappers),
+      );
+      assert.equal(await claimFromExtension(), null);
+      await complete(
+        cookie,
+        helperJob.leaseId,
+        "https://bad.example.org/mismatched-worker",
+      );
+      const firstTarget = "https://news.example.org/original-one";
+      await completeFromExtension(helperJob.leaseId, firstTarget);
+      const firstCursor = view.cursor;
+      view = await readPreview();
+      assert.notEqual(view.cursor, firstCursor);
+      assert.ok(
+        view.content?.entries.some((entry) => entry.url === firstTarget),
+      );
+      assert.ok(
+        view.content?.entries.some(
+          (entry) => entry.redirectUrl === ownerJob.url,
+        ),
+      );
+
+      await db.gotoResolution.updateMany({
+        where: { leaseId: ownerJob.leaseId },
+        data: { leaseUntil: new Date(0) },
+      });
+      await db.reportVersion.update({
+        where: { id: version.id },
+        data: { gotoWatchedUntil: new Date(0) },
+      });
+      assert.equal(await claimFromExtension(), null);
+      await readPreview();
+      await delay(3000);
+      const reassigned = await claimFromExtension();
+      assert.equal(reassigned?.url, ownerJob.url);
+      assert.notEqual(reassigned?.leaseId, ownerJob.leaseId);
+      const secondTarget = "https://news.example.org/original-two";
+      await completeFromExtension(reassigned!.leaseId, secondTarget);
+      view = await readPreview();
+      assert.deepEqual(
+        new Set(view.content?.entries.map((entry) => entry.url)),
+        new Set([firstTarget, secondTarget]),
+      );
+      assert.match(
+        (
+          await db.reportVersion.findUniqueOrThrow({
+            where: { id: version.id },
+          })
+        ).html ?? "",
+        /original-two/,
+      );
+
+      await db.apiToken.update({
+        where: { id: extensionKey.id },
+        data: { lastCompanionSeenAt: new Date(Date.now() - 91_000) },
+      });
+      assert.equal((await presence()).account.companionOnline, false);
+      assert.equal(await claimFromExtension(), null);
+      await db.apiToken.update({
+        where: { id: extensionKey.id },
+        data: { revokedAt: new Date() },
+      });
+      assert.equal((await presence()).account.companionOnline, false);
+      assert.equal((await extensionPost("pulse", { claim: true })).status, 401);
 
       const direct = await request(
         "tasks/" + item.taskId + "/report-preview",

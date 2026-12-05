@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Подключение Google Region Monitor</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <h1>Подключение к сайту</h1>
+    <form>
+      <label for="website">Адрес Google Region Monitor</label>
+      <input
+        id="website"
+        type="url"
+        placeholder="https://monitor.example.com"
+        required
+      />
+      <label for="companion-token">Ключ с сайта</label>
+      <input
+        id="companion-token"
+        type="password"
+        placeholder="grm_…"
+        autocomplete="off"
+        required
+      />
+      <button>Подключить</button>
+      <button type="button" id="remove" hidden>Отключить</button>
+    </form>
+    <p id="status" role="status"></p>
+    <section id="history" hidden>
+      <h2>Ежедневные ссылки</h2>
+      <p>
+        Показывает значок на страницах, уже встречавшихся в ежедневных отчётах.
+      </p>
+      <form id="history-form">
+        <button>Включить уведомления</button>
+        <button type="button" class="outline" id="history-remove" hidden>
+          Отключить уведомления
+        </button>
+      </form>
+      <p id="history-status" role="status"></p>
+    </section>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

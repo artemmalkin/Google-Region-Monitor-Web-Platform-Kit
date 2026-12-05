@@ -675,3 +675,7 @@ button.outline[aria-pressed="true"] {
 .report-owner-picker select {
   width: 100%;
 }
+
+.daily-files {
+  overflow-wrap: anywhere;
+}

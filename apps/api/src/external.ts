@@ -34,6 +34,8 @@ import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
 
 const scopes = z.enum([
+  "companion.connect",
+  "daily_links.view",
   "api.reports.read",
   "api.reports.generate",
   "api.tasks.read",
@@ -41,7 +43,7 @@ const scopes = z.enum([
 type Scope = z.infer<typeof scopes>;
 const createTokenBody = z.strictObject({
   name: z.string().trim().min(1).max(80),
-  scopes: z.array(scopes).min(1).max(3),
+  scopes: z.array(scopes).min(1).max(5),
   expiresInDays: z.number().int().min(1).max(365).default(30),
 });
 

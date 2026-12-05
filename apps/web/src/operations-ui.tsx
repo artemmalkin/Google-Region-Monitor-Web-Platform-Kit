@@ -19,6 +19,7 @@ const pages: Record<string, string> = {
   schedules: "Расписания",
   admin: "Администрирование",
   operations: "Состояние системы",
+  "daily-links": "Ежедневные отчёты",
 };
 
 export function usePresence(page: string) {
@@ -85,11 +86,14 @@ type Tab = {
 };
 type Presence = {
   onlineCount: number;
+  companionOnlineCount: number;
   accounts: {
     id: string;
     displayName: string;
     status: PresenceStatus;
     lastVisit: string | null;
+    companionOnline: boolean;
+    lastCompanionSeenAt: string | null;
     tabs: Tab[];
   }[];
 };
@@ -153,6 +157,7 @@ export function Operations({
 }) {
   const [policyRevision, setPolicyRevision] = useState(0);
   const [presenceOffset, setPresenceOffset] = useState(0);
+  const [connectedOnly, setConnectedOnly] = useState(false);
   const [presence, setPresence] = useState<Presence>();
   const [system, setSystem] = useState<System>();
   const [presenceError, setPresenceError] = useState("");
@@ -162,7 +167,7 @@ export function Operations({
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    function refresh() {
+    function refreshPresence() {
       if (canPresence)
         void api<Presence>("admin/presence", options)
           .then((value) => {
@@ -173,6 +178,8 @@ export function Operations({
             if (!controller.signal.aborted)
               setPresenceError(messageFor(failure));
           });
+    }
+    function refreshSystem() {
       if (canSystem)
         void api<System>("admin/system", options)
           .then((value) => {
@@ -183,17 +190,111 @@ export function Operations({
             if (!controller.signal.aborted) setSystemError(messageFor(failure));
           });
     }
-    refresh();
-    const timer = window.setInterval(refresh, 15_000);
+    refreshPresence();
+    refreshSystem();
+    const presenceTimer = canPresence
+      ? window.setInterval(refreshPresence, 5000)
+      : undefined;
+    const systemTimer = canSystem
+      ? window.setInterval(refreshSystem, 15000)
+      : undefined;
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      window.clearInterval(presenceTimer);
+      window.clearInterval(systemTimer);
     };
   }, [canPresence, canSystem]);
+
+  const shownAccounts = (presence?.accounts ?? []).filter(
+    (account) => !connectedOnly || account.companionOnline,
+  );
+  const offset = Math.min(
+    presenceOffset,
+    Math.floor(Math.max(0, shownAccounts.length - 1) / pageSize) * pageSize,
+  );
 
   return (
     <main className="catalog stack">
       <h1>Состояние системы</h1>
+      {canPresence && (
+        <section className="panel stack">
+          <h2>Пользователи на сайте и расширение</h2>
+          <ErrorNotice>{presenceError}</ErrorNotice>
+          {!presence && !presenceError && (
+            <p role="status">Загружаем список…</p>
+          )}
+          {presence && (
+            <>
+              <div className="actions">
+                <span>На сайте — {presence.onlineCount}</span>
+                <span>
+                  Расширение на связи — {presence.companionOnlineCount}
+                </span>
+              </div>
+              <div className="check-list">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={connectedOnly}
+                    onChange={(event) => {
+                      setConnectedOnly(event.target.checked);
+                      setPresenceOffset(0);
+                    }}
+                  />
+                  Только с расширением на связи
+                </label>
+              </div>
+              {!shownAccounts.length && (
+                <p>Пользователей в этом списке пока нет.</p>
+              )}
+              <ul className="record-list">
+                {shownAccounts
+                  .slice(offset, offset + pageSize)
+                  .map((account) => (
+                    <li key={account.id}>
+                      <div className="stack compact">
+                        <strong>{account.displayName}</strong>
+                        <span>
+                          На сайте — {statuses[account.status]} · Последний
+                          визит — {dateLabel(account.lastVisit)}
+                        </span>
+                        <span>
+                          Расширение —{" "}
+                          <strong>
+                            {account.companionOnline ? "На связи" : "Нет связи"}
+                          </strong>
+                          {account.lastCompanionSeenAt && (
+                            <>
+                              {" "}
+                              · Последний сигнал —{" "}
+                              {dateLabel(account.lastCompanionSeenAt)}
+                            </>
+                          )}
+                        </span>
+                        {account.tabs.map((tab) => (
+                          <span key={tab.tabId}>
+                            {pages[tab.page]} · {statuses[tab.status]} · в
+                            разделе {duration(tab.pageSeconds)} · сеанс открыт{" "}
+                            {duration(tab.sessionSeconds)}
+                          </span>
+                        ))}
+                      </div>
+                    </li>
+                  ))}
+              </ul>
+              <Pagination
+                offset={offset}
+                nextOffset={
+                  shownAccounts.length > offset + pageSize
+                    ? offset + pageSize
+                    : null
+                }
+                onChange={setPresenceOffset}
+              />
+            </>
+          )}
+        </section>
+      )}
       {systemAdmin && (
         <DataTransfer
           onImported={(signInAgain) => {
@@ -287,52 +388,6 @@ export function Operations({
         <ReportPolicy key={policyRevision} />
       )}
       {canSystem && <TaskLoad />}
-      {canPresence && (
-        <section className="panel stack">
-          <h2>Присутствие на сайте</h2>
-          <ErrorNotice>{presenceError}</ErrorNotice>
-          {!presence && !presenceError && (
-            <p role="status">Загружаем список…</p>
-          )}
-          {presence && (
-            <>
-              <p>Пользователей в сети — {presence.onlineCount}</p>
-              <ul className="record-list">
-                {presence.accounts
-                  .slice(presenceOffset, presenceOffset + pageSize)
-                  .map((account) => (
-                    <li key={account.id}>
-                      <div className="stack compact">
-                        <strong>
-                          {account.displayName} · {statuses[account.status]}
-                        </strong>
-                        <span>
-                          Последний визит — {dateLabel(account.lastVisit)}
-                        </span>
-                        {account.tabs.map((tab) => (
-                          <span key={tab.tabId}>
-                            {pages[tab.page]} · {statuses[tab.status]} · в
-                            разделе {duration(tab.pageSeconds)} · сеанс открыт{" "}
-                            {duration(tab.sessionSeconds)}
-                          </span>
-                        ))}
-                      </div>
-                    </li>
-                  ))}
-              </ul>
-              <Pagination
-                offset={presenceOffset}
-                nextOffset={
-                  presence.accounts.length > presenceOffset + pageSize
-                    ? presenceOffset + pageSize
-                    : null
-                }
-                onChange={setPresenceOffset}
-              />
-            </>
-          )}
-        </section>
-      )}
     </main>
   );
 }

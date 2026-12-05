@@ -16,8 +16,11 @@ export function articleRange(
   items?: string,
   queries?: string,
   search?: string,
+  watch?: string,
 ) {
-  if ([page, items, queries, search].every((value) => value === undefined))
+  if (
+    [page, items, queries, search, watch].every((value) => value === undefined)
+  )
     return undefined;
   const ids = input(
     z
@@ -27,6 +30,7 @@ export function articleRange(
     queries ?? "",
   );
   return {
+    watch: watch === "1",
     page: input(z.coerce.number().int().min(1).max(100_000), page ?? "1"),
     size: input(z.enum(["25", "50", "100", "all"]), items ?? "25"),
     queries: ids ? [...new Set(ids.split(",").map(Number))].slice(0, 500) : [],

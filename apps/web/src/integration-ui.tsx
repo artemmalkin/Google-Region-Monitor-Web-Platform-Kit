@@ -5,6 +5,8 @@ import { api, messageFor, write } from "./api";
 import { ErrorNotice, useAction } from "./security-ui";
 
 const scopeLabels = {
+  "companion.connect": "Фоновая связь расширения и раскрытие GOTO",
+  "daily_links.view": "Проверка ссылок из ежедневных отчётов",
   "api.reports.read": "Читать профили и отчёты",
   "api.reports.generate": "Запускать генерацию",
   "api.tasks.read": "Проверять статус заданий",
