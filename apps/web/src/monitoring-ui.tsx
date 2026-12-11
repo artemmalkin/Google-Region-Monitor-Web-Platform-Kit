@@ -1,5 +1,14 @@
-import { googleSearchUrl } from "../../../packages/core/src/search-url";
+import {
+  RegionSelect,
+  InterfaceLanguageSelect,
+  ResultLanguages,
+} from "./profile-choices";
+import {
+  googleSearchUrl,
+  type SearchDateRange,
+} from "../../../packages/core/src/search-url";
 import { Pagination, type Page } from "./pagination";
+import { SearchPeriod, readPeriod } from "./search-period";
 import { ReportLinks } from "./report-links";
 import { ReportPreview } from "./report-preview-ui";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -34,19 +43,6 @@ const reportLabels: Record<string, string> = {
   FAILED: "Ошибка",
 };
 
-export function PeriodSelect({ value = "day" }: { value?: string }) {
-  return (
-    <select name="period" defaultValue={value}>
-      <option value="hour">За час</option>
-      <option value="day">За день</option>
-      <option value="week">За неделю</option>
-      <option value="month">За месяц</option>
-      <option value="year">За год</option>
-      <option value="all">За всё время</option>
-    </select>
-  );
-}
-
 type Version = {
   id: string;
   version: number;
@@ -59,6 +55,7 @@ type Submitted = { taskId: string; status: string; deduplicated: boolean };
 export type LaunchDefaults = {
   mode?: string;
   period?: string;
+  dateRange?: SearchDateRange;
   queries?: { text: string }[];
   options?: {
     region?: string;
@@ -118,6 +115,7 @@ export function ProfileMonitoring({
         ? config.resultLangs.join(", ")
         : (config.resultLangs ?? "")),
     period: initial?.period ?? "day",
+    dateRange: initial?.dateRange,
     query: "",
   });
   const manualUrl = (query: string) =>
@@ -127,12 +125,20 @@ export function ProfileMonitoring({
       mode === "2captcha_scrape" ? "scrape" : searchType,
     ).href;
   function showLinks(event: FormEvent<HTMLFormElement>) {
+    if (
+      (event.target as HTMLElement).closest(
+        ".language-picker, .interface-language-picker",
+      )
+    )
+      return;
     const data = new FormData(event.currentTarget);
+    const period = readPeriod(data);
     setPreviewFields({
       region: String(data.get("region") ?? ""),
       interfaceLang: String(data.get("interfaceLang") ?? ""),
       resultLangs: String(data.get("resultLangs") ?? ""),
-      period: String(data.get("period") ?? "day"),
+      period: period.period,
+      dateRange: period.dateRange,
       query: String(data.get("query") ?? "").trim(),
     });
   }
@@ -160,7 +166,7 @@ export function ProfileMonitoring({
     const fields = new FormData(event.currentTarget);
     const payload = JSON.stringify({
       mode,
-      period: fields.get("period"),
+      ...readPeriod(fields),
       maxPages: Number(fields.get("maxPages")),
       searchType: fields.get("searchType") ?? "web",
       withAi: fields.has("withAi"),
@@ -262,19 +268,13 @@ export function ProfileMonitoring({
             : "Задание останется в очереди до включения сбора."}
         </p>
         <div className="field-grid">
-          <label>
-            Период поиска
-            <PeriodSelect value={initial?.period} />
-          </label>
-          <label>
-            Языки результатов
-            <input
-              name="resultLangs"
-              defaultValue={previewFields.resultLangs}
-              placeholder="ru, en"
-              maxLength={2000}
-            />
-          </label>
+          <SearchPeriod value={initial?.period} dates={initial?.dateRange} />
+          <ResultLanguages
+            value={start?.resultLanguageFilter ?? config.resultLangs}
+            onValue={(resultLangs) =>
+              setPreviewFields((previous) => ({ ...previous, resultLangs }))
+            }
+          />
         </div>
         <details>
           <summary>Параметры поиска</summary>
@@ -322,25 +322,13 @@ export function ProfileMonitoring({
             </label>
           </div>
           <div className="field-grid">
-            <label>
-              Регион (код страны)
-              <input
-                name="region"
-                defaultValue={start?.region ?? config.region}
-                placeholder="RU"
-                maxLength={2}
-                pattern="[A-Za-z]{2}"
-              />
-            </label>
-            <label>
-              Язык интерфейса
-              <input
-                name="interfaceLang"
-                defaultValue={start?.interfaceLang ?? config.interfaceLang}
-                placeholder="ru"
-                maxLength={35}
-              />
-            </label>
+            <RegionSelect value={start?.region ?? config.region} />
+            <InterfaceLanguageSelect
+              value={start?.interfaceLang ?? config.interfaceLang}
+              onValue={(interfaceLang) =>
+                setPreviewFields((previous) => ({ ...previous, interfaceLang }))
+              }
+            />
           </div>
           <details>
             <summary>Доменные фильтры</summary>

@@ -740,7 +740,13 @@ export async function testCollector(
         path + "/search",
         "POST",
         viewer,
-        { ...search, mode: "google_api", searchType: "web", period: "week" },
+        {
+          ...search,
+          mode: "google_api",
+          searchType: "web",
+          period: "custom",
+          dateRange: { from: "2026-12-01", to: "2026-12-04" },
+        },
         "viewer-quick-key",
       );
       assert.equal(viewerSearch.status, 202);
@@ -825,7 +831,11 @@ export async function testCollector(
       const { items } = await mine.json();
       assert.equal(
         items.find(({ id }: { id: string }) => id === viewerTaskId)?.period,
-        "week",
+        "custom",
+      );
+      assert.deepEqual(
+        items.find(({ id }: { id: string }) => id === viewerTaskId)?.dateRange,
+        { from: "2026-12-01", to: "2026-12-04" },
       );
       assert.ok(items.every(({ id }: { id: string }) => id !== task));
       assert.equal(
@@ -1292,7 +1302,7 @@ export async function testCollector(
         email: "premium-monitoring@example.test",
         password: "fixture-premium-secret",
       });
-      const target = "https://news.example.org/shared-article";
+      const target = "https://news.example.org/shared-article-" + randomUUID();
       const content = {
         queries: [{ text: "fixture", groupId: null }],
         entries: Array.from({ length: 31 }, (_, index) => ({

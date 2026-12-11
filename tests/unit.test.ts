@@ -169,6 +169,29 @@ test("schedule respects Amsterdam DST and daily windows across midnight", async 
   );
 });
 
+test("schedule choices round-trip common rules and preserve advanced cron", async () => {
+  const { dailyCron, readRhythm } =
+    await import("../apps/web/src/schedule-ui-rules.js");
+  const rule = { kind: "CRON", cron: "15 9 * * 1,3,7", intervalMins: null };
+  const existing = readRhythm(rule);
+  assert.equal(existing.rhythm, "days");
+  assert.equal(existing.time, "09:15");
+  assert.deepEqual(existing.days, ["1", "3", "0"]);
+  assert.equal(
+    dailyCron("days", existing.time, existing.days),
+    "15 9 * * 1,3,0",
+  );
+  assert.equal(
+    readRhythm({ ...rule, cron: "15 9 * * 1-5" }).rhythm,
+    "weekdays",
+  );
+  assert.equal(readRhythm({ ...rule, cron: "0 9 1 * *" }).rhythm, "advanced");
+  assert.equal(
+    readRhythm({ ...rule, kind: "INTERVAL", intervalMins: 180 }).unit,
+    60,
+  );
+});
+
 test("generation options normalize equivalent selections and preserve profile filters", async () => {
   const { generationOptions, normalizedOptions, prepareGeneration } =
     await import("../packages/core/src/generation.js");

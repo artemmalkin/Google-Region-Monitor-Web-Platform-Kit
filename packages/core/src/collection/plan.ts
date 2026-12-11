@@ -1,25 +1,27 @@
 import { z } from "zod";
-import { generationOptions } from "../generation";
+import { generationInput, validSearchPeriod } from "../generation";
 
 import { google, googleSearchUrl } from "../search-url";
 export { google, resultLanguageFilter } from "../search-url";
 
-export const collectionRequest = z.object({
-  ...generationOptions.shape,
-  queries: z
-    .array(
-      z.object({
-        text: z.string().min(1).max(2048),
-        groupId: z.string().nullable(),
-      }),
-    )
-    .min(1),
-  region: z.string().default(""),
-  interfaceLang: z.string().default(""),
-  resultLangs: z.union([z.string(), z.array(z.string())]).default([]),
-  allowedDomains: z.array(z.string()).default([]),
-  excludedDomains: z.array(z.string()).default([]),
-});
+export const collectionRequest = z
+  .object({
+    ...generationInput.shape,
+    queries: z
+      .array(
+        z.object({
+          text: z.string().min(1).max(2048),
+          groupId: z.string().nullable(),
+        }),
+      )
+      .min(1),
+    region: z.string().default(""),
+    interfaceLang: z.string().default(""),
+    resultLangs: z.union([z.string(), z.array(z.string())]).default([]),
+    allowedDomains: z.array(z.string()).default([]),
+    excludedDomains: z.array(z.string()).default([]),
+  })
+  .refine(validSearchPeriod, { path: ["dateRange"] });
 export type CollectionRequest = z.infer<typeof collectionRequest>;
 
 export const operationSchema = z.object({

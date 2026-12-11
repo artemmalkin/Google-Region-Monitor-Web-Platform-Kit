@@ -208,6 +208,7 @@ export function compileReport(
         region: clean(config.region),
         resultLangs: config.resultLangs,
         period: config.period,
+        dateRange: config.dateRange,
       },
       config.mode === "2captcha_scrape" ? "scrape" : config.searchType,
     ).href,
@@ -219,6 +220,7 @@ export function compileReport(
     generatedAt: generatedAt.toISOString(),
     mode: config.mode,
     period: config.period,
+    ...(config.dateRange && { dateRange: config.dateRange }),
     options: {
       interfaceLang: clean(config.interfaceLang),
       region: clean(config.region),
@@ -439,7 +441,7 @@ export function renderReport(report: Compilation) {
 a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;border-bottom:1px solid #cbd6e6}article p{margin:.25rem 0}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;text-align:left;border-bottom:1px solid #cbd6e6}main{overflow-wrap:anywhere}</style></head>
 <body><main><h1>${escape(profileName)} — поисковая выдача</h1>
 <p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${escape(report.mode)}</p>
-<p>Период ${escape(report.period)} · Страниц на запрос ${options.pagesPerQuery} · Регион ${escape(options.region || "—")} · Язык интерфейса ${escape(options.interfaceLang || "—")} · Фильтр языка результатов ${escape(options.resultLanguageFilter || "—")}</p>
+<p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · Страниц на запрос ${options.pagesPerQuery} · Регион ${escape(options.region || "—")} · Язык интерфейса ${escape(options.interfaceLang || "—")} · Фильтр языка результатов ${escape(options.resultLanguageFilter || "—")}</p>
 <p>Разрешённые домены ${escape(options.allowedDomains.join(", ") || "—")} · Исключённые домены ${escape(options.excludedDomains.join(", ") || "—")}</p>
 <p>Страниц ${summary.pages} из ${summary.expectedPages} · Ссылок ${summary.links} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
 ${warnings && "<h2>Диагностика</h2><ul>" + warnings + "</ul>"}

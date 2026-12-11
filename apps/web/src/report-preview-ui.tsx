@@ -1,6 +1,10 @@
-import { googleSearchUrl } from "../../../packages/core/src/search-url";
+import {
+  googleSearchUrl,
+  type SearchDateRange,
+} from "../../../packages/core/src/search-url";
 import { useEffect, useState } from "react";
 import { api, messageFor, write } from "./api";
+import { periodLabel } from "./search-period";
 import { Pagination } from "./pagination";
 import { ReportLinks } from "./report-links";
 import { dateLabel, ErrorNotice } from "./security-ui";
@@ -42,6 +46,7 @@ type Preview = {
     summary?: { links: number; unresolved: number; pages: number };
     queries?: { text: string; url?: string; groupId?: string | null }[];
     period?: string;
+    dateRange?: SearchDateRange;
     mode?: string;
     options?: {
       region?: string;
@@ -271,6 +276,9 @@ export function ReportPreview({
           )}
         </>
       )}
+      {science?.dateRange && (
+        <p>Период поиска · {periodLabel(science.period, science.dateRange)}</p>
+      )}
       {report?.content?.summary && (
         <p>
           Страниц {report.content.summary.pages} · Ссылок{" "}
@@ -328,7 +336,11 @@ export function ReportPreview({
                       href={
                         googleSearchUrl(
                           query.text,
-                          { ...science.options, period: science.period },
+                          {
+                            ...science.options,
+                            period: science.period,
+                            dateRange: science.dateRange,
+                          },
                           science.mode === "2captcha_scrape"
                             ? "scrape"
                             : science.options?.searchType,

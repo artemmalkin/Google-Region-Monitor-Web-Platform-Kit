@@ -1,3 +1,5 @@
+import type { SearchDateRange } from "../../../packages/core/src/search-url";
+import { periodLabel } from "./search-period";
 import { useEffect, useState } from "react";
 import { api, messageFor, write } from "./api";
 import { taskLabels } from "./monitoring-ui";
@@ -9,19 +11,12 @@ type Request = {
   status: string;
   keyword?: string;
   period?: string;
+  dateRange?: SearchDateRange;
   createdAt: string;
   canCancel: boolean;
   reportVersion: { id: string; status: string } | null;
 };
 
-const periodLabels: Record<string, string> = {
-  hour: "За час",
-  day: "За день",
-  week: "За неделю",
-  month: "За месяц",
-  year: "За год",
-  all: "За всё время",
-};
 const cancellable = ["QUEUED", "WAITING", "RUNNING", "RETRY_SCHEDULED"];
 
 export function MyRequests({
@@ -93,9 +88,8 @@ export function MyRequests({
                 <strong>{entry.keyword || "Отчёт по запросам профиля"}</strong>
                 <span className="muted">
                   {dateLabel(entry.createdAt)}
-                  {entry.period &&
-                    periodLabels[entry.period] &&
-                    " · " + periodLabels[entry.period]}
+                  {periodLabel(entry.period, entry.dateRange) &&
+                    " · " + periodLabel(entry.period, entry.dateRange)}
                 </span>
               </div>
               <div className="actions">

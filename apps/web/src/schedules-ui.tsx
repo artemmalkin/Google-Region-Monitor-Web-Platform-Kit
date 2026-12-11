@@ -1,35 +1,31 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, messageFor, write } from "./api";
-import { apiLabels, modeLabels, PeriodSelect } from "./monitoring-ui";
+import type { SearchDateRange } from "../../../packages/core/src/search-url";
+import { api, messageFor, write, type ProfileDetail } from "./api";
+import { apiLabels, modeLabels } from "./monitoring-ui";
+import { dailyCron, readRhythm, week, type Rhythm } from "./schedule-ui-rules";
+import { SearchPeriod, readPeriod } from "./search-period";
 import { dateLabel, ErrorNotice, useAction } from "./security-ui";
 
 const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-const zones = new Set([
-  "UTC",
-  "Europe/Moscow",
-  "Europe/Samara",
-  browserZone,
-  ...(Intl.supportedValuesOf?.("timeZone") ?? []),
+const commonZones = new Map([
+  [browserZone, "Ваш часовой пояс"],
+  ["Europe/Moscow", "Москва"],
+  ["Europe/Samara", "Самара"],
+  ["UTC", "UTC"],
 ]);
-function zoneOptions(current: string) {
-  return [...new Set([current, ...zones])].sort().map((zone) => {
-    try {
-      const offset = new Intl.DateTimeFormat("en", {
-        timeZone: zone,
-        timeZoneName: "shortOffset",
-      })
-        .formatToParts(new Date())
-        .find((part) => part.type === "timeZoneName")?.value;
-      return {
-        zone,
-        label: zone.replaceAll("_", " ") + (offset ? " · " + offset : ""),
-      };
-    } catch {
-      return { zone, label: zone };
-    }
-  });
-}
+const otherZones = (Intl.supportedValuesOf?.("timeZone") ?? []).filter(
+  (zone) => !commonZones.has(zone),
+);
 
+type Options = {
+  mode?: string;
+  period?: string;
+  dateRange?: SearchDateRange;
+  maxPages?: number;
+  searchType?: string;
+  withAi?: boolean;
+  groupIds?: string[];
+};
 type Schedule = {
   id: string;
   profileId: string | null;
@@ -47,21 +43,21 @@ type Schedule = {
   lastStartedAt: string | null;
   lastSuccessAt: string | null;
   lastError: string | null;
-  settings: {
-    mode?: string;
-    period?: string;
-    maxPages?: number;
-    searchType?: string;
-    withAi?: boolean;
-    groupIds?: string[];
-  };
+  settings: Options;
 };
 type Choice = { id: string; name: string; profileType: string };
-type ProviderSettings = { searchTypes: string[]; withAi: boolean };
 type ScheduleData = {
   schedules: Schedule[];
   profiles: Choice[];
-  provider: ProviderSettings;
+  provider: { searchTypes: string[]; withAi: boolean };
+};
+
+const rhythms: Record<Rhythm, string> = {
+  daily: "Каждый день",
+  weekdays: "По будням",
+  days: "По выбранным дням",
+  interval: "Через равные интервалы",
+  advanced: "Своё правило Cron",
 };
 
 const errorLabels: Record<string, string> = {
@@ -74,85 +70,260 @@ const errorLabels: Record<string, string> = {
   MISSED_WINDOW: "Пропущено окно запуска",
 };
 
+function showTime(value: string, timeZone: string) {
+  return new Intl.DateTimeFormat("ru", {
+    timeZone,
+    dateStyle: "long",
+    timeStyle: "short",
+  }).format(new Date(value));
+}
+
+function Status({ schedule }: { schedule?: Schedule }) {
+  if (!schedule) return null;
+  return (
+    <details className="schedule-details">
+      <summary>История запусков</summary>
+      <dl className="schedule-times">
+        <div>
+          <dt>Последнее срабатывание</dt>
+          <dd>{schedule.lastRunAt ? dateLabel(schedule.lastRunAt) : "—"}</dd>
+        </div>
+        <div>
+          <dt>Последний старт задачи</dt>
+          <dd>
+            {schedule.lastStartedAt ? dateLabel(schedule.lastStartedAt) : "—"}
+          </dd>
+        </div>
+        <div>
+          <dt>Последний успешный сбор</dt>
+          <dd>
+            {schedule.lastSuccessAt ? dateLabel(schedule.lastSuccessAt) : "—"}
+          </dd>
+        </div>
+        {schedule.lastError && (
+          <div>
+            <dt>Последняя ошибка</dt>
+            <dd>{errorLabels[schedule.lastError] ?? schedule.lastError}</dd>
+          </div>
+        )}
+      </dl>
+    </details>
+  );
+}
+
+function QueryGroups({
+  profileId,
+  selected,
+  onChange,
+}: {
+  profileId: string;
+  selected: string[];
+  onChange(ids: string[]): void;
+}) {
+  const [groups, setGroups] = useState<{ id: string; name: string }[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<ProfileDetail>("profiles/" + encodeURIComponent(profileId), {
+      signal: controller.signal,
+    })
+      .then(({ config }) => {
+        if (!controller.signal.aborted)
+          setGroups(
+            (config.queryGroups ?? []).map(({ id, name }, index) => ({
+              id: id || "group-" + (index + 1),
+              name,
+            })),
+          );
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) setError(messageFor(failure));
+      });
+    return () => controller.abort();
+  }, [profileId]);
+
+  return (
+    <fieldset className="stack compact">
+      <legend>Группы запросов</legend>
+      <ErrorNotice>{error}</ErrorNotice>
+      {!groups && !error && <p role="status">Загружаем группы…</p>}
+      {groups && (
+        <div className="check-list">
+          <label>
+            <input
+              type="checkbox"
+              checked={!selected.length}
+              disabled={!selected.length}
+              onChange={() => onChange([])}
+            />
+            Все группы
+          </label>
+          {groups.map(({ id, name }) => (
+            <label key={id}>
+              <input
+                type="checkbox"
+                checked={selected.includes(id)}
+                onChange={(event) =>
+                  onChange(
+                    event.target.checked
+                      ? [...selected, id]
+                      : selected.filter((item) => item !== id),
+                  )
+                }
+              />
+              {name}
+            </label>
+          ))}
+          {selected
+            .filter((id) => !groups.some((group) => group.id === id))
+            .map((id) => (
+              <label key={id}>
+                <input
+                  type="checkbox"
+                  checked
+                  onChange={() =>
+                    onChange(selected.filter((item) => item !== id))
+                  }
+                />
+                Недоступная группа ({id})
+              </label>
+            ))}
+        </div>
+      )}
+    </fieldset>
+  );
+}
+
 function ScheduleForm({
   profile,
   schedule,
+  global,
   provider,
   onSaved,
 }: {
   profile?: Choice;
   schedule?: Schedule;
-  provider: ProviderSettings;
+  global?: Schedule;
+  provider: ScheduleData["provider"];
   onSaved(result: Schedule): void;
 }) {
   const allowsInherit = profile?.profileType === "STANDARD";
   const [policy, setPolicy] = useState(
-    schedule?.policy ?? (allowsInherit ? "INHERIT" : "DISABLED"),
+    schedule?.policy ??
+      (allowsInherit ? "INHERIT" : profile ? "DISABLED" : "CUSTOM"),
   );
-  const [kind, setKind] = useState(schedule?.kind ?? "INTERVAL");
+  const [initial] = useState(() => readRhythm(schedule));
+  const [rhythm, setRhythm] = useState(initial.rhythm);
+  const [time, setTime] = useState(initial.time);
+  const [days, setDays] = useState(initial.days);
+  const [zone, setZone] = useState(schedule?.timezone ?? browserZone);
   const [mode, setMode] = useState(schedule?.settings.mode ?? "google_api");
   const [searchType, setSearchType] = useState(
-    provider.searchTypes.includes(schedule?.settings.searchType ?? "")
-      ? (schedule?.settings.searchType ?? "web")
-      : provider.searchTypes[0],
+    schedule?.settings.searchType ?? provider.searchTypes[0] ?? "web",
   );
-  const action = useAction();
+  const [selectedGroups, setSelectedGroups] = useState(
+    schedule?.settings.groupIds ?? [],
+  );
   const [notice, setNotice] = useState("");
+  const [validation, setValidation] = useState("");
+  const action = useAction();
+  const custom = policy === "CUSTOM";
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const text = (key: string) => String(data.get(key) ?? "").trim();
+    const windowStart = custom ? text("windowStart") : schedule?.windowStart;
+    const windowEnd = custom ? text("windowEnd") : schedule?.windowEnd;
+    const intervalMins =
+      Number(text("interval")) * Number(text("intervalUnit"));
+    const active = (key: string) => {
+      const value = text(key);
+      return value ? new Date(value + "Z").toISOString() : null;
+    };
+    setNotice("");
+    setValidation("");
+    if (custom && rhythm === "days" && !days.length) {
+      setValidation("Выберите хотя бы один день недели.");
+      return;
+    }
+    if (
+      custom &&
+      rhythm === "interval" &&
+      (intervalMins < 1 || intervalMins > 43200)
+    ) {
+      setValidation("Укажите интервал не больше 30 дней.");
+      return;
+    }
+    if (
+      custom &&
+      (Boolean(windowStart) !== Boolean(windowEnd) ||
+        (windowStart && windowStart === windowEnd))
+    ) {
+      setValidation(
+        "Укажите два разных времени для окна запуска или оставьте оба поля пустыми.",
+      );
+      return;
+    }
+    const activeFrom = custom
+      ? active("activeFrom")
+      : (schedule?.activeFrom ?? null);
+    const activeUntil = custom
+      ? active("activeUntil")
+      : (schedule?.activeUntil ?? null);
+    if (activeFrom && activeUntil && activeFrom >= activeUntil) {
+      setValidation("Окончание расписания должно быть позже начала.");
+      return;
+    }
+    const timing = custom
+      ? rhythm === "interval"
+        ? { kind: "INTERVAL", intervalMins }
+        : {
+            kind: "CRON",
+            cron:
+              rhythm === "advanced"
+                ? text("cron")
+                : dailyCron(rhythm, time, days),
+          }
+      : schedule?.kind === "INTERVAL"
+        ? { kind: "INTERVAL", intervalMins: schedule.intervalMins }
+        : { kind: "CRON", cron: schedule?.cron ?? "0 9 * * *" };
+    const searchPeriod = readPeriod(data);
+    const options = custom
+      ? {
+          ...schedule?.settings,
+          ...searchPeriod,
+          dateRange: searchPeriod.dateRange,
+          mode,
+          maxPages: Number(text("maxPages")),
+          searchType: mode === "2captcha_scrape" ? "web" : searchType,
+          withAi: data.has("withAi"),
+          groupIds:
+            !profile && data.has("legacyGroups")
+              ? text("legacyGroups")
+                  .split(/[\n,]+/)
+                  .map((part) => part.trim())
+                  .filter(Boolean)
+              : selectedGroups,
+        }
+      : (schedule?.settings ?? {});
     void action.run(async () => {
-      const active = (key: string) => {
-        const value = text(key);
-        return value ? new Date(value + "Z").toISOString() : null;
-      };
-      const windowStart =
-        policy === "CUSTOM" ? text("windowStart") : schedule?.windowStart;
-      const windowEnd =
-        policy === "CUSTOM" ? text("windowEnd") : schedule?.windowEnd;
-      const options = {
-        mode,
-        period: text("period") || schedule?.settings.period || "day",
-        maxPages: Number(text("maxPages") || schedule?.settings.maxPages || 1),
-        searchType: text("searchType") || "web",
-        withAi: data.has("withAi"),
-        groupIds: text("groups")
-          .split(/[\n,]+/)
-          .map((part) => part.trim())
-          .filter(Boolean),
-      };
       const result = await write<Schedule>(
         profile
           ? "admin/schedules/profiles/" + encodeURIComponent(profile.id)
           : "admin/schedules/global",
         "PUT",
         {
+          ...timing,
           policy,
-          timezone: text("timezone") || schedule?.timezone || browserZone,
-          kind,
-          ...(kind === "CRON"
-            ? { cron: text("cron") || schedule?.cron || "0 9 * * *" }
-            : {
-                intervalMins: Number(
-                  text("interval") || schedule?.intervalMins || 60,
-                ),
-              }),
+          timezone: zone,
           window:
-            windowStart || windowEnd
+            windowStart && windowEnd
               ? { start: windowStart, end: windowEnd }
               : null,
-          activeFrom:
-            policy === "CUSTOM"
-              ? active("activeFrom")
-              : (schedule?.activeFrom ?? null),
-          activeUntil:
-            policy === "CUSTOM"
-              ? active("activeUntil")
-              : (schedule?.activeUntil ?? null),
-          options:
-            policy === "CUSTOM" ? options : (schedule?.settings ?? options),
+          activeFrom,
+          activeUntil,
+          options,
         },
       );
       onSaved(result);
@@ -160,48 +331,115 @@ function ScheduleForm({
     });
   }
 
+  const next =
+    policy === "INHERIT" && global?.policy === "CUSTOM"
+      ? global
+      : custom
+        ? schedule
+        : undefined;
   return (
-    <form className="panel stack" onSubmit={submit}>
-      <h2>{profile?.name ?? "Глобальное расписание"}</h2>
-      <p>
-        {profile
-          ? "Настройки этого профиля."
-          : "Правило для активных стандартных профилей без отдельного расписания."}
-      </p>
-      <ErrorNotice>{action.error}</ErrorNotice>
-      <label>
-        Режим
-        <select
-          value={policy}
-          onChange={(event) =>
-            setPolicy(event.target.value as Schedule["policy"])
-          }
-        >
-          {allowsInherit && (
-            <option value="INHERIT">Наследовать глобальное</option>
-          )}
-          <option value="DISABLED">Отключено</option>
-          <option value="CUSTOM">
-            {profile ? "Индивидуальное" : "Включено"}
-          </option>
-        </select>
-      </label>
-      {policy === "CUSTOM" && (
+    <form className="panel stack schedule-form" onSubmit={submit}>
+      <div className="schedule-heading">
+        <h2>{profile?.name ?? "Общее расписание"}</h2>
+        <p className="muted">
+          {profile
+            ? "Выберите, когда обновлять общий отчёт этого профиля."
+            : "Действует для активных стандартных профилей, которые используют общее расписание."}
+        </p>
+      </div>
+      <fieldset className="stack compact schedule-step">
+        <legend>Как запускать отчёт</legend>
+        <label>
+          <span className="sr-only">Режим запуска</span>
+          <select
+            aria-label="Режим запуска"
+            value={policy}
+            onChange={(event) =>
+              setPolicy(event.target.value as Schedule["policy"])
+            }
+          >
+            {allowsInherit && (
+              <option value="INHERIT">По общему расписанию</option>
+            )}
+            <option value="CUSTOM">
+              {profile ? "По своему расписанию" : "Запускать автоматически"}
+            </option>
+            <option value="DISABLED">Не запускать автоматически</option>
+          </select>
+        </label>
+        {policy === "INHERIT" && global?.policy !== "CUSTOM" && (
+          <p className="muted">Общее расписание сейчас выключено.</p>
+        )}
+      </fieldset>
+      {custom && (
         <>
-          <div className="field-grid">
-            <label>
-              Повтор
-              <select
-                value={kind}
-                onChange={(event) =>
-                  setKind(event.target.value as Schedule["kind"])
-                }
-              >
-                <option value="INTERVAL">Интервал</option>
-                <option value="CRON">Cron</option>
-              </select>
-            </label>
-            {kind === "CRON" ? (
+          <fieldset className="stack compact schedule-step">
+            <legend>Когда запускать</legend>
+            <div className="field-grid">
+              <label>
+                Повтор
+                <select
+                  aria-label="Повтор"
+                  value={rhythm}
+                  onChange={(event) => setRhythm(event.target.value as Rhythm)}
+                >
+                  {Object.entries(rhythms).map(([id, title]) => (
+                    <option value={id} key={id}>
+                      {title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Часовой пояс
+                <select
+                  aria-label="Часовой пояс"
+                  value={zone}
+                  onChange={(event) => setZone(event.target.value)}
+                >
+                  <optgroup label="Быстрый выбор">
+                    {Array.from(commonZones).map(([id, title]) => (
+                      <option value={id} key={id}>
+                        {title} · {id}
+                      </option>
+                    ))}
+                    {!commonZones.has(zone) && !otherZones.includes(zone) && (
+                      <option value={zone}>{zone}</option>
+                    )}
+                  </optgroup>
+                  <optgroup label="Другие часовые пояса">
+                    {otherZones.map((id) => (
+                      <option key={id} value={id}>
+                        {id.replaceAll("_", " ")}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </label>
+            </div>
+            {rhythm === "interval" ? (
+              <div className="field-grid">
+                <label>
+                  Интервал
+                  <input
+                    name="interval"
+                    type="number"
+                    min={1}
+                    max={43200}
+                    defaultValue={initial.interval}
+                    required
+                  />
+                </label>
+                <label>
+                  Единица времени
+                  <select name="intervalUnit" defaultValue={initial.unit}>
+                    <option value={1}>Минуты</option>
+                    <option value={60}>Часы</option>
+                    <option value={1440}>Дни</option>
+                  </select>
+                </label>
+              </div>
+            ) : rhythm === "advanced" ? (
               <label>
                 Выражение Cron (5 полей)
                 <input
@@ -212,172 +450,190 @@ function ScheduleForm({
                 />
               </label>
             ) : (
-              <label>
-                Интервал, минут
-                <input
-                  name="interval"
-                  type="number"
-                  min={1}
-                  max={43200}
-                  defaultValue={schedule?.intervalMins ?? 60}
-                  required
-                />
-              </label>
-            )}
-            <label>
-              Часовой пояс
-              <select
-                name="timezone"
-                defaultValue={schedule?.timezone ?? browserZone}
-                required
-              >
-                {zoneOptions(schedule?.timezone ?? browserZone).map(
-                  ({ zone, label }) => (
-                    <option key={zone} value={zone}>
-                      {label}
-                    </option>
-                  ),
+              <>
+                <label>
+                  Время запуска
+                  <input
+                    type="time"
+                    value={time}
+                    onChange={(event) => setTime(event.target.value)}
+                    required
+                  />
+                </label>
+                {rhythm === "days" && (
+                  <fieldset className="schedule-weekdays">
+                    <legend>Дни недели</legend>
+                    {week.map(([id, short, title]) => (
+                      <label key={id} title={title}>
+                        <input
+                          type="checkbox"
+                          aria-label={title}
+                          checked={days.includes(id)}
+                          onChange={(event) =>
+                            setDays(
+                              event.target.checked
+                                ? [...days, id]
+                                : days.filter((day) => day !== id),
+                            )
+                          }
+                        />
+                        {short}
+                      </label>
+                    ))}
+                  </fieldset>
                 )}
-              </select>
-            </label>
-            <label>
-              Источник
-              <select
-                value={mode}
-                onChange={(event) => setMode(event.target.value)}
-              >
-                {Object.entries(modeLabels).map(([key, title]) => (
-                  <option key={key} value={key}>
-                    {title}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {mode !== "2captcha_scrape" && (
-              <label>
-                Тип поиска
-                <select
-                  name="searchType"
-                  value={searchType}
-                  onChange={(event) => setSearchType(event.target.value)}
-                >
-                  {provider.searchTypes.map((key) => (
-                    <option value={key} key={key}>
-                      {apiLabels[key]}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              </>
             )}
-            {provider.withAi &&
-              mode !== "2captcha_scrape" &&
-              ["web", "web_news"].includes(searchType) && (
-                <div className="check-list">
-                  <label>
-                    <input
-                      type="checkbox"
-                      name="withAi"
-                      defaultChecked={schedule?.settings.withAi}
-                    />
-                    AI Overview для Web
-                  </label>
-                </div>
-              )}
-            <label>
-              Период результатов
-              <PeriodSelect value={schedule?.settings.period} />
-            </label>
-            <label>
-              Страниц
-              <input
-                name="maxPages"
-                type="number"
-                min={1}
-                max={10}
-                defaultValue={schedule?.settings.maxPages ?? 1}
-                required
-              />
-            </label>
-          </div>
-          <fieldset className="field-grid">
-            <legend>Окно запуска по местному времени</legend>
-            <label>
-              С
-              <input
-                name="windowStart"
-                type="time"
-                defaultValue={schedule?.windowStart ?? ""}
-              />
-            </label>
-            <label>
-              До
-              <input
-                name="windowEnd"
-                type="time"
-                defaultValue={schedule?.windowEnd ?? ""}
-              />
-            </label>
           </fieldset>
-          <fieldset className="field-grid">
-            <legend>Срок действия, UTC</legend>
-            <label>
-              Начало
-              <input
-                name="activeFrom"
-                type="datetime-local"
-                defaultValue={schedule?.activeFrom?.slice(0, 16) ?? ""}
-              />
-            </label>
-            <label>
-              Окончание
-              <input
-                name="activeUntil"
-                type="datetime-local"
-                defaultValue={schedule?.activeUntil?.slice(0, 16) ?? ""}
-              />
-            </label>
-          </fieldset>
-          <label>
-            ID групп запросов (необязательно)
-            <textarea
-              name="groups"
-              defaultValue={schedule?.settings.groupIds?.join("\n") ?? ""}
+          <fieldset className="stack compact schedule-step">
+            <legend>Что искать</legend>
+            <SearchPeriod
+              value={schedule?.settings.period}
+              dates={schedule?.settings.dateRange}
             />
-          </label>
+          </fieldset>
+          <details className="schedule-details">
+            <summary>Дополнительные настройки</summary>
+            <div className="stack">
+              <div className="field-grid">
+                <label>
+                  Источник
+                  <select
+                    aria-label="Источник"
+                    value={mode}
+                    onChange={(event) => setMode(event.target.value)}
+                  >
+                    {Object.entries(modeLabels).map(([id, title]) => (
+                      <option key={id} value={id}>
+                        {title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {mode !== "2captcha_scrape" && (
+                  <label>
+                    Тип поиска
+                    <select
+                      aria-label="Тип поиска"
+                      value={searchType}
+                      onChange={(event) => setSearchType(event.target.value)}
+                    >
+                      {!provider.searchTypes.includes(searchType) && (
+                        <option value={searchType}>
+                          {apiLabels[searchType] ?? searchType} · недоступен
+                        </option>
+                      )}
+                      {provider.searchTypes.map((id) => (
+                        <option value={id} key={id}>
+                          {apiLabels[id]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label>
+                  Страниц на запрос
+                  <input
+                    name="maxPages"
+                    type="number"
+                    min={1}
+                    max={10}
+                    defaultValue={schedule?.settings.maxPages ?? 1}
+                    required
+                  />
+                </label>
+              </div>
+              {provider.withAi &&
+                mode !== "2captcha_scrape" &&
+                ["web", "web_news"].includes(searchType) && (
+                  <div className="check-list">
+                    <label>
+                      <input
+                        type="checkbox"
+                        name="withAi"
+                        defaultChecked={schedule?.settings.withAi}
+                      />
+                      Включить AI Overview для Web
+                    </label>
+                  </div>
+                )}
+              {profile ? (
+                <QueryGroups
+                  profileId={profile.id}
+                  selected={selectedGroups}
+                  onChange={setSelectedGroups}
+                />
+              ) : (
+                (schedule?.settings.groupIds?.length ?? 0) > 0 && (
+                  <label>
+                    Ограничение по группам запросов (ID)
+                    <textarea
+                      name="legacyGroups"
+                      defaultValue={selectedGroups.join("\n")}
+                    />
+                  </label>
+                )
+              )}
+              <fieldset className="field-grid">
+                <legend>
+                  Разрешённое время запуска (в выбранном часовом поясе)
+                </legend>
+                <label>
+                  С
+                  <input
+                    name="windowStart"
+                    type="time"
+                    defaultValue={schedule?.windowStart ?? ""}
+                  />
+                </label>
+                <label>
+                  До
+                  <input
+                    name="windowEnd"
+                    type="time"
+                    defaultValue={schedule?.windowEnd ?? ""}
+                  />
+                </label>
+              </fieldset>
+              <fieldset className="field-grid">
+                <legend>Срок действия, UTC</legend>
+                <label>
+                  Начало
+                  <input
+                    name="activeFrom"
+                    type="datetime-local"
+                    defaultValue={schedule?.activeFrom?.slice(0, 16) ?? ""}
+                  />
+                </label>
+                <label>
+                  Окончание
+                  <input
+                    name="activeUntil"
+                    type="datetime-local"
+                    defaultValue={schedule?.activeUntil?.slice(0, 16) ?? ""}
+                  />
+                </label>
+              </fieldset>
+            </div>
+          </details>
         </>
       )}
-      <button disabled={action.busy}>Сохранить расписание</button>
-      <p role="status">{notice}</p>
-      {schedule && (
-        <dl className="schedule-times">
-          <div>
-            <dt>Следующий запуск</dt>
-            <dd>{schedule.nextRunAt ? dateLabel(schedule.nextRunAt) : "—"}</dd>
-          </div>
-          <div>
-            <dt>Последнее срабатывание</dt>
-            <dd>{schedule.lastRunAt ? dateLabel(schedule.lastRunAt) : "—"}</dd>
-          </div>
-          <div>
-            <dt>Последний старт задачи</dt>
-            <dd>
-              {schedule.lastStartedAt ? dateLabel(schedule.lastStartedAt) : "—"}
-            </dd>
-          </div>
-          <div>
-            <dt>Последний успешный сбор</dt>
-            <dd>
-              {schedule.lastSuccessAt ? dateLabel(schedule.lastSuccessAt) : "—"}
-            </dd>
-          </div>
-          {schedule.lastError && (
-            <div>
-              <dt>Последняя ошибка</dt>
-              <dd>{errorLabels[schedule.lastError] ?? schedule.lastError}</dd>
-            </div>
-          )}
-        </dl>
+      <ErrorNotice>{validation || action.error}</ErrorNotice>
+      <div className="actions schedule-save">
+        <button disabled={action.busy}>Сохранить расписание</button>
+        {next?.nextRunAt && (
+          <p className="muted">
+            Следующий сохранённый запуск:{" "}
+            {showTime(next.nextRunAt, next.timezone)} · {next.timezone}
+          </p>
+        )}
+      </div>
+      {notice && (
+        <p role="status" className="success">
+          {notice}
+        </p>
       )}
+      <Status schedule={schedule} />
     </form>
   );
 }
@@ -391,7 +647,12 @@ export function Schedules() {
   useEffect(() => {
     const controller = new AbortController();
     void api<ScheduleData>("admin/schedules", { signal: controller.signal })
-      .then(setData)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setData(result);
+          setError("");
+        }
+      })
       .catch((failure) => {
         if (!controller.signal.aborted) setError(messageFor(failure));
       });
@@ -399,57 +660,60 @@ export function Schedules() {
   }, [attempt]);
 
   const profile = data?.profiles.find((item) => item.id === selected);
-  const items = data?.schedules ?? [];
-  const schedule = items.find(
+  const schedule = data?.schedules.find(
     (item) => item.profileId === (profile?.id ?? null),
   );
   return (
-    <main className="catalog">
+    <main className="catalog schedule-page">
       <div className="page-heading">
         <h1>Расписания</h1>
         <button
           className="outline"
-          onClick={() => {
-            setError("");
-            setAttempt((v) => v + 1);
-          }}
+          type="button"
+          onClick={() => setAttempt((value) => value + 1)}
         >
           Обновить
         </button>
       </div>
       <ErrorNotice>{error}</ErrorNotice>
+      {!data && !error && <p role="status">Загружаем расписания…</p>}
       {data && (
-        <div className="manage-grid">
-          <section className="panel stack">
-            <label>
-              Расписание профиля
-              <select
-                value={selected}
-                onChange={(event) => setSelected(event.target.value)}
-              >
-                <option value="">Глобальное</option>
-                {data.profiles.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </section>
+        <div className="stack">
+          <label className="panel schedule-target">
+            Какое расписание настроить
+            <select
+              aria-label="Какое расписание настроить"
+              value={selected}
+              onChange={(event) => setSelected(event.target.value)}
+            >
+              <option value="">Общее расписание</option>
+              {data.profiles.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <ScheduleForm
-            key={selected}
+            key={selected + "." + attempt}
             profile={profile}
             schedule={schedule}
+            global={data.schedules.find((item) => !item.profileId)}
             provider={data.provider}
-            onSaved={(result) => {
-              setData({
-                ...data,
-                schedules: [
-                  ...items.filter((item) => item.id !== result.id),
-                  result,
-                ],
-              });
-            }}
+            onSaved={(result) =>
+              setData(
+                (current) =>
+                  current && {
+                    ...current,
+                    schedules: [
+                      ...current.schedules.filter(
+                        (item) => item.id !== result.id,
+                      ),
+                      result,
+                    ],
+                  },
+              )
+            }
           />
         </div>
       )}

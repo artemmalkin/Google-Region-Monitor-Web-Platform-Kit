@@ -1,3 +1,5 @@
+export type SearchDateRange = { from: string; to: string };
+
 export const google = "https://www.google.com";
 const periods = {
   hour: "h",
@@ -50,6 +52,7 @@ export function googleSearchUrl(
     resultLangs?: string | string[];
     resultLanguageFilter?: string;
     period?: string;
+    dateRange?: SearchDateRange;
   },
   source: string = "web",
 ) {
@@ -68,6 +71,17 @@ export function googleSearchUrl(
   const period = periods[config.period as keyof typeof periods];
   if (typeof period === "string" && period)
     url.searchParams.set("tbs", "qdr:" + period);
+  if (config.period === "custom" && config.dateRange) {
+    const { from, to } = config.dateRange;
+    const googleDate = (value: string) => {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+      return match && `${Number(match[2])}/${Number(match[3])}/${match[1]}`;
+    };
+    const first = googleDate(from);
+    const last = googleDate(to);
+    if (first && last && from <= to)
+      url.searchParams.set("tbs", `cdr:1,cd_min:${first},cd_max:${last}`);
+  }
   if (source === "scrape") url.searchParams.set("filter", "0");
   if (source === "news" || source === "ai_mode")
     url.searchParams.set("udm", source === "news" ? "12" : "50");

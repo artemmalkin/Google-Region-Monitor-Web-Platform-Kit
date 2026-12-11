@@ -17,6 +17,11 @@ import {
   compileReport,
   renderReport,
 } from "../packages/core/src/collection/report";
+import {
+  generationOptions,
+  normalizedOptions,
+  prepareGeneration,
+} from "../packages/core/src/generation";
 import { twoCaptchaProvider } from "../packages/core/src/collection/provider";
 
 const query = { text: "news site:example.com", groupId: "news" };
@@ -35,6 +40,57 @@ const config = collectionRequest.parse({
 const plan = collectionPlan(config, 10)!;
 const page = (link: string, title = "Readable headline") =>
   `<!doctype html><main id="search"><div class="g"><a href="${link}"><h3>${title}</h3></a><p class="VwiC3b">Report snippet</p></div></main>`;
+
+test("calendar dates reach each provider request and the report search link", () => {
+  const dateRange = { from: "2024-02-29", to: "2024-03-03" };
+  const input = {
+    ...generationOptions.parse({ mode: "combined", searchType: "web_news" }),
+    period: "custom",
+    dateRange,
+  };
+  const options = normalizedOptions(generationOptions.parse(input));
+  const request = collectionRequest.parse(
+    prepareGeneration({ queries: [query.text] }, options),
+  );
+  const planned = collectionPlan(request, 10);
+  assert.ok(planned?.length);
+  for (const operation of planned) {
+    const url = new URL(providerRequest(operation).url);
+    assert.equal(
+      url.searchParams.get("tbs"),
+      "cdr:1,cd_min:2/29/2024,cd_max:3/3/2024",
+    );
+  }
+  const report = compileReport("Профиль", request, [], new Date());
+  assert.deepEqual(report.content.dateRange, dateRange);
+  assert.match(renderReport(report.content), /2024-02-29 — 2024-03-03/);
+  assert.equal(
+    new URL(report.content.queries[0].url).searchParams.get("tbs"),
+    "cdr:1,cd_min:2/29/2024,cd_max:3/3/2024",
+  );
+  assert.equal(
+    generationOptions.safeParse({ period: "custom" }).success,
+    false,
+  );
+  assert.equal(
+    generationOptions.safeParse({
+      ...input,
+      dateRange: { from: "2026-02-29", to: "2026-03-01" },
+    }).success,
+    false,
+  );
+  assert.equal(
+    generationOptions.safeParse({
+      ...input,
+      dateRange: { from: dateRange.to, to: dateRange.from },
+    }).success,
+    false,
+  );
+  assert.equal(
+    generationOptions.safeParse({ ...input, period: "day" }).success,
+    false,
+  );
+});
 
 test("collector plans distinct Web, News and Scrape operations from the immutable profile data", () => {
   assert.deepEqual(

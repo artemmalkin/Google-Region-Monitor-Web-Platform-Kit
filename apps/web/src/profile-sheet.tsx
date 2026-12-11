@@ -1,10 +1,17 @@
+import { googleSearchUrl } from "../../../packages/core/src/search-url";
+import { countryName, languageName } from "./profile-choices";
 import type { ProfileDetail } from "./api";
 
 export function ProfileSheet({ profile }: { profile: ProfileDetail }) {
   const { config } = profile;
-  const resultLangs = Array.isArray(config.resultLangs)
-    ? config.resultLangs.join(", ")
-    : config.resultLangs;
+  const resultLangs = (
+    Array.isArray(config.resultLangs)
+      ? config.resultLangs
+      : (config.resultLangs ?? "").split(/[,;|\s]+/)
+  )
+    .filter(Boolean)
+    .map(languageName)
+    .join(", ");
   const queryGroups = config.queryGroups?.length
     ? config.queryGroups
     : [{ name: "Запросы", queries: config.queries ?? [] }];
@@ -18,11 +25,13 @@ export function ProfileSheet({ profile }: { profile: ProfileDetail }) {
       <dl>
         <div>
           <dt>Регион</dt>
-          <dd>{config.region || "—"}</dd>
+          <dd>{countryName(config.region) || "—"}</dd>
         </div>
         <div>
           <dt>Язык интерфейса</dt>
-          <dd>{config.interfaceLang || "—"}</dd>
+          <dd>
+            {config.interfaceLang ? languageName(config.interfaceLang) : "—"}
+          </dd>
         </div>
         <div>
           <dt>Языки результатов</dt>
@@ -37,7 +46,15 @@ export function ProfileSheet({ profile }: { profile: ProfileDetail }) {
           </summary>
           <ul>
             {group.queries.map((query, queryIndex) => (
-              <li key={queryIndex}>{query}</li>
+              <li key={queryIndex}>
+                <a
+                  href={googleSearchUrl(query, config).href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {query}
+                </a>
+              </li>
             ))}
           </ul>
         </details>

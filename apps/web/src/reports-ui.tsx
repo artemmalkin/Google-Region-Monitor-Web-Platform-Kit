@@ -276,7 +276,13 @@ function ProfileWorkspace({
   profile: Profile;
   onChanged(profile: Profile): void;
 }) {
-  const [detail, setDetail] = useState<ProfileDetail>();
+  const [loadedDetail, setDetail] = useState<ProfileDetail>();
+  const detail =
+    loadedDetail?.revision === profile.revision &&
+    loadedDetail.visibility === profile.visibility &&
+    loadedDetail.isActive === profile.isActive
+      ? loadedDetail
+      : undefined;
   const [latest, setLatest] = useState<Latest | null>();
   const [version, setVersion] = useState<{ id: string; personal: boolean }>();
   const [view, setView] = useState<"overview" | "requests">("overview");
@@ -333,6 +339,7 @@ function ProfileWorkspace({
   function changeView(next: "overview" | "requests") {
     setVersion(undefined);
     setView(next);
+    setEditing(false);
     window.scrollTo(0, 0);
   }
 
@@ -383,7 +390,21 @@ function ProfileWorkspace({
         )}
       </nav>
       <ErrorNotice>{error}</ErrorNotice>
-      {version ? (
+      {editing && detail?.canEdit ? (
+        <ProfileEditor
+          key={detail.revision}
+          profile={detail}
+          onCancel={() => {
+            setEditing(false);
+            window.scrollTo(0, 0);
+          }}
+          onChanged={(updated) => {
+            onChanged(updated);
+            setEditing(false);
+            setRefresh((previous) => previous + 1);
+          }}
+        />
+      ) : version ? (
         <>
           <button className="outline" onClick={() => setVersion(undefined)}>
             {version.personal ? "К моим запросам" : "К настройкам профиля"}
@@ -496,28 +517,15 @@ function ProfileWorkspace({
               <>
                 <ProfileSheet profile={detail} />
                 {detail.canEdit && (
-                  <>
-                    <button
-                      className="outline"
-                      aria-expanded={editing}
-                      onClick={() => setEditing(!editing)}
-                    >
-                      {editing
-                        ? "Закрыть редактирование"
-                        : "Изменить настройки профиля"}
-                    </button>
-                    {editing && (
-                      <ProfileEditor
-                        key={detail.revision}
-                        profile={detail}
-                        onChanged={(updated) => {
-                          onChanged(updated);
-                          setEditing(false);
-                          setRefresh((previous) => previous + 1);
-                        }}
-                      />
-                    )}
-                  </>
+                  <button
+                    className="outline"
+                    onClick={() => {
+                      setEditing(true);
+                      window.scrollTo(0, 0);
+                    }}
+                  >
+                    Изменить настройки профиля
+                  </button>
                 )}
               </>
             ) : (

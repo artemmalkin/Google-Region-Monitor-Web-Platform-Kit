@@ -16,6 +16,7 @@
 - [Ежедневные отчёты DOCX и проверка обработанных ссылок](deployment/08_DAILY_DOCX_RU.md)
 - [Подключение расширения, отмена загрузок и уведомления](deployment/09_WORKSPACE_RU.md)
 - [Рабочее окно «Отчёты»](deployment/10_REPORTS_DESK_RU.md)
+- [Редактирование профиля, расписания и даты поиска](deployment/11_PROFILE_AND_SCHEDULE_RU.md)
 
 ## Запуск на Windows и Linux
 

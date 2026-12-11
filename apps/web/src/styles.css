@@ -816,7 +816,7 @@ button.outline[aria-pressed="true"] {
   .workspace-bar .workspace-nav button {
     flex: 0 0 auto;
   }
-  .workspace-account span {
+  .workspace-account > span {
     display: none;
   }
 }
@@ -1186,4 +1186,126 @@ button.outline[aria-pressed="true"] {
     height: calc(100dvh - 4.65rem);
     grid-template-rows: auto auto minmax(0, 1fr) auto;
   }
+}
+
+.workspace-notices {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+}
+.workspace-frame .workspace-notices[aria-current="page"] {
+  background: #e6f4ee;
+}
+.workspace-notices .notice-count {
+  background: #b6323e;
+  color: #fff;
+}
+.search-dates {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+.search-dates input {
+  min-width: 0;
+  width: 100%;
+}
+.picked-languages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.picked-languages button {
+  min-height: 2rem;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.82rem;
+}
+@media (max-width: 670px) {
+  .workspace-notices-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+  .workspace-notices {
+    padding-inline: 0.5rem;
+  }
+  .workspace-brand .brand {
+    max-width: 8rem;
+  }
+}
+
+.profile-editor-wide {
+  width: 100%;
+}
+.profile-editor-wide > .page-heading {
+  margin-bottom: 0.15rem;
+}
+.profile-config-form .field-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: start;
+}
+.profile-config-form .profile-save {
+  border-top: 1px solid var(--line);
+  padding-top: 0.9rem;
+}
+.profile-config-form details summary,
+.profile-editor-wide details summary {
+  cursor: pointer;
+}
+.profile-config-form textarea {
+  min-height: 5rem;
+  resize: vertical;
+}
+.profile-query-links {
+  max-height: 15rem;
+  overflow: auto;
+}
+
+.schedule-page {
+  max-width: 62rem;
+}
+.schedule-form {
+  gap: 1.15rem;
+}
+.schedule-target,
+.schedule-form .schedule-heading {
+  display: grid;
+  gap: 0.55rem;
+}
+.schedule-step {
+  padding: 0.8rem 1rem 1rem;
+}
+.schedule-step legend,
+.schedule-details summary {
+  font-weight: 650;
+}
+.schedule-details summary {
+  cursor: pointer;
+}
+.schedule-details[open] > .stack {
+  margin-top: 0.8rem;
+}
+.schedule-weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.45rem;
+}
+.schedule-weekdays label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.4rem;
+}
+.schedule-weekdays input {
+  min-height: 0;
+  accent-color: var(--accent);
+}
+.schedule-save {
+  align-items: center;
 }

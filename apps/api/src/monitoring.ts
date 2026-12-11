@@ -31,7 +31,10 @@ import {
   recordAudit,
 } from "../../../packages/core/src/access";
 import {
+  generationInput,
   generationOptions,
+  searchDatesSchema,
+  validSearchPeriod,
   GenerationError,
   hashGeneration,
   normalizedOptions,
@@ -178,13 +181,14 @@ async function submitProfile(
   }
 }
 
-const quickQueryBody = generationOptions
+const quickQueryBody = generationInput
   .omit({ groupIds: true, queryIndexes: true, forceRefresh: true })
   .extend({
     query: z.string().trim().min(1).max(2048),
-  });
+  })
+  .refine(validSearchPeriod, { path: ["dateRange"] });
 
-const storedOptions = z.object(generationOptions.shape);
+const storedOptions = z.object(generationInput.shape);
 
 const storedLaunch = storedOptions.extend({
   queries: z.array(z.object({ text: z.string() })).optional(),
@@ -201,6 +205,7 @@ function launchDefaults(config: unknown) {
   return {
     mode: data.mode,
     period: data.period,
+    dateRange: data.dateRange,
     queries: data.queries,
     options: {
       region: data.region,
@@ -393,6 +398,7 @@ export class MonitoringService {
     });
     const details = z.object({
       period: z.string().optional(),
+      dateRange: searchDatesSchema.optional(),
       queries: z.array(z.object({ text: z.string() })).optional(),
     });
     const page = pageResult(tasks, offset);
@@ -407,6 +413,7 @@ export class MonitoringService {
           keyword:
             task.type === "CUSTOM_QUERY" ? data?.queries?.[0]?.text : undefined,
           period: data?.period,
+          dateRange: data?.dateRange,
           reportVersion: task.reportVersion,
           canCancel: cancellationAllowed(access, user, task),
         };
@@ -501,7 +508,7 @@ export class MonitoringService {
       )
         throw new ConflictException();
       const options = normalizedOptions(
-        input(storedOptions, task.requestConfig),
+        input(storedOptions.refine(validSearchPeriod), task.requestConfig),
       );
       this.checkProvider(options);
       if (!personalReportTypes.includes(task.type))

@@ -280,14 +280,6 @@ function Workspace({
               >
                 <span className="workspace-hamburger" aria-hidden="true" />
                 Меню
-                {unread > 0 && (
-                  <span
-                    className="notice-count"
-                    aria-label={"Непрочитанных — " + unread}
-                  >
-                    {unread > 99 ? "99+" : unread}
-                  </span>
-                )}
               </button>
               <nav
                 id="workspace-menu"
@@ -396,6 +388,39 @@ function Workspace({
             <Brand />
           </div>
           <div className="actions workspace-account">
+            {access && (
+              <button
+                type="button"
+                className="outline workspace-notices"
+                aria-current={current === "notifications" ? "page" : undefined}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setPage("notifications");
+                }}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M18 8a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8M10 20a2 2 0 0 0 4 0" />
+                </svg>
+                <span className="workspace-notices-label">Уведомления</span>
+                <span
+                  aria-live="polite"
+                  className={unread ? "notice-count" : "sr-only"}
+                >
+                  <span className="sr-only">Непрочитанных: </span>
+                  {unread > 99 ? "99+" : unread}
+                </span>
+              </button>
+            )}
             <span>{account.displayName}</span>
             <button
               className="secondary"

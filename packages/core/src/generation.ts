@@ -14,13 +14,28 @@ const language = z
   .regex(/^(?:[A-Za-z]{2}(?:-[A-Za-z0-9]{2,8})*)?$/);
 const domains = z.array(z.string().trim().min(1).max(253)).max(250);
 
-export const generationOptions = z.strictObject({
+export const searchDatesSchema = z.strictObject({
+  from: z.iso.date(),
+  to: z.iso.date(),
+});
+
+export function validSearchPeriod(value: {
+  period: string;
+  dateRange?: z.infer<typeof searchDatesSchema>;
+}) {
+  return value.period === "custom"
+    ? !!value.dateRange && value.dateRange.from <= value.dateRange.to
+    : !value.dateRange;
+}
+
+export const generationInput = z.strictObject({
   mode: z.enum(collectionModes).default("google_api"),
   searchType: z.enum(apiTypes).default("web"),
   withAi: z.boolean().default(false),
   period: z
-    .enum(["hour", "day", "week", "month", "year", "all"])
+    .enum(["hour", "day", "week", "month", "year", "all", "custom"])
     .default("day"),
+  dateRange: searchDatesSchema.optional(),
   maxPages: z.number().int().min(1).max(10).default(1),
   groupIds: z.array(z.string().min(1).max(100)).max(100).default([]),
   queryIndexes: z
@@ -45,6 +60,11 @@ export const generationOptions = z.strictObject({
   forceRefresh: z.boolean().default(false),
 });
 
+export const generationOptions = generationInput.refine(validSearchPeriod, {
+  path: ["dateRange"],
+  message: "Select an ordered date range for a custom period",
+});
+
 export function normalizedOptions(input: z.infer<typeof generationOptions>) {
   const searchType =
     input.mode === "2captcha_scrape" ? "web" : input.searchType;
@@ -56,6 +76,7 @@ export function normalizedOptions(input: z.infer<typeof generationOptions>) {
       ["web", "web_news"].includes(searchType) &&
       input.withAi,
     period: input.period,
+    ...(input.dateRange && { dateRange: input.dateRange }),
     maxPages: input.maxPages,
     groupIds: [...new Set(input.groupIds)].sort(),
     ...(input.queryIndexes && {
