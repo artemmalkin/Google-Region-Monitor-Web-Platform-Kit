@@ -96,7 +96,12 @@ export const defaultGroupKeys: Record<string, PermissionKey[]> = {
       key !== "admin.groups.manage" && key !== "admin.permissions.manage",
   ),
   Premium: [...personalProfileKeys, ...premiumKeys],
-  Standard: personalProfileKeys,
+  Standard: [
+    ...personalProfileKeys,
+    "reports.generate_custom_query",
+    "collection.mode.google_api",
+    "collection.google_api_type.web",
+  ],
 };
 
 export async function identityLock(tx: Prisma.TransactionClient) {

@@ -25,6 +25,8 @@ function articlePreference() {
 type Preview = {
   cursor: string;
   live?: boolean;
+  profileName?: string;
+  personal?: boolean;
   canExport?: boolean;
   marks?: (Mark | null)[];
   pageInfo?: { total: number; page: number; size: number };
@@ -234,6 +236,12 @@ export function ReportPreview({
   return (
     <section className="panel stack">
       <h2>{title}</h2>
+      {report?.profileName && (
+        <p className="report-profile-label">
+          <strong>Профиль «{report.profileName}»</strong>
+          {report.personal === true ? " · Личный отчёт" : " · Общий отчёт"}
+        </p>
+      )}
       <ErrorNotice>{error || actionError}</ErrorNotice>
       {!report && !error && <p role="status">Загружаем отчёт…</p>}
       {report?.cursor === "empty" && <p>Результат пока недоступен.</p>}

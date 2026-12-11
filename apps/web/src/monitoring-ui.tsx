@@ -54,11 +54,6 @@ type Version = {
   generatedAt: string;
   hasHtml: boolean;
 };
-type Reports = {
-  latest: (Omit<Version, "status"> & { summary?: unknown }) | null;
-  versions: Version[];
-  nextOffset?: number | null;
-};
 type Submitted = { taskId: string; status: string; deduplicated: boolean };
 
 export type LaunchDefaults = {
@@ -78,23 +73,19 @@ export type LaunchDefaults = {
 };
 export function ProfileMonitoring({
   profile,
-  onTasks,
-  generationOnly = false,
+  shared = false,
   initial,
+  onSubmitted,
 }: {
-  generationOnly?: boolean;
+  shared?: boolean;
   initial?: LaunchDefaults;
   profile: ProfileDetail;
-  onTasks(): void;
+  onSubmitted?(): void;
 }) {
   const panel = profile.monitoring;
-  const [versionOffset, setVersionOffset] = useState(0);
-  const [reports, setReports] = useState<Reports>();
-  const [loadError, setLoadError] = useState("");
-  const [kind, setKind] = useState(
-    !panel.canGenerate && panel.canQuickSearch ? "quick" : "personal",
-  );
-  const quick = kind === "quick";
+  const [submitted, setSubmitted] = useState<Submitted>();
+  const [kind, setKind] = useState(panel.canQuickSearch ? "quick" : "personal");
+  const quick = kind === "quick" && !shared;
   const config = profile.config;
   let queryIndex = 0;
   const queryGroups = (
@@ -145,7 +136,6 @@ export function ProfileMonitoring({
       query: String(data.get("query") ?? "").trim(),
     });
   }
-  const [submitted, setSubmitted] = useState<Submitted>();
   const validModes = panel.modes.filter(
     (mode) => mode === "2captcha_scrape" || panel.searchTypes.length > 0,
   );
@@ -164,19 +154,6 @@ export function ProfileMonitoring({
     undefined,
   );
   const path = "profiles/" + encodeURIComponent(profile.id);
-
-  useEffect(() => {
-    if (!panel.canReadReports || generationOnly) return;
-    const controller = new AbortController();
-    void api<Reports>(path + "/report?offset=" + versionOffset, {
-      signal: controller.signal,
-    })
-      .then(setReports)
-      .catch((failure) => {
-        if (!controller.signal.aborted) setLoadError(messageFor(failure));
-      });
-    return () => controller.abort();
-  }, [path, panel.canReadReports, versionOffset, generationOnly]);
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -203,7 +180,7 @@ export function ProfileMonitoring({
       },
       ...(quick
         ? { query: fields.get("query") }
-        : { queryIndexes: [...selected], forceRefresh: kind === "global" }),
+        : { queryIndexes: [...selected], forceRefresh: shared }),
     });
     if (nextRequest.current?.payload !== payload)
       nextRequest.current = { payload, key: crypto.randomUUID() };
@@ -222,57 +199,33 @@ export function ProfileMonitoring({
       );
       setSubmitted(result);
       nextRequest.current = undefined;
+      onSubmitted?.();
     });
   }
 
-  if (!panel.canReadReports && !panel.canGenerate && !panel.canQuickSearch)
-    return null;
+  const available =
+    validModes.length > 0 &&
+    (shared
+      ? panel.canGenerate &&
+        panel.canForceRefresh &&
+        profile.visibility === "SHARED"
+      : panel.canGenerate || panel.canQuickSearch);
+  if (!available) return null;
   return (
-    <section className="sheet stack" aria-label="Отчёты и генерация">
-      {!generationOnly && <h2>Отчёты</h2>}
-      <ErrorNotice>{loadError || action.error}</ErrorNotice>
-      {!generationOnly && panel.canReadReports && reports && (
-        <>
-          {reports.latest ? (
-            <p>
-              Последняя успешная версия — {reports.latest.version} ·{" "}
-              {dateLabel(reports.latest.generatedAt)}
-            </p>
-          ) : (
-            <p>У этого профиля пока нет успешного отчёта.</p>
-          )}
-          {reports.versions.length > 0 && (
-            <ul className="record-list">
-              {reports.versions.map((entry) => (
-                <li key={entry.id}>
-                  <strong>
-                    Версия {entry.version} · {reportLabels[entry.status]}
-                  </strong>
-                  <time dateTime={entry.generatedAt}>
-                    {dateLabel(entry.generatedAt)}
-                  </time>
-                  <ReportLinks
-                    id={entry.id}
-                    hasHtml={entry.hasHtml}
-                    canExport={panel.canExport}
-                    status={entry.status}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-          <Pagination
-            offset={versionOffset}
-            nextOffset={reports.nextOffset ?? null}
-            onChange={setVersionOffset}
-          />
-        </>
-      )}
-      {(panel.canGenerate || panel.canQuickSearch) && validModes.length > 0 && (
-        <form className="stack" onSubmit={submit} onChange={showLinks}>
-          <h3>Запустить отчёт</h3>
+    <section className="panel stack report-launch">
+      <ErrorNotice>{action.error}</ErrorNotice>
+      <form className="stack" onSubmit={submit} onChange={showLinks}>
+        <h2>
+          {shared ? "Обновление общего отчёта" : "Отчёт по моему запросу"}
+        </h2>
+        <p className="muted">
+          {shared
+            ? "После завершения новый отчёт станет доступен всем, у кого есть доступ к профилю."
+            : "Статус и результат появятся в разделе «Мои запросы» этого профиля."}
+        </p>
+        {!shared && panel.canGenerate && panel.canQuickSearch && (
           <label>
-            Тип запуска
+            Тип запроса
             <select
               value={kind}
               onChange={(event) => {
@@ -281,52 +234,50 @@ export function ProfileMonitoring({
                 setSubmitted(undefined);
               }}
             >
-              {panel.canGenerate && (
-                <option value="personal">Мой отчёт по профилю</option>
-              )}
-              {panel.canQuickSearch && (
-                <option value="quick">Мой новый запрос</option>
-              )}
-              {panel.canGenerate &&
-                panel.canForceRefresh &&
-                profile.visibility === "SHARED" && (
-                  <option value="global">Обновить общий отчёт для всех</option>
-                )}
+              <option value="quick">Своё ключевое слово</option>
+              <option value="personal">Выбрать запросы профиля</option>
             </select>
           </label>
-          {kind === "global" ? (
-            <p>
-              Результат появится во вкладке «Отчёты» у пользователей с доступом
-              к профилю.
-            </p>
-          ) : (
-            <p>
-              Результат появится во вкладке «Мои отчёты». Его также смогут
-              открыть пользователи с правом просмотра чужих отчётов.
-            </p>
-          )}
-          {quick && (
-            <>
-              <label>
-                Поисковый запрос
-                <textarea name="query" maxLength={2048} required />
-              </label>
-              {previewFields.query && (
-                <a
-                  href={manualUrl(previewFields.query)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Проверить запрос в Google
-                </a>
-              )}
-            </>
-          )}
-          <p className="muted">
-            {panel.collectorEnabled
-              ? "Worker возьмёт задание из очереди."
-              : "Задание останется в очереди до включения сбора."}
-          </p>
+        )}
+        {quick && (
+          <>
+            <label>
+              Ключевое слово или фраза
+              <textarea name="query" rows={2} maxLength={2048} required />
+            </label>
+            {previewFields.query && (
+              <a
+                href={manualUrl(previewFields.query)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Проверить запрос в Google
+              </a>
+            )}
+          </>
+        )}
+        <p className="muted">
+          {panel.collectorEnabled
+            ? "Worker возьмёт задание из очереди."
+            : "Задание останется в очереди до включения сбора."}
+        </p>
+        <div className="field-grid">
+          <label>
+            Период поиска
+            <PeriodSelect value={initial?.period} />
+          </label>
+          <label>
+            Языки результатов
+            <input
+              name="resultLangs"
+              defaultValue={previewFields.resultLangs}
+              placeholder="ru, en"
+              maxLength={2000}
+            />
+          </label>
+        </div>
+        <details>
+          <summary>Параметры поиска</summary>
           <div className="field-grid">
             <label>
               Источник
@@ -359,10 +310,6 @@ export function ProfileMonitoring({
               </label>
             )}
             <label>
-              Период
-              <PeriodSelect value={initial?.period} />
-            </label>
-            <label>
               Страниц
               <input
                 name="maxPages"
@@ -394,15 +341,6 @@ export function ProfileMonitoring({
                 maxLength={35}
               />
             </label>
-            <label>
-              Языки результатов
-              <input
-                name="resultLangs"
-                defaultValue={previewFields.resultLangs}
-                placeholder="ru, en"
-                maxLength={2000}
-              />
-            </label>
           </div>
           <details>
             <summary>Доменные фильтры</summary>
@@ -427,66 +365,6 @@ export function ProfileMonitoring({
               </label>
             </div>
           </details>
-          {!quick && (
-            <fieldset className="stack query-launch">
-              <legend>Запросы для отчёта</legend>
-              <div className="actions">
-                <button
-                  type="button"
-                  className="outline"
-                  onClick={() => setSelected(new Set(allQueries))}
-                >
-                  Выбрать все
-                </button>
-                <button
-                  type="button"
-                  className="outline"
-                  onClick={() => setSelected(new Set())}
-                >
-                  Снять выделение
-                </button>
-                <span>
-                  Выбрано {selected.size} из {allQueries.length}
-                </span>
-              </div>
-              {queryGroups.map((group, index) => (
-                <div className="stack compact" key={index}>
-                  <strong>{group.name}</strong>
-                  {group.items
-                    .filter((item) => item.text.trim())
-                    .map((item) => (
-                      <div className="query-row" key={item.index}>
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={selected.has(item.index)}
-                            onChange={(event) => {
-                              const checked = event.target.checked;
-                              setSelected((current) => {
-                                const next = new Set(current);
-                                if (checked) next.add(item.index);
-                                else next.delete(item.index);
-                                return next;
-                              });
-                            }}
-                          />
-                          <span className="sr-only">
-                            Включить запрос {item.text}
-                          </span>
-                        </label>
-                        <a
-                          href={manualUrl(item.text)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {item.text}
-                        </a>
-                      </div>
-                    ))}
-                </div>
-              ))}
-            </fieldset>
-          )}
           {panel.withAi &&
             mode !== "2captcha_scrape" &&
             ["web", "web_news"].includes(searchType) && (
@@ -501,22 +379,79 @@ export function ProfileMonitoring({
                 </label>
               </div>
             )}
-          <button disabled={action.busy || (!quick && !selected.size)}>
-            Поставить в очередь
-          </button>
-        </form>
-      )}
-      {submitted && (
+        </details>
+        {!quick && (
+          <fieldset className="stack query-launch">
+            <legend>Запросы для отчёта</legend>
+            <div className="actions">
+              <button
+                type="button"
+                className="outline"
+                onClick={() => setSelected(new Set(allQueries))}
+              >
+                Выбрать все
+              </button>
+              <button
+                type="button"
+                className="outline"
+                onClick={() => setSelected(new Set())}
+              >
+                Снять выделение
+              </button>
+              <span>
+                Выбрано {selected.size} из {allQueries.length}
+              </span>
+            </div>
+            {queryGroups.map((group, index) => (
+              <div className="stack compact" key={index}>
+                <strong>{group.name}</strong>
+                {group.items
+                  .filter((item) => item.text.trim())
+                  .map((item) => (
+                    <div className="query-row" key={item.index}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={selected.has(item.index)}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setSelected((current) => {
+                              const next = new Set(current);
+                              if (checked) next.add(item.index);
+                              else next.delete(item.index);
+                              return next;
+                            });
+                          }}
+                        />
+                        <span className="sr-only">
+                          Включить запрос {item.text}
+                        </span>
+                      </label>
+                      <a
+                        href={manualUrl(item.text)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {item.text}
+                      </a>
+                    </div>
+                  ))}
+              </div>
+            ))}
+          </fieldset>
+        )}
         <div className="actions">
-          <span role="status">
-            {submitted.deduplicated
-              ? "Задание уже есть в очереди."
-              : "Задание добавлено."}
-          </span>
-          <button className="outline" onClick={onTasks}>
-            Открыть задания
+          <button disabled={action.busy || (!quick && !selected.size)}>
+            {shared ? "Обновить общий отчёт" : "Сформировать отчёт"}
           </button>
         </div>
+      </form>
+      {submitted && (
+        <p role="status">
+          {submitted.deduplicated
+            ? "Задание уже есть в очереди."
+            : "Задание добавлено."}
+        </p>
       )}
     </section>
   );

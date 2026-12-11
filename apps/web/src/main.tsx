@@ -1,14 +1,7 @@
 import { PersonalReports } from "./personal-reports-ui";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  ApiError,
-  api,
-  messageFor,
-  type Account,
-  type Profile,
-  type ProfileDetail,
-} from "./api";
+import { ApiError, api, messageFor, type Account } from "./api";
 import { Admin } from "./admin-ui";
 import {
   ExtensionBanner,
@@ -17,7 +10,6 @@ import {
 } from "./extension-setup-ui";
 import { Notices } from "./notices-ui";
 import { canOpenDailyLinks, DailyLinks } from "./daily-links-ui";
-import { ProfileCreate, ProfileEditor } from "./profile-editor";
 import {
   ErrorNotice,
   InviteForm,
@@ -25,10 +17,9 @@ import {
   useAction,
   type Access,
 } from "./security-ui";
-import { ProfileMonitoring, Tasks } from "./monitoring-ui";
+import { ReportHistory, Tasks } from "./monitoring-ui";
 import { Operations, presenceNotice, usePresence } from "./operations-ui";
-import { ReportsWorkspace } from "./reports-ui";
-import { groupProfiles } from "./profile-groups";
+import { ReportsWorkspace, type ReportsSection } from "./reports-ui";
 import { Integration } from "./integration-ui";
 import { Schedules } from "./schedules-ui";
 import "./styles.css";
@@ -136,251 +127,6 @@ function Login({
   );
 }
 
-function ProfileSheet({ profile }: { profile: ProfileDetail }) {
-  const { config } = profile;
-  const resultLangs = Array.isArray(config.resultLangs)
-    ? config.resultLangs.join(", ")
-    : config.resultLangs;
-  const queryGroups = config.queryGroups?.length
-    ? config.queryGroups
-    : [{ name: "Запросы", queries: config.queries ?? [] }];
-
-  return (
-    <article className="sheet">
-      <h2>{profile.name}</h2>
-      <p className="profile-id">
-        ID профиля <code>{profile.id}</code>
-      </p>
-      {config.profileGroup && (
-        <p className="profile-group">{config.profileGroup}</p>
-      )}
-      <dl>
-        <div>
-          <dt>Регион</dt>
-          <dd>{config.region || "—"}</dd>
-        </div>
-        <div>
-          <dt>Язык интерфейса</dt>
-          <dd>{config.interfaceLang || "—"}</dd>
-        </div>
-        <div>
-          <dt>Языки результатов</dt>
-          <dd>{resultLangs || "—"}</dd>
-        </div>
-        <div>
-          <dt>Версия профиля</dt>
-          <dd>{profile.revision}</dd>
-        </div>
-      </dl>
-      <h3>Поисковые запросы</h3>
-      {queryGroups.map((group, index) => (
-        <details key={group.name + index} open={index === 0}>
-          <summary>
-            {group.name} <span>({group.queries.length})</span>
-          </summary>
-          <ul>
-            {group.queries.map((query, queryIndex) => (
-              <li key={queryIndex}>{query}</li>
-            ))}
-          </ul>
-        </details>
-      ))}
-      <h3>Фильтры доменов</h3>
-      <dl>
-        <div>
-          <dt>Разрешённые</dt>
-          <dd>{config.allowedDomains?.join(", ") || "—"}</dd>
-        </div>
-        <div>
-          <dt>Исключённые</dt>
-          <dd>{config.excludedDomains?.join(", ") || "—"}</dd>
-        </div>
-      </dl>
-    </article>
-  );
-}
-
-function Catalog({
-  access,
-  onLogout,
-  onTasks,
-}: {
-  access?: Access;
-  onLogout(): void;
-  onTasks(): void;
-}) {
-  const [profiles, setProfiles] = useState<Profile[] | null>(null);
-  const [selected, setSelected] = useState("");
-  const [profile, setProfile] = useState<ProfileDetail>();
-  const [filter, setFilter] = useState("");
-  const [profileError, setProfileError] = useState("");
-  const [detailRetry, setDetailRetry] = useState(0);
-  const [error, setError] = useState("");
-  const [creating, setCreating] = useState(false);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void api<Profile[]>("profiles", { signal: controller.signal })
-      .then((items) => {
-        if (controller.signal.aborted) return;
-        setProfiles(items);
-        setSelected(items[0]?.id ?? "");
-      })
-      .catch((failure) => {
-        if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && failure.status === 401) onLogout();
-        else setError(messageFor(failure));
-      });
-    return () => controller.abort();
-  }, [onLogout]);
-
-  useEffect(() => {
-    if (!selected) return;
-    const controller = new AbortController();
-    void api<ProfileDetail>("profiles/" + encodeURIComponent(selected), {
-      signal: controller.signal,
-    })
-      .then((item) => {
-        if (!controller.signal.aborted) setProfile(item);
-      })
-      .catch((failure) => {
-        if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && failure.status === 401) onLogout();
-        else setProfileError(messageFor(failure));
-      });
-    return () => controller.abort();
-  }, [selected, detailRetry, onLogout]);
-
-  function updateProfile(updated: Profile) {
-    setProfiles((previous) =>
-      [
-        ...(previous ?? []).filter((item) => item.id !== updated.id),
-        {
-          ...updated,
-          profileGroup:
-            updated.profileGroup ??
-            previous?.find(({ id }) => id === updated.id)?.profileGroup,
-        },
-      ].sort((a, b) => a.name.localeCompare(b.name, "ru")),
-    );
-    setSelected(updated.id);
-    setCreating(false);
-    setProfileError("");
-    setProfile(undefined);
-    setDetailRetry((attempt) => attempt + 1);
-  }
-
-  const visible = profiles?.filter(({ id, name }) =>
-    (id + " " + name)
-      .toLocaleLowerCase("ru")
-      .includes(filter.trim().toLocaleLowerCase("ru")),
-  );
-
-  return (
-    <>
-      <main className="catalog">
-        <div className="page-heading">
-          <h1>Профили стран</h1>
-          {access?.permissions.includes("profiles.create_custom") && (
-            <button onClick={() => setCreating(true)}>
-              Новый личный профиль
-            </button>
-          )}
-        </div>
-        {error && (
-          <div role="alert" className="error">
-            {error}
-          </div>
-        )}
-        {profiles ? (
-          <div className="catalog-grid">
-            <section aria-label="Каталог профилей" className="profile-menu">
-              <label htmlFor="filter">Поиск профиля</label>
-              <input
-                id="filter"
-                type="search"
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-              />
-              {groupProfiles(visible ?? []).map(([group, entries]) => (
-                <section key={group}>
-                  <h2>{group || "Без группы"}</h2>
-                  <ul>
-                    {entries.map((item) => (
-                      <li key={item.id}>
-                        <button
-                          className="profile-button"
-                          aria-pressed={selected === item.id}
-                          onClick={() => {
-                            if (item.id === selected && profileError)
-                              setDetailRetry((attempt) => attempt + 1);
-                            if (item.id !== selected) setProfile(undefined);
-                            setProfileError("");
-                            setCreating(false);
-                            setSelected(item.id);
-                          }}
-                        >
-                          {item.name}
-                          {item.visibility === "PRIVATE" && (
-                            <span className="profile-label">Личный</span>
-                          )}
-                          {!item.isActive && (
-                            <span className="profile-label">Архив</span>
-                          )}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ))}
-              {!visible?.length && (
-                <p role="status">
-                  {filter
-                    ? "По вашему запросу ничего не найдено."
-                    : "Доступных профилей пока нет."}
-                </p>
-              )}
-            </section>
-            {creating ? (
-              <ProfileCreate
-                onCreated={updateProfile}
-                onCancel={() => setCreating(false)}
-              />
-            ) : (
-              selected &&
-              (profileError ? (
-                <p role="alert" className="error">
-                  {profileError}
-                </p>
-              ) : profile?.id === selected ? (
-                <div className="stack">
-                  <ProfileSheet key={profile.id} profile={profile} />
-                  <ProfileMonitoring
-                    key={profile.id + profile.revision}
-                    profile={profile}
-                    onTasks={onTasks}
-                  />
-                  {profile.canEdit && (
-                    <ProfileEditor
-                      key={profile.id}
-                      profile={profile}
-                      onChanged={updateProfile}
-                    />
-                  )}
-                </div>
-              ) : (
-                <p role="status">Загружаем профиль…</p>
-              ))
-            )}
-          </div>
-        ) : (
-          !error && <p role="status">Загружаем профили…</p>
-        )}
-      </main>
-    </>
-  );
-}
-
 function Workspace({
   account,
   onSignedOut,
@@ -390,7 +136,11 @@ function Workspace({
 }) {
   const initialVersion =
     new URLSearchParams(location.search).get("report") ?? undefined;
-  const [page, setPage] = useState(initialVersion ? "reports" : "catalog");
+  const [page, setPage] = useState("reports");
+  const [reportsSection, setReportsSection] =
+    useState<ReportsSection>("profile");
+  const [reportProfile, setReportProfile] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
   const [access, setAccess] = useState<Access>();
   const [loadError, setLoadError] = useState("");
   const [accessRevision, setAccessRevision] = useState(0);
@@ -430,6 +180,14 @@ function Workspace({
     );
   const extension = has("companion.connect", "daily_links.view");
   const canReports = hasProfile("profiles.view") && hasProfile("reports.view");
+  const canProfiles = hasProfile("profiles.view", "profiles.create_custom");
+  const canTasks =
+    hasProfile("profiles.view") &&
+    hasProfile("tasks.view_own", "tasks.view_all");
+  const canDaily = canOpenDailyLinks(permissions, access?.administrator);
+  const canManageQueue =
+    hasProfile("tasks.view_all") || (!canProfiles && canTasks);
+  const canBrowseOwners = canReports && hasProfile("reports.view_all");
   const [unread, setUnread] = useState(0);
   const refreshUnread = useCallback(() => {
     void api<{ count: number }>("notices/unread")
@@ -443,25 +201,7 @@ function Workspace({
   }, [refreshUnread]);
 
   const tabs = [
-    {
-      id: "catalog",
-      name: "Профили",
-      show: hasProfile("profiles.view", "profiles.create_custom"),
-    },
-    { id: "reports", name: "Отчёты", show: canReports },
-    { id: "my-reports", name: "Мои отчёты", show: canReports },
-    {
-      id: "tasks",
-      name: "Задания",
-      show:
-        hasProfile("profiles.view") &&
-        hasProfile("tasks.view_own", "tasks.view_all"),
-    },
-    {
-      id: "daily-links",
-      name: "Ежедневные отчёты",
-      show: canOpenDailyLinks(permissions, access?.administrator),
-    },
+    { id: "reports", name: "Отчёты", show: canProfiles || canDaily },
     {
       id: "schedules",
       name: "Расписания",
@@ -491,14 +231,170 @@ function Workspace({
   const current = tabs.some((tab) => tab.id === page)
     ? page
     : (tabs[0]?.id ?? "security");
-  usePresence(current);
+  const visibleReportSection =
+    (reportsSection === "daily" && canDaily) ||
+    (reportsSection === "tasks" && canManageQueue) ||
+    (reportsSection === "history" && canReports) ||
+    (reportsSection === "people" && canBrowseOwners)
+      ? reportsSection
+      : canProfiles
+        ? "profile"
+        : "daily";
+  usePresence(
+    current !== "reports"
+      ? current
+      : visibleReportSection === "daily"
+        ? "daily-links"
+        : visibleReportSection === "tasks"
+          ? "tasks"
+          : "reports",
+  );
   const companion = useCompanionStatus(extension);
 
+  function openReports(section: ReportsSection) {
+    setPage("reports");
+    setReportsSection(section);
+    setMenuOpen(false);
+  }
+
   return (
-    <>
+    <div className="workspace-frame">
       <header className="bar workspace-bar">
         <div className="workspace-top">
-          <Brand />
+          <div className="workspace-brand">
+            <div
+              className="workspace-menu-wrap"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  setMenuOpen(false);
+                  event.currentTarget.querySelector("button")?.focus();
+                }
+              }}
+            >
+              <button
+                type="button"
+                className="outline workspace-menu-trigger"
+                aria-expanded={menuOpen}
+                aria-controls="workspace-menu"
+                onClick={() => setMenuOpen((opened) => !opened)}
+              >
+                <span className="workspace-hamburger" aria-hidden="true" />
+                Меню
+                {unread > 0 && (
+                  <span
+                    className="notice-count"
+                    aria-label={"Непрочитанных — " + unread}
+                  >
+                    {unread > 99 ? "99+" : unread}
+                  </span>
+                )}
+              </button>
+              <nav
+                id="workspace-menu"
+                className="workspace-menu"
+                aria-label="Основная навигация"
+                hidden={!menuOpen}
+              >
+                {tabs.map((tab) =>
+                  tab.id === "reports" ? (
+                    <div key={tab.id} className="workspace-report-links">
+                      <button
+                        className="secondary"
+                        aria-current={
+                          current === "reports" &&
+                          visibleReportSection === "profile"
+                            ? "page"
+                            : undefined
+                        }
+                        onClick={() =>
+                          openReports(canProfiles ? "profile" : "daily")
+                        }
+                      >
+                        Отчёты
+                      </button>
+                      {canDaily && (
+                        <button
+                          className="secondary"
+                          aria-current={
+                            current === "reports" &&
+                            visibleReportSection === "daily"
+                              ? "page"
+                              : undefined
+                          }
+                          onClick={() => openReports("daily")}
+                        >
+                          Ежедневные DOCX
+                        </button>
+                      )}
+                      {canManageQueue && (
+                        <button
+                          className="secondary"
+                          aria-current={
+                            current === "reports" &&
+                            visibleReportSection === "tasks"
+                              ? "page"
+                              : undefined
+                          }
+                          onClick={() => openReports("tasks")}
+                        >
+                          Очередь заданий
+                        </button>
+                      )}
+                      {canReports && (
+                        <button
+                          className="secondary"
+                          aria-current={
+                            current === "reports" &&
+                            visibleReportSection === "history"
+                              ? "page"
+                              : undefined
+                          }
+                          onClick={() => openReports("history")}
+                        >
+                          История общих отчётов
+                        </button>
+                      )}
+                      {canBrowseOwners && (
+                        <button
+                          className="secondary"
+                          aria-current={
+                            current === "reports" &&
+                            visibleReportSection === "people"
+                              ? "page"
+                              : undefined
+                          }
+                          onClick={() => openReports("people")}
+                        >
+                          Отчёты пользователей
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      key={tab.id}
+                      className="secondary"
+                      aria-current={current === tab.id ? "page" : undefined}
+                      onClick={() => {
+                        setPage(tab.id);
+                        setMenuOpen(false);
+                      }}
+                    >
+                      {tab.name}
+                      {tab.id === "notifications" && unread > 0 && (
+                        <span
+                          className="notice-count"
+                          aria-label={"Непрочитанных — " + unread}
+                        >
+                          {unread > 99 ? "99+" : unread}
+                        </span>
+                      )}
+                    </button>
+                  ),
+                )}
+              </nav>
+            </div>
+            <Brand />
+          </div>
           <div className="actions workspace-account">
             <span>{account.displayName}</span>
             <button
@@ -515,26 +411,6 @@ function Workspace({
             </button>
           </div>
         </div>
-        <nav className="workspace-nav" aria-label="Основная навигация">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              className="secondary"
-              aria-pressed={current === tab.id}
-              onClick={() => setPage(tab.id)}
-            >
-              {tab.name}
-              {tab.id === "notifications" && unread > 0 && (
-                <span
-                  className="notice-count"
-                  aria-label={"Непрочитанных — " + unread}
-                >
-                  {unread > 99 ? "99+" : unread}
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
       </header>
       <ErrorNotice>{loadError || action.error}</ErrorNotice>
       {!access && !loadError && (
@@ -549,21 +425,32 @@ function Workspace({
           onSetup={() => setPage("extension")}
         />
       )}
-      {access && current === "catalog" && (
-        <Catalog
-          access={access}
-          onLogout={onSignedOut}
-          onTasks={() => setPage("tasks")}
-        />
-      )}
-      {current === "tasks" && <Tasks />}
-      {current === "reports" && (
+      {access && current === "reports" && (
         <ReportsWorkspace
           initialVersion={initialVersion}
-          onTasks={() => setPage("tasks")}
+          section={visibleReportSection}
+          canCreate={has("profiles.create_custom")}
+          canProfiles={canProfiles}
+          selected={reportProfile}
+          onSelect={setReportProfile}
+          onProfiles={() => openReports("profile")}
+          onDaily={canDaily ? () => openReports("daily") : undefined}
+          sectionContent={
+            visibleReportSection === "daily" ? (
+              <DailyLinks
+                permissions={permissions}
+                administrator={access.administrator}
+              />
+            ) : visibleReportSection === "tasks" ? (
+              <Tasks />
+            ) : visibleReportSection === "history" ? (
+              <ReportHistory />
+            ) : visibleReportSection === "people" ? (
+              <PersonalReports browseUsers />
+            ) : undefined
+          }
         />
       )}
-      {current === "my-reports" && <PersonalReports />}
       {current === "integration" && <Integration permissions={permissions} />}
       {current === "schedules" && <Schedules />}
       {access && current === "notifications" && (
@@ -579,12 +466,6 @@ function Workspace({
       {access && current === "security" && (
         <Security onSignedOut={onSignedOut} permissions={permissions} />
       )}
-      {current === "daily-links" && access && (
-        <DailyLinks
-          permissions={permissions}
-          administrator={access.administrator}
-        />
-      )}
       {current === "operations" && access && (
         <Operations
           permissions={permissions}
@@ -597,7 +478,7 @@ function Workspace({
         />
       )}
       {current === "admin" && access && <Admin access={access} />}
-    </>
+    </div>
   );
 }
 

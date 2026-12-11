@@ -8,9 +8,13 @@ type Owners = {
   owners: { id: string; displayName: string; email: string }[];
 };
 
-export function PersonalReports() {
+export function PersonalReports({
+  browseUsers = false,
+}: {
+  browseUsers?: boolean;
+}) {
   const [directory, setDirectory] = useState<Owners>();
-  const [browse, setBrowse] = useState(false);
+  const [browse, setBrowse] = useState(browseUsers);
   const [owner, setOwner] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
@@ -30,7 +34,7 @@ export function PersonalReports() {
   return (
     <>
       <main className="catalog">
-        <h1>Мои отчёты</h1>
+        <h1>{browse ? "Отчёты пользователей" : "Все мои отчёты"}</h1>
         <ErrorNotice>{error}</ErrorNotice>
         {directory?.allowed && (
           <section className="actions report-owner-picker">

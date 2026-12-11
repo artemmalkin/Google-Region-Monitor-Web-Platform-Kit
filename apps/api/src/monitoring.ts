@@ -22,7 +22,7 @@ import {
   HttpException,
 } from "@nestjs/common";
 import { ApiCookieAuth, ApiHeader, ApiTags } from "@nestjs/swagger";
-import { Prisma } from "@prisma/client";
+import { Prisma, type TaskType } from "@prisma/client";
 import { z } from "zod";
 import type { Response } from "express";
 import {
@@ -50,6 +50,7 @@ import {
   personalReportTypes,
   taskLock,
 } from "../../../packages/core/src/tasks";
+import { resultLanguageFilter } from "../../../packages/core/src/search-url";
 import { exportReportCsv } from "../../../packages/core/src/collection/export";
 import { readAccess, type Access } from "./access";
 import { ApiInput, input, profileId, uuid } from "./inputs";
@@ -184,6 +185,35 @@ const quickQueryBody = generationOptions
   });
 
 const storedOptions = z.object(generationOptions.shape);
+
+const storedLaunch = storedOptions.extend({
+  queries: z.array(z.object({ text: z.string() })).optional(),
+  region: z.string().optional(),
+  interfaceLang: z.string().optional(),
+  resultLangs: z.union([z.string(), z.array(z.string())]).optional(),
+  allowedDomains: z.array(z.string()).optional(),
+  excludedDomains: z.array(z.string()).optional(),
+});
+
+function launchDefaults(config: unknown) {
+  const { data } = storedLaunch.safeParse(config);
+  if (!data) return;
+  return {
+    mode: data.mode,
+    period: data.period,
+    queries: data.queries,
+    options: {
+      region: data.region,
+      interfaceLang: data.interfaceLang,
+      resultLanguageFilter: resultLanguageFilter(data.resultLangs ?? ""),
+      searchType: data.searchType,
+      allowedDomains: data.allowedDomains,
+      excludedDomains: data.excludedDomains,
+      pagesPerQuery: data.maxPages,
+      withAi: data.withAi,
+    },
+  };
+}
 
 type MonitoringActor = {
   account: { id: string };
@@ -331,6 +361,59 @@ export class MonitoringService {
     return offset === undefined ? items : pageResult(items, offset);
   }
 
+  async myRequests(request: SessionRequest, id: string, offset: number) {
+    const db = this.runtime.database;
+    const user = request.account.id;
+    const access = await readAccess(db, user, request.sessionId);
+    await visibleProfile(db, access, user, id);
+    access.require("reports.view", "profile:" + id);
+    const tasks = await db.task.findMany({
+      where: {
+        profileId: id,
+        initiatedById: user,
+        type: { in: personalReportTypes },
+        OR: [
+          { status: { notIn: ["COMPLETED", "COMPLETED_WITH_WARNINGS"] } },
+          { reportVersion: { isNot: null } },
+        ],
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      ...paging(offset),
+      select: {
+        id: true,
+        type: true,
+        status: true,
+        createdAt: true,
+        initiatedById: true,
+        profileId: true,
+        requestConfig: true,
+        _count: { select: { subscribers: true } },
+        reportVersion: { select: { id: true, status: true } },
+      },
+    });
+    const details = z.object({
+      period: z.string().optional(),
+      queries: z.array(z.object({ text: z.string() })).optional(),
+    });
+    const page = pageResult(tasks, offset);
+    return {
+      nextOffset: page.nextOffset,
+      items: page.items.map((task) => {
+        const { data } = details.safeParse(task.requestConfig);
+        return {
+          id: task.id,
+          status: task.status,
+          createdAt: task.createdAt,
+          keyword:
+            task.type === "CUSTOM_QUERY" ? data?.queries?.[0]?.text : undefined,
+          period: data?.period,
+          reportVersion: task.reportVersion,
+          canCancel: cancellationAllowed(access, user, task),
+        };
+      }),
+    };
+  }
+
   async task(request: MonitoringActor, id: string) {
     const db = this.runtime.database;
     const userId = request.account.id;
@@ -460,6 +543,8 @@ export class MonitoringService {
             version: true,
             generatedAt: true,
             summary: true,
+            status: true,
+            task: { select: { type: true, requestConfig: true } },
             content: offset === undefined,
             rendererVersion: true,
           },
@@ -488,9 +573,17 @@ export class MonitoringService {
     const versions = report?.versions.map(withHtml) ?? [];
     const paged =
       offset === undefined ? undefined : pageResult(versions, offset);
+    const latest = report?.latestSuccessfulVersion;
+    const latestVersion = latest && withHtml(latest);
+    const task = latestVersion?.task;
     return {
-      latest: report?.latestSuccessfulVersion
-        ? withHtml(report.latestSuccessfulVersion)
+      latest: latestVersion
+        ? {
+            ...latestVersion,
+            task: undefined,
+            taskType: task?.type,
+            launch: launchDefaults(task?.requestConfig),
+          }
         : null,
       versions: paged?.items ?? versions,
       ...(paged && { nextOffset: paged.nextOffset }),
@@ -536,7 +629,7 @@ export class MonitoringService {
       { taskId: id },
       known,
       request.sessionId,
-      access.allows("reports.delete", "profile:" + task.profileId),
+      this.canDeleteVersion(access, request.account.id, task),
       range,
     );
   }
@@ -815,6 +908,7 @@ export class MonitoringService {
             id: true,
             type: true,
             profileId: true,
+            initiatedById: true,
             profile: { select: { name: true } },
           },
         },
@@ -829,10 +923,7 @@ export class MonitoringService {
           profileName: task.profile.name,
           private: personalReportTypes.includes(task.type),
           hasHtml: Boolean(rendererVersion),
-          canDelete: access.allows(
-            "reports.delete",
-            "profile:" + task.profileId,
-          ),
+          canDelete: this.canDeleteVersion(access, userId, task),
           canExport: access.allows(
             "reports.export",
             "profile:" + task.profileId,
@@ -872,7 +963,18 @@ export class MonitoringService {
         !access.allows("reports.view_all", "profile:" + task.profileId))
     )
       throw new NotFoundException();
-    return task.profileId;
+    return task;
+  }
+
+  private canDeleteVersion(
+    access: Access,
+    userId: string,
+    task: { type: TaskType; profileId: string; initiatedById: string | null },
+  ) {
+    return (
+      access.allows("reports.delete", "profile:" + task.profileId) ||
+      (personalReportTypes.includes(task.type) && task.initiatedById === userId)
+    );
   }
 
   async versionPreview(
@@ -883,36 +985,34 @@ export class MonitoringService {
   ) {
     const db = this.runtime.database;
     const access = await readAccess(db, request.account.id, request.sessionId);
-    const profile = await this.visibleVersion(
-      db,
-      access,
-      request.account.id,
-      id,
-    );
+    const task = await this.visibleVersion(db, access, request.account.id, id);
     const preview = await this.previewFor(
       {},
       { id },
       known,
       request.sessionId,
-      access.allows("reports.delete", "profile:" + profile),
+      this.canDeleteVersion(access, request.account.id, task),
       range,
       id,
     );
     return {
       ...preview,
-      canExport: access.allows("reports.export", "profile:" + profile),
+      canExport: access.allows("reports.export", "profile:" + task.profileId),
+      profileName: task.profile.name,
+      personal: personalReportTypes.includes(task.type),
     };
   }
 
   deleteVersion(request: SessionRequest, id: string) {
     return this.mutate(request, async (tx, access) => {
-      const profile = await this.visibleVersion(
+      const task = await this.visibleVersion(
         tx,
         access,
         request.account.id,
         id,
       );
-      access.require("reports.delete", "profile:" + profile);
+      if (!this.canDeleteVersion(access, request.account.id, task))
+        throw new ForbiddenException();
       await deleteReportVersions(tx, [id]);
       await recordAudit(tx, request.account.id, "reports.deleted", id);
     });
@@ -1147,6 +1247,19 @@ export class MonitoringController {
     @Headers("idempotency-key") key: string,
   ) {
     return this.service.retry(request, input(uuid, id), input(keySchema, key));
+  }
+
+  @Get("profiles/:id/my-requests")
+  myRequests(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Query("offset") offset?: string,
+  ) {
+    return this.service.myRequests(
+      request,
+      input(profileId, id),
+      optionalOffset(offset) ?? 0,
+    );
   }
 
   @Get("profiles/:id/report")

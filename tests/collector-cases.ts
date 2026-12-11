@@ -736,14 +736,27 @@ export async function testCollector(
         password: "example-viewer-password",
       });
       const search = { query: "private fixture query", maxPages: 1 };
-      const status = await request(
+      const viewerSearch = await request(
         path + "/search",
         "POST",
         viewer,
-        search,
+        { ...search, mode: "google_api", searchType: "web", period: "week" },
         "viewer-quick-key",
       );
-      assert.equal(status.status, 403);
+      assert.equal(viewerSearch.status, 202);
+      const viewerTaskId = (await viewerSearch.json()).taskId as string;
+      assert.equal(
+        (
+          await request(
+            path + "/generate",
+            "POST",
+            viewer,
+            { forceRefresh: true },
+            "viewer-shared-report",
+          )
+        ).status,
+        403,
+      );
       async function submit(actor: string, key: string) {
         const response = await request(
           path + "/search",
@@ -806,6 +819,51 @@ export async function testCollector(
           actor !== viewer,
         );
       }
+      const minePath = path + "/my-requests";
+      const mine = await request(minePath, "GET", viewer);
+      assert.equal(mine.status, 200);
+      const { items } = await mine.json();
+      assert.equal(
+        items.find(({ id }: { id: string }) => id === viewerTaskId)?.period,
+        "week",
+      );
+      assert.ok(items.every(({ id }: { id: string }) => id !== task));
+      assert.equal(
+        (await request("reports/" + version.id, "DELETE", viewer)).status,
+        404,
+      );
+      const preview = await request(
+        "reports/" + version.id + "/preview",
+        "GET",
+        owner,
+      );
+      assert.equal(preview.status, 200);
+      const metadata = await preview.json();
+      assert.equal(metadata.profileName, profile.name);
+      assert.equal(metadata.personal, true);
+      assert.equal(metadata.version.canDelete, true);
+      assert.ok(await startTask(db, viewerTaskId, 1));
+      await finishTask(db, viewerTaskId, 1, {
+        kind: "success",
+        html: "<h1>Viewer fixture</h1>",
+        content: {
+          queries: [{ text: search.query, groupId: null }],
+          entries: [],
+        },
+      });
+      const viewerVersion = await db.reportVersion.findUniqueOrThrow({
+        where: { taskId: viewerTaskId },
+      });
+      assert.equal(
+        (await request("reports/" + viewerVersion.id, "DELETE", viewer)).status,
+        204,
+      );
+      const remaining = await request(minePath, "GET", viewer);
+      assert.ok(
+        (await remaining.json()).items.every(
+          ({ id }: { id: string }) => id !== viewerTaskId,
+        ),
+      );
       const direct = "reports/" + version.id + "/content?format=";
       for (const format of ["html", "json", "csv"]) {
         assert.equal(
