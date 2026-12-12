@@ -277,6 +277,16 @@ export async function cancelTask(
 ) {
   if (!activeStatuses.includes(task.status) || task.status === "CANCELLING")
     return task;
+  if (task.status === "WAITING")
+    return (
+      (await finishTaskInTransaction(
+        tx,
+        task.id,
+        task.attemptNo,
+        { kind: "cancelled" },
+        now,
+      )) ?? task
+    );
   const finish = pendingTaskStatuses.includes(task.status);
   const updated = await tx.task.update({
     where: { id: task.id },
@@ -404,12 +414,17 @@ export async function finishTaskInTransaction(
   let status: TaskStatus;
   let errorCode: string | null = null;
   let readyAt = task.readyAt;
-  if (outcome.kind === "unknown") {
-    status = task.status === "CANCELLING" ? "CANCELLING" : "WAITING";
+  if (outcome.kind === "cancelled" || task.status === "CANCELLING") {
+    status = "CANCELLED";
+    if (
+      outcome.kind === "unknown" ||
+      task.errorCode === "PROVIDER_OUTCOME_UNKNOWN"
+    )
+      errorCode = "PROVIDER_OUTCOME_UNKNOWN";
+  } else if (outcome.kind === "unknown") {
+    status = "WAITING";
     errorCode = "PROVIDER_OUTCOME_UNKNOWN";
     if (task.status === status && task.errorCode === errorCode) return task;
-  } else if (outcome.kind === "cancelled" || task.status === "CANCELLING") {
-    status = "CANCELLED";
   } else if (outcome.kind === "failure") {
     errorCode = outcome.error;
     if (

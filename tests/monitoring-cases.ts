@@ -364,9 +364,24 @@ export async function testMonitoring(
       );
       assert.equal(
         (await db.task.findUniqueOrThrow({ where: { id: wait } })).status,
-        "CANCELLING",
+        "CANCELLED",
       );
-      await finishTask(db, wait, 1, { kind: "cancelled" });
+      const cancelled = await db.task.findUniqueOrThrow({
+        where: { id: wait },
+      });
+      assert.equal(cancelled.errorCode, "PROVIDER_OUTCOME_UNKNOWN");
+      assert.equal(cancelled.activeKey, null);
+      const duringRun = await make("root-japan-005");
+      assert.ok(await startTask(db, duringRun, 1));
+      assert.equal(
+        (await request("tasks/" + duringRun + "/cancel", "POST", rootCookie))
+          .status,
+        200,
+      );
+      assert.equal(
+        (await finishTask(db, duringRun, 1, { kind: "unknown" }))?.status,
+        "CANCELLED",
+      );
     },
   );
 
