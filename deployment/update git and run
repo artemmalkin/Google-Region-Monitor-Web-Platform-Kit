@@ -1,4 +1,7 @@
 git pull --ff-only
 git log -1 --oneline
 
+cd /root/grm
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build --wait
+
 docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --buil
