@@ -1,4 +1,4 @@
-import { googleSearchUrl } from "../search-url";
+import { manualSearchUrls } from "../search-url";
 import { domainToASCII } from "node:url";
 import { containsSecret, gotoLink, publicLink } from "./links";
 import {
@@ -201,17 +201,13 @@ export function compileReport(
   const cleanName = clean(profileName).slice(0, 100);
   const cleanQueries = config.queries.map(({ text, groupId }) => ({
     text: secret ? text.replaceAll(secret, "[скрыто]") : text,
-    url: googleSearchUrl(
-      clean(text),
-      {
-        interfaceLang: clean(config.interfaceLang),
-        region: clean(config.region),
-        resultLangs: config.resultLangs,
-        period: config.period,
-        dateRange: config.dateRange,
-      },
-      config.mode === "2captcha_scrape" ? "scrape" : config.searchType,
-    ).href,
+    url: manualSearchUrls(clean(text), {
+      ...config,
+      region: clean(config.region),
+      interfaceLang: clean(config.interfaceLang),
+      allowedDomains: config.allowedDomains.map(clean),
+      excludedDomains: config.excludedDomains.map(clean),
+    })[0].url,
     groupId:
       secret && groupId ? groupId.replaceAll(secret, "[скрыто]") : groupId,
   }));

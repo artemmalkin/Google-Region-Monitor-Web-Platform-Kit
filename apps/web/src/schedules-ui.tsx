@@ -491,58 +491,58 @@ function ScheduleForm({
               value={schedule?.settings.period}
               dates={schedule?.settings.dateRange}
             />
-          </fieldset>
-          <details className="schedule-details">
-            <summary>Дополнительные настройки</summary>
-            <div className="stack">
-              <div className="field-grid">
+            <div className="field-grid">
+              <label>
+                Источник · 2Captcha
+                <select
+                  aria-label="Источник"
+                  value={mode}
+                  onChange={(event) => setMode(event.target.value)}
+                >
+                  {Object.entries(modeLabels).map(([id, title]) => (
+                    <option key={id} value={id}>
+                      {title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {mode !== "2captcha_scrape" && (
                 <label>
-                  Источник
+                  Тип поиска
                   <select
-                    aria-label="Источник"
-                    value={mode}
-                    onChange={(event) => setMode(event.target.value)}
+                    aria-label="Тип поиска"
+                    value={searchType}
+                    onChange={(event) => setSearchType(event.target.value)}
                   >
-                    {Object.entries(modeLabels).map(([id, title]) => (
-                      <option key={id} value={id}>
-                        {title}
+                    {!provider.searchTypes.includes(searchType) && (
+                      <option value={searchType}>
+                        {apiLabels[searchType] ?? searchType} · недоступен
+                      </option>
+                    )}
+                    {provider.searchTypes.map((id) => (
+                      <option value={id} key={id}>
+                        {apiLabels[id]}
                       </option>
                     ))}
                   </select>
                 </label>
-                {mode !== "2captcha_scrape" && (
-                  <label>
-                    Тип поиска
-                    <select
-                      aria-label="Тип поиска"
-                      value={searchType}
-                      onChange={(event) => setSearchType(event.target.value)}
-                    >
-                      {!provider.searchTypes.includes(searchType) && (
-                        <option value={searchType}>
-                          {apiLabels[searchType] ?? searchType} · недоступен
-                        </option>
-                      )}
-                      {provider.searchTypes.map((id) => (
-                        <option value={id} key={id}>
-                          {apiLabels[id]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <label>
-                  Страниц на запрос
-                  <input
-                    name="maxPages"
-                    type="number"
-                    min={1}
-                    max={10}
-                    defaultValue={schedule?.settings.maxPages ?? 1}
-                    required
-                  />
-                </label>
-              </div>
+              )}
+              <label>
+                Страниц на запрос
+                <input
+                  name="maxPages"
+                  type="number"
+                  min={1}
+                  max={10}
+                  defaultValue={schedule?.settings.maxPages ?? 1}
+                  required
+                />
+              </label>
+            </div>
+          </fieldset>
+          <details className="schedule-details">
+            <summary>Дополнительные настройки</summary>
+            <div className="stack">
               {provider.withAi &&
                 mode !== "2captcha_scrape" &&
                 ["web", "web_news"].includes(searchType) && (

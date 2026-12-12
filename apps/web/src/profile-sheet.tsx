@@ -1,8 +1,16 @@
-import { googleSearchUrl } from "../../../packages/core/src/search-url";
+import type { GoogleSearchSettings } from "../../../packages/core/src/search-url";
 import { countryName, languageName } from "./profile-choices";
+import { SearchQueryLink } from "./search-query-link";
+import { periodLabel } from "./search-period";
 import type { ProfileDetail } from "./api";
 
-export function ProfileSheet({ profile }: { profile: ProfileDetail }) {
+export function ProfileSheet({
+  profile,
+  search,
+}: {
+  profile: ProfileDetail;
+  search: GoogleSearchSettings;
+}) {
   const { config } = profile;
   const resultLangs = (
     Array.isArray(config.resultLangs)
@@ -39,6 +47,9 @@ export function ProfileSheet({ profile }: { profile: ProfileDetail }) {
         </div>
       </dl>
       <h3>Поисковые запросы</h3>
+      <p className="muted">
+        Проверка в Google · {periodLabel(search.period, search.dateRange)}
+      </p>
       {queryGroups.map((group, index) => (
         <details key={group.name + index} open={index === 0}>
           <summary>
@@ -47,13 +58,7 @@ export function ProfileSheet({ profile }: { profile: ProfileDetail }) {
           <ul>
             {group.queries.map((query, queryIndex) => (
               <li key={queryIndex}>
-                <a
-                  href={googleSearchUrl(query, config).href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {query}
-                </a>
+                <SearchQueryLink query={query} settings={search} />
               </li>
             ))}
           </ul>

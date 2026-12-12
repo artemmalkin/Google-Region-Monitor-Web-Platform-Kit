@@ -15,6 +15,7 @@ const files = [
   "history.js",
   "history-badge.js",
   "daily-url.mjs",
+  ...[16, 32, 48, 128].map((size) => `icons/icon-${size}.png`),
 ];
 
 async function assets() {

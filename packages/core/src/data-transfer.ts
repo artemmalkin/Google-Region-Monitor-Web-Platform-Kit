@@ -342,6 +342,7 @@ async function restoreProfiles(
     select: {
       id: true,
       ownerUserId: true,
+      deletedAt: true,
       profileType: true,
     },
   });
@@ -402,7 +403,16 @@ async function restoreProfiles(
         publishedAt: new Date(entry.publishedAt),
       });
   }
-  await writeRows(tx, profile, data.profiles);
+  await writeRows(
+    tx,
+    profile,
+    data.profiles.map((entry) => {
+      const deletedAt =
+        byId.get(textField(entry, "id"))?.deletedAt?.toISOString() ??
+        entry.deletedAt;
+      return deletedAt ? { ...entry, isActive: false, deletedAt } : entry;
+    }),
+  );
   await writeRows(tx, revision, data.revisions, false);
   for (const { profileId, revision, publishedAt } of publish)
     await tx.profileRevision.update({

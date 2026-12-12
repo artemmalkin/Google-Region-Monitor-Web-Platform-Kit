@@ -1,9 +1,7 @@
-import {
-  googleSearchUrl,
-  type SearchDateRange,
-} from "../../../packages/core/src/search-url";
+import { type SearchDateRange } from "../../../packages/core/src/search-url";
 import { useEffect, useState } from "react";
 import { api, messageFor, write } from "./api";
+import { SearchQueryLink } from "./search-query-link";
 import { periodLabel } from "./search-period";
 import { Pagination } from "./pagination";
 import { ReportLinks } from "./report-links";
@@ -53,6 +51,8 @@ type Preview = {
       interfaceLang?: string;
       resultLanguageFilter?: string;
       searchType?: string;
+      allowedDomains?: string[];
+      excludedDomains?: string[];
     };
 
     diagnostics?: { message: string; queryIndex: number; source: string }[];
@@ -276,7 +276,7 @@ export function ReportPreview({
           )}
         </>
       )}
-      {science?.dateRange && (
+      {science?.period && (
         <p>Период поиска · {periodLabel(science.period, science.dateRange)}</p>
       )}
       {report?.content?.summary && (
@@ -332,25 +332,15 @@ export function ReportPreview({
                         Фильтровать по запросу {query.text}
                       </span>
                     </label>
-                    <a
-                      href={
-                        googleSearchUrl(
-                          query.text,
-                          {
-                            ...science.options,
-                            period: science.period,
-                            dateRange: science.dateRange,
-                          },
-                          science.mode === "2captcha_scrape"
-                            ? "scrape"
-                            : science.options?.searchType,
-                        ).href
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {query.text}
-                    </a>
+                    <SearchQueryLink
+                      query={query.text}
+                      settings={{
+                        ...science.options,
+                        period: science.period,
+                        dateRange: science.dateRange,
+                        mode: science.mode,
+                      }}
+                    />
                   </div>
                 ))}
               </div>

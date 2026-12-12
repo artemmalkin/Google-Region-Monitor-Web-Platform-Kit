@@ -3,7 +3,7 @@ import type { SearchDateRange } from "../../../packages/core/src/search-url";
 
 const periods = {
   hour: "За час",
-  day: "За день",
+  day: "За 24 часа",
   week: "За неделю",
   month: "За месяц",
   year: "За год",

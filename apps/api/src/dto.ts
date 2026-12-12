@@ -56,6 +56,9 @@ export class ProfileSummary {
   canEdit!: boolean;
 
   @ApiProperty()
+  canDelete!: boolean;
+
+  @ApiProperty()
   canChangeVisibility!: boolean;
 
   @ApiProperty({

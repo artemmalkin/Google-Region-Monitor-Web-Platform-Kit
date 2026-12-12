@@ -15,7 +15,7 @@ import {
 export const collectionQueue = "grm-collection";
 export const collectProfile = "collect-profile";
 export const pendingTaskStatuses: TaskStatus[] = ["QUEUED", "RETRY_SCHEDULED"];
-const activeStatuses: TaskStatus[] = [
+export const activeStatuses: TaskStatus[] = [
   ...pendingTaskStatuses,
   "RUNNING",
   "WAITING",

@@ -413,6 +413,8 @@ function GroupPanel({
 const auditLabels: Record<string, string> = {
   "daily_links.undo_upload": "Отменена загрузка DOCX",
   "notices.sent": "Отправлено уведомление",
+  "notices.edited": "Изменено уведомление",
+  "notices.deleted": "Удалено уведомление",
   "daily_links.upload": "Загружены ссылки из DOCX",
   "daily_links.policy": "Изменён срок хранения ежедневных ссылок",
   "daily_links.clear": "Очищена история ежедневных ссылок",
@@ -435,6 +437,7 @@ const auditLabels: Record<string, string> = {
   "profile.draft_created": "Черновик сохранён",
   "profile.published": "Версия опубликована",
   "profile.settings_updated": "Настройки профиля изменены",
+  "profile.deleted": "Профиль удалён",
   "schedule.updated": "Расписание изменено",
 };
 

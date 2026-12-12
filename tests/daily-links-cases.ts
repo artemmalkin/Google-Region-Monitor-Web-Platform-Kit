@@ -389,6 +389,39 @@ export async function testDailyLinks(
         await (await adminApi("notices/unread", person)).json(),
         { count: 0 },
       );
+      const notice = personNotices[0].id as string;
+      const edit = { title: "Уточнение", body: "Исправленное сообщение" };
+      assert.equal((await adminApi("notices/sent", person)).status, 403);
+      assert.equal(
+        (await adminApi("notices/" + notice, person, "PATCH", edit)).status,
+        403,
+      );
+      const sent = (await (await adminApi("notices/sent", root)).json()).items;
+      assert.equal(
+        sent.find((item: { id: string }) => item.id === notice).recipientCount,
+        1,
+      );
+      assert.equal(
+        (await adminApi("notices/" + notice, root, "PATCH", edit)).status,
+        204,
+      );
+      const changed = (await (await adminApi("notices", person)).json())
+        .items[0];
+      assert.equal(changed.title, edit.title);
+      assert.ok(changed.editedAt);
+      assert.equal(changed.readAt, null);
+      assert.equal(
+        (await adminApi("notices/" + notice, person, "DELETE")).status,
+        403,
+      );
+      assert.equal(
+        (await adminApi("notices/" + notice, root, "DELETE")).status,
+        204,
+      );
+      assert.deepEqual(
+        (await (await adminApi("notices", person)).json()).items,
+        [],
+      );
       const everyone = await adminApi("notices", root, "POST", {
         audience: "everyone",
         title: "Для всех",

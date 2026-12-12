@@ -1,14 +1,16 @@
-import { googleSearchUrl } from "../../../packages/core/src/search-url";
+import type { GoogleSearchSettings } from "../../../packages/core/src/search-url";
 import {
   InterfaceLanguageSelect,
   ProfileGroupSelect,
   RegionSelect,
   ResultLanguages,
 } from "./profile-choices";
+import { SearchQueryLink } from "./search-query-link";
 import { Pagination } from "./pagination";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   api,
+  ApiError,
   messageFor,
   write,
   type Profile,
@@ -46,7 +48,7 @@ function QueryEditor({
   label: string;
   name: string;
   initial: string;
-  config?: ProfileConfig;
+  config: GoogleSearchSettings;
 }) {
   const [lines, setLines] = useState(initial);
   const queries = split(lines);
@@ -67,13 +69,7 @@ function QueryEditor({
           <ul className="profile-query-links">
             {queries.map((query, index) => (
               <li key={index}>
-                <a
-                  href={googleSearchUrl(query, config ?? {}).href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {query}
-                </a>
+                <SearchQueryLink query={query} settings={config} />
               </li>
             ))}
           </ul>
@@ -85,11 +81,13 @@ function QueryEditor({
 
 function ConfigForm({
   config,
+  search,
   label,
   onSave,
   canDraft = false,
 }: {
   config?: ProfileConfig;
+  search?: GoogleSearchSettings;
   label: string;
   canDraft?: boolean;
   onSave(config: ProfileConfig, publish: boolean): Promise<void>;
@@ -121,8 +119,15 @@ function ConfigForm({
     region: config?.region,
     interfaceLang: config?.interfaceLang,
     resultLangs,
+    allowedDomains: config?.allowedDomains,
+    excludedDomains: config?.excludedDomains,
   });
-  const linkConfig = { name: config?.name ?? "", ...linkLocale };
+  const linkConfig = {
+    ...search,
+    period: search?.period ?? "day",
+    resultLanguageFilter: undefined,
+    ...linkLocale,
+  };
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -207,6 +212,10 @@ function ConfigForm({
             <textarea
               name="allowedDomains"
               defaultValue={config?.allowedDomains?.join("\n")}
+              onChange={(event) => {
+                const allowedDomains = split(event.target.value);
+                setLinkLocale((previous) => ({ ...previous, allowedDomains }));
+              }}
             />
           </label>
           <label>
@@ -214,6 +223,10 @@ function ConfigForm({
             <textarea
               name="excludedDomains"
               defaultValue={config?.excludedDomains?.join("\n")}
+              onChange={(event) => {
+                const excludedDomains = split(event.target.value);
+                setLinkLocale((previous) => ({ ...previous, excludedDomains }));
+              }}
             />
           </label>
         </div>
@@ -235,7 +248,7 @@ function ConfigForm({
             <QueryEditor
               label="Запросы группы, по одному на строку"
               name={key + "-queries"}
-              config={config}
+              config={linkConfig}
               initial={group.queries.join("\n")}
             />
             <button
@@ -335,12 +348,16 @@ export function ProfileCreate({
 
 export function ProfileEditor({
   profile,
+  search,
   onChanged,
   onCancel,
+  onDeleted,
 }: {
   profile: ProfileDetail;
+  search: GoogleSearchSettings;
   onChanged(profile: Profile): void;
   onCancel(): void;
+  onDeleted(): void;
 }) {
   const base = "profiles/" + encodeURIComponent(profile.id);
   const action = useAction();
@@ -431,6 +448,7 @@ export function ProfileEditor({
       <ConfigForm
         key={preview?.revision ?? profile.revision}
         config={preview?.configJson ?? profile.config}
+        search={search}
         label="Сохранить и опубликовать"
         canDraft
         onSave={save}
@@ -542,6 +560,33 @@ export function ProfileEditor({
             </button>
           )}
         </div>
+        {profile.canDelete && (
+          <button
+            type="button"
+            className="outline destructive"
+            disabled={action.busy}
+            onClick={() => {
+              if (
+                !window.confirm(
+                  `Удалить профиль «${profile.name}»? Он и его отчёты исчезнут с сайта, а автоматические запуски прекратятся.`,
+                )
+              )
+                return;
+              void action.run(
+                async () => {
+                  await api(base, { method: "DELETE" });
+                  onDeleted();
+                },
+                (failure) =>
+                  failure instanceof ApiError && failure.status === 409
+                    ? "У профиля есть незавершённые задания. Дождитесь завершения или отмените задания и повторите удаление."
+                    : messageFor(failure),
+              );
+            }}
+          >
+            Удалить профиль
+          </button>
+        )}
       </details>
     </section>
   );

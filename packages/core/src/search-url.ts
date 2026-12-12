@@ -44,16 +44,22 @@ export function resultLanguageFilter(requested: string | string[]) {
   return [...new Set(codes)].map((code) => "lang_" + code).join("|");
 }
 
+export type GoogleSearchSettings = {
+  region?: string;
+  interfaceLang?: string;
+  resultLangs?: string | string[];
+  resultLanguageFilter?: string;
+  period?: string;
+  dateRange?: SearchDateRange;
+  allowedDomains?: string[];
+  excludedDomains?: string[];
+  mode?: string;
+  searchType?: string;
+};
+
 export function googleSearchUrl(
   query: string,
-  config: {
-    region?: string;
-    interfaceLang?: string;
-    resultLangs?: string | string[];
-    resultLanguageFilter?: string;
-    period?: string;
-    dateRange?: SearchDateRange;
-  },
+  config: GoogleSearchSettings,
   source: string = "web",
 ) {
   const url = new URL("/search", google);
@@ -86,4 +92,43 @@ export function googleSearchUrl(
   if (source === "news" || source === "ai_mode")
     url.searchParams.set("udm", source === "news" ? "12" : "50");
   return url;
+}
+
+export function manualSearchUrls(
+  query: string,
+  settings: GoogleSearchSettings,
+) {
+  const sources =
+    settings.mode === "2captcha_scrape"
+      ? ["scrape"]
+      : settings.searchType === "web_news"
+        ? ["web", "news"]
+        : [settings.searchType ?? "web"];
+  if (settings.mode === "combined") sources.push("scrape");
+  const domains = (items: string[] = []) =>
+    items
+      .map((item) =>
+        item
+          .trim()
+          .toLowerCase()
+          .replace(/^\*?\./, ""),
+      )
+      .filter((item) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(item));
+  const allow = domains(settings.allowedDomains).map(
+    (domain) => "site:" + domain,
+  );
+  const deny = domains(settings.excludedDomains).map(
+    (domain) => "-site:" + domain,
+  );
+  const filtered = [
+    query,
+    ...(allow.length
+      ? [allow.length === 1 ? allow[0] : "(" + allow.join(" OR ") + ")"]
+      : []),
+    ...deny,
+  ].join(" ");
+  return sources.map((source) => ({
+    source,
+    url: googleSearchUrl(filtered, settings, source).href,
+  }));
 }

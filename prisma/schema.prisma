@@ -134,6 +134,7 @@ model Profile {
   visibility      ProfileVisibility
   isActive        Boolean           @default(true)
   ownerUserId     String?           @db.Uuid
+  deletedAt       DateTime?         @db.Timestamptz(3)
   currentRevision Int               @default(1)
   createdAt       DateTime          @default(now()) @db.Timestamptz(3)
   updatedAt       DateTime          @updatedAt @db.Timestamptz(3)
@@ -581,6 +582,7 @@ model SiteNotice {
   id         String            @id @default(uuid()) @db.Uuid
   authorId   String?           @db.Uuid
   title      String
+  editedAt   DateTime?         @db.Timestamptz(3)
   body       String
   createdAt  DateTime          @default(now()) @db.Timestamptz(3)
   author     User?             @relation(fields: [authorId], references: [id], onDelete: SetNull)

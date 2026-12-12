@@ -3,6 +3,8 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
+  HttpCode,
   ForbiddenException,
   Get,
   Injectable,
@@ -33,6 +35,7 @@ import {
 import { ProfileSummary, ProfileView } from "./dto";
 import { ApiInput, input, profileId } from "./inputs";
 import { Runtime } from "./runtime";
+import { activeStatuses, taskLock } from "../../../packages/core/src/tasks";
 import { SessionGuard, type SessionRequest } from "./session";
 
 const query = z.string().trim().min(1).max(2048);
@@ -79,6 +82,7 @@ const summary = {
   profileType: true,
   visibility: true,
   isActive: true,
+  deletedAt: true,
   ownerUserId: true,
   currentRevision: true,
 } satisfies Prisma.ProfileSelect;
@@ -90,6 +94,7 @@ export function readProfile(access: Access, profile: Profile, userId: string) {
   const manager = access.allows("admin.profiles.manage", scope);
   const owner = profile.ownerUserId === userId;
   return (
+    profile.deletedAt === null &&
     access.allows(viewProfiles, scope) &&
     (profile.isActive ||
       owner ||
@@ -109,6 +114,15 @@ function canEdit(access: Access, profile: Profile, userId: string) {
       access.allows("admin.profiles.manage", scope)
     );
   return access.allows("admin.profiles.manage", scope);
+}
+
+function canDelete(access: Access, profile: Profile, userId: string) {
+  if (!canEdit(access, profile, userId)) return false;
+  return (
+    profile.profileType === "STANDARD" ||
+    profile.visibility === "PRIVATE" ||
+    access.allows("admin.profiles.manage", "profile:" + profile.id)
+  );
 }
 
 function configGroup(value: Prisma.JsonValue) {
@@ -133,6 +147,7 @@ function view(
     visibility: profile.visibility,
     isActive: profile.isActive,
     canEdit: canEdit(access, profile, userId),
+    canDelete: canDelete(access, profile, userId),
     monitoring: {
       collectorEnabled: config.COLLECTION_ENABLED,
       withAi: config.TWO_CAPTCHA_WITH_AI,
@@ -217,6 +232,7 @@ export class ProfileService {
     const userId = request.account.id;
     const access = await readAccess(db, userId, request.sessionId);
     const profiles = await db.profile.findMany({
+      where: { deletedAt: null },
       select: summary,
       orderBy: [{ name: "asc" }, { id: "asc" }],
     });
@@ -226,6 +242,7 @@ export class ProfileService {
       SELECT p.id, CASE WHEN jsonb_typeof(r."configJson"->'profileGroup') = 'string'
         THEN r."configJson"->>'profileGroup' END AS "profileGroup"
       FROM "Profile" p JOIN "ProfileRevision" r ON r."profileId" = p.id AND r.revision = p."currentRevision"
+      WHERE p."deletedAt" IS NULL
     `;
     const groupById = new Map(
       groups.map(({ id, profileGroup }) => [id, profileGroup?.trim() || ""]),
@@ -396,6 +413,29 @@ export class ProfileService {
     });
   }
 
+  remove(request: Request, id: string) {
+    return this.mutate(request, async (tx, access) => {
+      const userId = request.account.id;
+      const profile = await this.profile(tx, access, userId, id);
+      if (!canDelete(access, profile, userId)) throw new ForbiddenException();
+      await taskLock(tx);
+      const active = await tx.task.findFirst({
+        where: { profileId: id, status: { in: activeStatuses } },
+        select: { id: true },
+      });
+      if (active) throw new ConflictException();
+      await tx.profile.update({
+        where: { id },
+        data: { isActive: false, deletedAt: new Date() },
+      });
+      await tx.profileSchedule.updateMany({
+        where: { profileId: id },
+        data: { policy: "DISABLED", nextRunAt: null },
+      });
+      await recordAudit(tx, userId, "profile.deleted", id);
+    });
+  }
+
   metadata(request: Request, id: string, body: z.infer<typeof metadataBody>) {
     return this.mutate(request, async (tx, access) => {
       const userId = request.account.id;
@@ -441,6 +481,12 @@ export class ProfilesController {
   @ApiOkResponse({ type: ProfileView })
   get(@Req() request: Request, @Param("id") id: string) {
     return this.service.get(request, input(profileId, id));
+  }
+
+  @Delete(":id")
+  @HttpCode(204)
+  async remove(@Req() request: Request, @Param("id") id: string) {
+    await this.service.remove(request, input(profileId, id));
   }
 
   @Patch(":id")

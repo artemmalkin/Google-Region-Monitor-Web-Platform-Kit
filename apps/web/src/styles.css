@@ -1309,3 +1309,28 @@ button.outline[aria-pressed="true"] {
 .schedule-save {
   align-items: center;
 }
+
+.workspace-frame button.outline.destructive {
+  border-color: #e8c7c9;
+  color: #962d37;
+}
+.workspace-frame button.outline.destructive:hover:not(:disabled) {
+  background: #fae9ec;
+}
+
+.manual-search-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.65rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.manual-search-links a + a {
+  font-size: 0.85em;
+}
+.report-provider {
+  padding: 0.8rem;
+}
+.report-provider legend {
+  font-weight: 650;
+}

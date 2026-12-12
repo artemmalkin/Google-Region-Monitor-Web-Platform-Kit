@@ -8,6 +8,7 @@ export type Profile = {
   visibility: "SHARED" | "PRIVATE";
   isActive: boolean;
   canEdit: boolean;
+  canDelete: boolean;
   canChangeVisibility: boolean;
   monitoring: {
     canReadReports: boolean;

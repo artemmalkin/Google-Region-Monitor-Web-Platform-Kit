@@ -1,3 +1,4 @@
+import type { GoogleSearchSettings } from "../../../packages/core/src/search-url";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, messageFor, type Profile, type ProfileDetail } from "./api";
 import { ProfileMonitoring, type LaunchDefaults } from "./monitoring-ui";
@@ -87,6 +88,11 @@ export function ReportsWorkspace({
       ].sort((a, b) => a.name.localeCompare(b.name, "ru")),
     );
     selectProfile(updated.id);
+  }
+
+  function removeProfile(id: string) {
+    setProfiles((previous) => previous?.filter((item) => item.id !== id));
+    selectProfile("");
   }
 
   const profile =
@@ -258,6 +264,7 @@ export function ReportsWorkspace({
                 key={profile.id}
                 profile={profile}
                 onChanged={updateProfile}
+                onDeleted={() => removeProfile(profile.id)}
               />
             ) : (
               profiles && <h1>Отчёты</h1>
@@ -272,9 +279,11 @@ export function ReportsWorkspace({
 function ProfileWorkspace({
   profile,
   onChanged,
+  onDeleted,
 }: {
   profile: Profile;
   onChanged(profile: Profile): void;
+  onDeleted(): void;
 }) {
   const [loadedDetail, setDetail] = useState<ProfileDetail>();
   const detail =
@@ -287,6 +296,8 @@ function ProfileWorkspace({
   const [version, setVersion] = useState<{ id: string; personal: boolean }>();
   const [view, setView] = useState<"overview" | "requests">("overview");
   const [editing, setEditing] = useState(false);
+  const [personalSearch, setPersonalSearch] = useState<GoogleSearchSettings>();
+  const [sharedSearch, setSharedSearch] = useState<GoogleSearchSettings>();
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState("");
   const [latestError, setLatestError] = useState("");
@@ -348,6 +359,13 @@ function ProfileWorkspace({
     window.scrollTo(0, 0);
   }
 
+  const search = (publishing ? sharedSearch : personalSearch) ?? {
+    ...detail?.config,
+    ...latest?.launch?.options,
+    mode: latest?.launch?.mode,
+    period: latest?.launch?.period ?? "day",
+    dateRange: latest?.launch?.dateRange,
+  };
   const panel = detail?.monitoring;
   const hasSource = panel?.modes.some(
     (mode) => mode === "2captcha_scrape" || panel.searchTypes.length > 0,
@@ -394,6 +412,8 @@ function ProfileWorkspace({
         <ProfileEditor
           key={detail.revision}
           profile={detail}
+          search={search}
+          onDeleted={onDeleted}
           onCancel={() => {
             setEditing(false);
             window.scrollTo(0, 0);
@@ -473,7 +493,11 @@ function ProfileWorkspace({
                     <button
                       className="outline"
                       aria-expanded={publishing}
-                      onClick={() => setPublishing(!publishing)}
+                      disabled={latest === undefined && !latestError}
+                      onClick={() => {
+                        setSharedSearch(undefined);
+                        setPublishing(!publishing);
+                      }}
                     >
                       {publishing
                         ? "Закрыть форму обновления"
@@ -488,6 +512,7 @@ function ProfileWorkspace({
                 key={detail.revision + "-shared"}
                 profile={detail}
                 initial={latest?.launch}
+                onSearchChange={setSharedSearch}
                 shared
               />
             )}
@@ -504,6 +529,7 @@ function ProfileWorkspace({
                   initial={
                     detail.visibility === "SHARED" ? latest?.launch : undefined
                   }
+                  onSearchChange={setPersonalSearch}
                   onSubmitted={
                     panel.canReadReports
                       ? () => changeView("requests")
@@ -515,7 +541,7 @@ function ProfileWorkspace({
           <div className="report-overview-settings stack">
             {detail ? (
               <>
-                <ProfileSheet profile={detail} />
+                <ProfileSheet profile={detail} search={search} />
                 {detail.canEdit && (
                   <button
                     className="outline"

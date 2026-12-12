@@ -1,3 +1,4 @@
+import { manualSearchUrls } from "../packages/core/src/search-url";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -40,6 +41,33 @@ const config = collectionRequest.parse({
 const plan = collectionPlan(config, 10)!;
 const page = (link: string, title = "Readable headline") =>
   `<!doctype html><main id="search"><div class="g"><a href="${link}"><h3>${title}</h3></a><p class="VwiC3b">Report snippet</p></div></main>`;
+
+test("manual searches carry the selected period, language, domains and source", () => {
+  const links = manualSearchUrls("fixture", {
+    mode: "combined",
+    searchType: "web_news",
+    period: "day",
+    region: "DE",
+    interfaceLang: "de",
+    resultLangs: "de",
+    allowedDomains: [".de"],
+    excludedDomains: ["example.de"],
+  });
+  assert.deepEqual(
+    links.map(({ source }) => source),
+    ["web", "news", "scrape"],
+  );
+  for (const { source, url } of links) {
+    const { searchParams } = new URL(url);
+    assert.equal(searchParams.get("tbs"), "qdr:d");
+    assert.equal(searchParams.get("q"), "fixture site:de -site:example.de");
+    assert.equal(searchParams.get("lr"), "lang_de");
+    assert.equal(searchParams.get("hl"), "de");
+    assert.equal(searchParams.get("gl"), "DE");
+    assert.equal(searchParams.get("udm"), source === "news" ? "12" : null);
+    assert.equal(searchParams.get("filter"), source === "scrape" ? "0" : null);
+  }
+});
 
 test("calendar dates reach each provider request and the report search link", () => {
   const dateRange = { from: "2024-02-29", to: "2024-03-03" };

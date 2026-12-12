@@ -4,25 +4,26 @@ import {
   ResultLanguages,
 } from "./profile-choices";
 import {
-  googleSearchUrl,
+  type GoogleSearchSettings,
   type SearchDateRange,
 } from "../../../packages/core/src/search-url";
 import { Pagination, type Page } from "./pagination";
+import { SearchQueryLink } from "./search-query-link";
 import { SearchPeriod, readPeriod } from "./search-period";
 import { ReportLinks } from "./report-links";
 import { ReportPreview } from "./report-preview-ui";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, messageFor, write, type ProfileDetail } from "./api";
 import { dateLabel, ErrorNotice, useAction } from "./security-ui";
 
 export const modeLabels: Record<string, string> = {
-  google_api: "Google Search API",
-  "2captcha_scrape": "2Captcha Scrape",
+  google_api: "Google Search API · 2Captcha",
+  "2captcha_scrape": "Scrape · 2Captcha",
   combined: "Оба источника",
 };
 export const apiLabels: Record<string, string> = {
   web: "Веб-поиск",
-  news: "Новости",
+  news: "Новости Google · 2Captcha News",
   web_news: "Веб-поиск и новости",
   ai_mode: "Google AI Mode",
 };
@@ -73,11 +74,13 @@ export function ProfileMonitoring({
   shared = false,
   initial,
   onSubmitted,
+  onSearchChange,
 }: {
   shared?: boolean;
   initial?: LaunchDefaults;
   profile: ProfileDetail;
   onSubmitted?(): void;
+  onSearchChange?(settings: GoogleSearchSettings): void;
 }) {
   const panel = profile.monitoring;
   const [submitted, setSubmitted] = useState<Submitted>();
@@ -114,16 +117,18 @@ export function ProfileMonitoring({
       (Array.isArray(config.resultLangs)
         ? config.resultLangs.join(", ")
         : (config.resultLangs ?? "")),
+    allowedDomains: start?.allowedDomains ?? config.allowedDomains ?? [],
+    excludedDomains: start?.excludedDomains ?? config.excludedDomains ?? [],
     period: initial?.period ?? "day",
     dateRange: initial?.dateRange,
     query: "",
   });
-  const manualUrl = (query: string) =>
-    googleSearchUrl(
-      query,
-      previewFields,
-      mode === "2captcha_scrape" ? "scrape" : searchType,
-    ).href;
+  const readDomains = (data: FormData, name: string) =>
+    String(data.get(name) ?? "")
+      .split(/\r?\n/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+
   function showLinks(event: FormEvent<HTMLFormElement>) {
     if (
       (event.target as HTMLElement).closest(
@@ -137,6 +142,8 @@ export function ProfileMonitoring({
       region: String(data.get("region") ?? ""),
       interfaceLang: String(data.get("interfaceLang") ?? ""),
       resultLangs: String(data.get("resultLangs") ?? ""),
+      allowedDomains: readDomains(data, "allowedDomains"),
+      excludedDomains: readDomains(data, "excludedDomains"),
       period: period.period,
       dateRange: period.dateRange,
       query: String(data.get("query") ?? "").trim(),
@@ -155,6 +162,11 @@ export function ProfileMonitoring({
       ? start.searchType
       : (panel.searchTypes[0] ?? "web"),
   );
+  const search = useMemo(
+    () => ({ ...previewFields, mode, searchType }),
+    [previewFields, mode, searchType],
+  );
+  useEffect(() => onSearchChange?.(search), [onSearchChange, search]);
   const action = useAction();
   const nextRequest = useRef<{ payload: string; key: string } | undefined>(
     undefined,
@@ -175,14 +187,8 @@ export function ProfileMonitoring({
         region: String(fields.get("region") ?? ""),
         interfaceLang: String(fields.get("interfaceLang") ?? ""),
         resultLangs: String(fields.get("resultLangs") ?? ""),
-        allowedDomains: String(fields.get("allowedDomains") ?? "")
-          .split(/\r?\n/)
-          .map((part) => part.trim())
-          .filter(Boolean),
-        excludedDomains: String(fields.get("excludedDomains") ?? "")
-          .split(/\r?\n/)
-          .map((part) => part.trim())
-          .filter(Boolean),
+        allowedDomains: readDomains(fields, "allowedDomains"),
+        excludedDomains: readDomains(fields, "excludedDomains"),
       },
       ...(quick
         ? { query: fields.get("query") }
@@ -252,13 +258,11 @@ export function ProfileMonitoring({
               <textarea name="query" rows={2} maxLength={2048} required />
             </label>
             {previewFields.query && (
-              <a
-                href={manualUrl(previewFields.query)}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Проверить запрос в Google
-              </a>
+              <SearchQueryLink
+                query={previewFields.query}
+                label="Проверить запрос в Google"
+                settings={search}
+              />
             )}
           </>
         )}
@@ -276,11 +280,11 @@ export function ProfileMonitoring({
             }
           />
         </div>
-        <details>
-          <summary>Параметры поиска</summary>
+        <fieldset className="stack report-provider">
+          <legend>Источник и параметры сбора</legend>
           <div className="field-grid">
             <label>
-              Источник
+              Источник · 2Captcha
               <select
                 name="mode"
                 value={mode}
@@ -310,7 +314,7 @@ export function ProfileMonitoring({
               </label>
             )}
             <label>
-              Страниц
+              Страниц на запрос
               <input
                 name="maxPages"
                 type="number"
@@ -367,7 +371,7 @@ export function ProfileMonitoring({
                 </label>
               </div>
             )}
-        </details>
+        </fieldset>
         {!quick && (
           <fieldset className="stack query-launch">
             <legend>Запросы для отчёта</legend>
@@ -415,13 +419,7 @@ export function ProfileMonitoring({
                           Включить запрос {item.text}
                         </span>
                       </label>
-                      <a
-                        href={manualUrl(item.text)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {item.text}
-                      </a>
+                      <SearchQueryLink query={item.text} settings={search} />
                     </div>
                   ))}
               </div>

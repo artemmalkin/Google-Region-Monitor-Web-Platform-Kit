@@ -295,6 +295,66 @@ export async function testAccessPhase(
   );
 
   await t.test(
+    "profile removal protects active tasks and disables the schedule",
+    async () => {
+      const ownerProfile = await success<{ id: string }>(
+        await request("profiles", "POST", current, {
+          config: { name: "To remove", queries: ["fixture"] },
+        }),
+        201,
+      );
+      const profilePath = "profiles/" + ownerProfile.id;
+      assert.equal(
+        (await request("profiles/mexico", "DELETE", current)).status,
+        403,
+      );
+      const queued = await db.task.create({
+        data: {
+          type: "USER_REPORT",
+          priority: 1,
+          profileId: ownerProfile.id,
+          profileRevision: 1,
+          dedupeKey: "profile-removal-fixture",
+          requestConfig: {},
+        },
+      });
+      assert.equal((await request(profilePath, "DELETE", current)).status, 409);
+      await db.task.update({
+        where: { id: queued.id },
+        data: { status: "CANCELLED" },
+      });
+      const isolatedSchedule = await db.profileSchedule.create({
+        data: {
+          id: "profile:" + ownerProfile.id,
+          profileId: ownerProfile.id,
+          policy: "CUSTOM",
+          kind: "INTERVAL",
+          intervalMins: 60,
+          timezone: "UTC",
+          settings: {},
+          nextRunAt: new Date(),
+        },
+      });
+      assert.equal((await request(profilePath, "DELETE", current)).status, 204);
+      assert.equal((await request(profilePath, "GET", root)).status, 404);
+      const profiles = await success<{ id: string }[]>(
+        await request("profiles", "GET", root),
+        200,
+      );
+      assert.ok(!profiles.some(({ id }) => id === ownerProfile.id));
+      const retained = await db.task.findUniqueOrThrow({
+        where: { id: queued.id },
+      });
+      assert.equal(retained.status, "CANCELLED");
+      const schedule = await db.profileSchedule.findUniqueOrThrow({
+        where: { id: isolatedSchedule.id },
+      });
+      assert.equal(schedule.policy, "DISABLED");
+      assert.equal(schedule.nextRunAt, null);
+    },
+  );
+
+  await t.test(
     "session revocation, protected administration, cross-account privacy and audit",
     async () => {
       const secondary = await signIn(credentials);

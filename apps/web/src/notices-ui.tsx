@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
-import { Pagination, type Page } from "./pagination";
+import { Pagination, pageSize, type Page } from "./pagination";
 import { dateLabel, ErrorNotice, useAction } from "./security-ui";
 
 type Notice = {
@@ -8,7 +8,12 @@ type Notice = {
   title: string;
   body: string;
   createdAt: string;
+  editedAt: string | null;
   readAt: string | null;
+};
+type SentNotice = Omit<Notice, "readAt"> & {
+  authorName: string | null;
+  recipientCount: number;
 };
 type Recipient = { id: string; displayName: string; email: string };
 
@@ -28,17 +33,29 @@ export function Notices({
   const action = useAction();
   useEffect(() => {
     const controller = new AbortController();
-    void api<Page<Notice>>("notices?offset=" + offset, {
-      signal: controller.signal,
-    })
-      .then((data) => {
-        setNotices(data);
-        setError("");
+    const load = () => {
+      void api<Page<Notice>>("notices?offset=" + offset, {
+        signal: controller.signal,
       })
-      .catch((failure) => {
-        if (!controller.signal.aborted) setError(messageFor(failure));
-      });
-    return () => controller.abort();
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          if (!data.items.length && offset > 0) {
+            setOffset(Math.max(0, offset - pageSize));
+            return;
+          }
+          setNotices(data);
+          setError("");
+        })
+        .catch((failure) => {
+          if (!controller.signal.aborted) setError(messageFor(failure));
+        });
+    };
+    load();
+    const timer = window.setInterval(load, 20_000);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
   }, [offset, revision]);
   function refresh() {
     onChange();
@@ -53,6 +70,12 @@ export function Notices({
   return (
     <main className="catalog stack">
       <h1>Уведомления</h1>
+      {canSend && (
+        <nav className="actions" aria-label="Управление уведомлениями">
+          <a href="#compose-notice">Создать уведомление</a>
+          <a href="#sent-notices">Отправленные уведомления</a>
+        </nav>
+      )}
       <section className="panel stack">
         <div className="actions notice-list-heading">
           <h2>Входящие</h2>
@@ -80,6 +103,7 @@ export function Notices({
             <small>
               {dateLabel(notice.createdAt)}
               {notice.readAt ? "" : " · Новое"}
+              {notice.editedAt && " · Изменено " + dateLabel(notice.editedAt)}
             </small>
             <p>{notice.body}</p>
             {!notice.readAt && (
@@ -99,8 +123,158 @@ export function Notices({
           onChange={setOffset}
         />
       </section>
-      {canSend && <NoticeComposer onSent={refresh} />}
+      {canSend && (
+        <>
+          <NoticeComposer onSent={refresh} />
+          <SentNotices revision={revision} onChanged={refresh} />
+        </>
+      )}
     </main>
+  );
+}
+
+function SentNotices({
+  revision,
+  onChanged,
+}: {
+  revision: number;
+  onChanged(): void;
+}) {
+  const [offset, setOffset] = useState(0);
+  const [sent, setSent] = useState<Page<SentNotice>>();
+  const [editing, setEditing] = useState("");
+  const [error, setError] = useState("");
+  const action = useAction();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Page<SentNotice>>("notices/sent?offset=" + offset, {
+      signal: controller.signal,
+    })
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        if (offset > 0 && !page.items.length) {
+          setOffset(Math.max(0, offset - pageSize));
+          return;
+        }
+        setSent(page);
+        setError("");
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) setError(messageFor(failure));
+      });
+    return () => controller.abort();
+  }, [offset, revision]);
+
+  function edit(event: FormEvent<HTMLFormElement>, id: string) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    void action.run(async () => {
+      await write("notices/" + id, "PATCH", {
+        title: fields.get("title"),
+        body: fields.get("body"),
+      });
+      setEditing("");
+      onChanged();
+    });
+  }
+
+  return (
+    <section id="sent-notices" className="panel stack">
+      <h2>Отправленные уведомления</h2>
+      <ErrorNotice>{error || action.error}</ErrorNotice>
+      {!sent && !error && <p role="status">Загружаем уведомления…</p>}
+      {sent?.items.length === 0 && <p>Пока нет отправленных уведомлений.</p>}
+      {sent?.items.map((notice) => (
+        <article className="panel stack compact notice-message" key={notice.id}>
+          <h3>{notice.title}</h3>
+          <small>
+            {dateLabel(notice.createdAt)} · Получателей: {notice.recipientCount}
+            {notice.authorName ? " · " + notice.authorName : ""}
+          </small>
+          {editing === notice.id ? (
+            <form
+              className="stack"
+              onSubmit={(event) => edit(event, notice.id)}
+            >
+              <label>
+                Заголовок
+                <input
+                  name="title"
+                  aria-label="Заголовок"
+                  defaultValue={notice.title}
+                  maxLength={120}
+                  required
+                />
+              </label>
+              <label>
+                Сообщение
+                <textarea
+                  name="body"
+                  aria-label="Сообщение"
+                  defaultValue={notice.body}
+                  maxLength={4000}
+                  rows={5}
+                  required
+                />
+              </label>
+              <p className="muted">
+                Получатели увидят изменённое сообщение как непрочитанное.
+              </p>
+              <div className="actions">
+                <button disabled={action.busy}>Сохранить изменения</button>
+                <button
+                  type="button"
+                  className="outline"
+                  onClick={() => setEditing("")}
+                >
+                  Отмена
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <p>{notice.body}</p>
+              <div className="actions">
+                <button
+                  className="outline"
+                  disabled={action.busy}
+                  onClick={() => setEditing(notice.id)}
+                >
+                  Редактировать
+                </button>
+                <button
+                  className="outline destructive"
+                  disabled={action.busy}
+                  onClick={() => {
+                    if (
+                      !window.confirm(
+                        "Удалить уведомление у всех его получателей?",
+                      )
+                    )
+                      return;
+                    void action.run(async () => {
+                      await api("notices/" + notice.id, { method: "DELETE" });
+                      onChanged();
+                    });
+                  }}
+                >
+                  Удалить уведомление
+                </button>
+              </div>
+            </>
+          )}
+        </article>
+      ))}
+      <Pagination
+        offset={offset}
+        nextOffset={sent?.nextOffset ?? null}
+        onChange={(next) => {
+          setEditing("");
+          setOffset(next);
+        }}
+      />
+    </section>
   );
 }
 
@@ -170,7 +344,7 @@ function NoticeComposer({ onSent }: { onSent(): void }) {
     });
   }
   return (
-    <form className="panel stack" onSubmit={send}>
+    <form id="compose-notice" className="panel stack" onSubmit={send}>
       <h2>Создать уведомление</h2>
       <label>
         Заголовок <input name="title" maxLength={120} required />

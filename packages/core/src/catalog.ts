@@ -100,6 +100,8 @@ export async function importCatalog(database: PrismaClient, input: unknown) {
           continue;
         }
 
+        if (current.deletedAt) continue;
+
         if (current.profileType !== "STANDARD") {
           throw new Error(
             "Catalog ID conflicts with a custom profile: " + entry.id,

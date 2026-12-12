@@ -12,7 +12,11 @@ export const globalScheduleId = "global";
 export const profileScheduleId = (id: string) => "profile:" + id;
 
 export async function scheduleDueProfiles(db: PrismaClient, now = new Date()) {
-  const due = { policy: "CUSTOM" as const, nextRunAt: { lte: now } };
+  const due = {
+    policy: "CUSTOM" as const,
+    nextRunAt: { lte: now },
+    OR: [{ profileId: null }, { profile: { deletedAt: null } }],
+  };
   if (
     !(await db.profileSchedule.findFirst({ where: due, select: { id: true } }))
   )
