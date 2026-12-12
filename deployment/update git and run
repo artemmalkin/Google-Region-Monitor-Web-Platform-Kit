@@ -1,0 +1,4 @@
+git pull --ff-only
+git log -1 --oneline
+
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --buil
