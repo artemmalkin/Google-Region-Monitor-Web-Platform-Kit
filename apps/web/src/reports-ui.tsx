@@ -327,7 +327,7 @@ function ProfileWorkspace({
     async function load() {
       try {
         const value = await api<{ latest: Latest | null }>(
-          path + "/report?offset=0",
+          path + "/report?offset=0&includePartial=1",
           { signal: controller.signal },
         );
         if (!controller.signal.aborted) {

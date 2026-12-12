@@ -103,17 +103,17 @@ export async function testCollector(
   const settings = {
     concurrency: 2,
     maxOperations: 10,
-    searchTypes: ["web", "news"],
+    searchTypes: ["web", "news", "web_news"],
     withAi: false,
     secret,
     pollIntervalMs: 100,
   };
 
-  function searchPages(pages = 1) {
+  function searchPages(pages = 1, group: "organic" | "news" = "organic") {
     return {
       status: "success",
       groups: {
-        organic: {
+        [group]: {
           items: Array.from({ length: pages }, (_, index) => ({
             title: "Headline including " + secret,
             url: "https://news.example.org/story",
@@ -594,6 +594,122 @@ export async function testCollector(
   );
 
   await t.test(
+    "a 72-operation report keeps its results when submission and polling are uncertain",
+    async () => {
+      const item = await generate(
+        "collector-large-report",
+        "combined",
+        10,
+        "web_news",
+      );
+      const task = await db.task.findUniqueOrThrow({
+        where: { id: item.taskId },
+      });
+      await db.task.update({
+        where: { id: item.taskId },
+        data: {
+          requestConfig: {
+            ...collectionRequest.parse(task.requestConfig),
+            queries: Array.from({ length: 6 }, (_, index) => ({
+              text: "Fixture query " + index,
+              groupId: null,
+            })),
+          },
+        },
+      });
+
+      const submitted = new Set<string>();
+      const provider: Parameters<typeof createCollectionProcessor>[1] = {
+        async submit({ source, queryIndex, firstPage }) {
+          const reference = [queryIndex, source, firstPage].join("-");
+          assert.ok(!submitted.has(reference), "No repeated submission");
+          submitted.add(reference);
+          return reference === "0-web-1"
+            ? { kind: "unknown" }
+            : { kind: "accepted", reference };
+        },
+        async poll(reference) {
+          if (reference === "0-news-1") return { kind: "pending", delayMs: 20 };
+          return {
+            kind: "result",
+            result: reference.includes("-scrape-")
+              ? { status: "success", http_code: 200, body: mockPage }
+              : searchPages(
+                  10,
+                  reference.includes("-news-") ? "news" : "organic",
+                ),
+          };
+        },
+      };
+      await createCollectionProcessor(db, provider, {
+        ...settings,
+        concurrency: 10,
+        maxOperations: 100,
+        pollIntervalMs: 20,
+        pollTimeoutMs: 1,
+      })(item);
+
+      const collected = await db.task.findUniqueOrThrow({
+        where: { id: item.taskId },
+        include: { reportVersion: true, collections: true },
+      });
+      assert.equal(submitted.size, 72);
+      assert.equal(collected.status, "COMPLETED_WITH_WARNINGS");
+      assert.equal(collected.reportVersion?.status, "PARTIAL");
+      assert.equal(
+        collected.collections.filter(({ status }) => status === "DONE").length,
+        70,
+      );
+      assert.deepEqual(
+        collected.collections
+          .filter(({ status }) => status === "UNKNOWN")
+          .map(({ errorCode, providerRef, submissions }) => ({
+            errorCode,
+            providerRef,
+            submissions,
+          }))
+          .sort((a, b) =>
+            String(a.errorCode).localeCompare(String(b.errorCode)),
+          ),
+        [
+          {
+            errorCode: "PROVIDER_OUTCOME_UNKNOWN",
+            providerRef: null,
+            submissions: 1,
+          },
+          {
+            errorCode: "PROVIDER_POLL_TIMEOUT",
+            providerRef: "0-news-1",
+            submissions: 1,
+          },
+        ],
+      );
+      assert.equal(
+        (collected.reportVersion?.summary as { pages: number }).pages,
+        160,
+      );
+
+      const partial = await request(
+        path + "/report?offset=0&includePartial=1",
+        "GET",
+        cookie,
+      );
+      assert.equal(partial.status, 200);
+      assert.equal(
+        (await partial.json()).latest.id,
+        collected.reportVersion?.id,
+      );
+      const successful = await request(
+        path + "/report?offset=0",
+        "GET",
+        cookie,
+      );
+      assert.equal(successful.status, 200);
+      assert.equal((await successful.json()).latest.status, "SUCCESS");
+    },
+  );
+
+  await t.test(
     "collector resumes accepted operations and refuses to resend interrupted submissions",
     async () => {
       async function prepareRecovery(item: CollectionJob) {
@@ -609,16 +725,21 @@ export async function testCollector(
         "collector-resume-known",
         "google_api",
         1,
+        "web_news",
       );
-      await prepareRecovery(accepted);
-      await db.collectionOperation.update({
-        where: { taskId_position: { taskId: accepted.taskId, position: 0 } },
-        data: {
-          status: "PENDING",
-          providerRef: "already-accepted-test",
-          expiresAt: new Date(Date.now() + 60_000),
-        },
-      });
+      const acceptedFlow = await prepareRecovery(accepted);
+      assert.ok(await reserveSubmission(db, acceptedFlow.claim, 1, 2));
+      for (const position of [0, 1]) {
+        await db.collectionOperation.update({
+          where: { taskId_position: { taskId: accepted.taskId, position } },
+          data: {
+            status: "PENDING",
+            providerRef: "already-accepted-" + position,
+            nextActionAt: new Date(2 - position),
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+      }
       await db.collectionRun.update({
         where: { taskId: accepted.taskId },
         data: { leaseUntil: new Date(0) },
@@ -629,19 +750,21 @@ export async function testCollector(
           where: { taskId: accepted.taskId },
         }),
       );
-      let polls = 0;
+      const polls: string[] = [];
       const processor = createCollectionProcessor(
         db,
         twoCaptchaProvider(secret, async (url, options) => {
           assert.notEqual(options?.method, "POST");
-          assert.match(String(url), /already-accepted-test$/);
-          polls++;
-          return Response.json(searchPages());
+          const reference = new URL(String(url)).pathname.split("/").at(-1)!;
+          polls.push(reference);
+          return Response.json(
+            searchPages(1, reference.endsWith("-1") ? "news" : "organic"),
+          );
         }),
         settings,
       );
       await processor(accepted);
-      assert.equal(polls, 1);
+      assert.deepEqual(polls, ["already-accepted-1", "already-accepted-0"]);
       assert.equal(
         (await db.task.findUniqueOrThrow({ where: { id: accepted.taskId } }))
           .status,
@@ -660,14 +783,14 @@ export async function testCollector(
         data: { leaseUntil: new Date(0) },
       });
       await processor(uncertain);
-      assert.equal(polls, 1);
+      assert.equal(polls.length, 2);
       assert.equal(
         (await db.task.findUniqueOrThrow({ where: { id: uncertain.taskId } }))
           .status,
         "WAITING",
       );
       await processor(uncertain);
-      assert.equal(polls, 1);
+      assert.equal(polls.length, 2);
       assert.equal(
         await db.taskDispatch.count({ where: { taskId: uncertain.taskId } }),
         0,

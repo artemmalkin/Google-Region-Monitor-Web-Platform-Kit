@@ -42,6 +42,9 @@ const messages: Record<string, string> = {
   PROVIDER_AUTH_OR_BALANCE:
     "Провайдер отклонил запрос из-за доступа или баланса.",
   PROVIDER_REJECTED: "Провайдер отклонил параметры запроса.",
+  PROVIDER_OUTCOME_UNKNOWN: "2Captcha не подтвердила приём задания.",
+  PROVIDER_POLL_TIMEOUT:
+    "2Captcha не вернула результат за время ожидания. Идентификатор задания сохранён для сверки.",
   MISSING_PAGES: "Часть запрошенных страниц отсутствует.",
   RESULT_EXPIRED: "Срок хранения результата у провайдера истёк.",
   INVALID_PROVIDER_REFERENCE: "Некорректный идентификатор задачи провайдера.",

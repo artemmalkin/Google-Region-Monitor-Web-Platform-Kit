@@ -529,7 +529,12 @@ export class MonitoringService {
     });
   }
 
-  async reports(request: MonitoringActor, id: string, offset?: number) {
+  async reports(
+    request: MonitoringActor,
+    id: string,
+    offset?: number,
+    includePartial = false,
+  ) {
     const db = this.runtime.database;
     const userId = request.account.id;
     const access = await readAccess(
@@ -541,21 +546,21 @@ export class MonitoringService {
     await visibleProfile(db, access, userId, id);
     access.require("reports.view", "profile:" + id);
     if (request.apiTokenId) access.require("api.reports.read", "profile:" + id);
+    const latestFields = {
+      id: true,
+      version: true,
+      generatedAt: true,
+      summary: true,
+      status: true,
+      task: { select: { type: true, requestConfig: true } },
+      content: offset === undefined,
+      rendererVersion: true,
+    } as const;
     const report = await db.report.findUnique({
       where: { key: "profile:" + id },
       select: {
-        latestSuccessfulVersion: {
-          select: {
-            id: true,
-            version: true,
-            generatedAt: true,
-            summary: true,
-            status: true,
-            task: { select: { type: true, requestConfig: true } },
-            content: offset === undefined,
-            rendererVersion: true,
-          },
-        },
+        id: true,
+        latestSuccessfulVersion: { select: latestFields },
         versions: {
           orderBy: { version: "desc" },
           ...paging(offset, 30),
@@ -580,7 +585,17 @@ export class MonitoringService {
     const versions = report?.versions.map(withHtml) ?? [];
     const paged =
       offset === undefined ? undefined : pageResult(versions, offset);
-    const latest = report?.latestSuccessfulVersion;
+    const latest =
+      includePartial && report
+        ? await db.reportVersion.findFirst({
+            where: {
+              reportId: report.id,
+              status: { in: ["SUCCESS", "PARTIAL"] },
+            },
+            orderBy: { version: "desc" },
+            select: latestFields,
+          })
+        : report?.latestSuccessfulVersion;
     const latestVersion = latest && withHtml(latest);
     const task = latestVersion?.task;
     return {
@@ -1274,11 +1289,13 @@ export class MonitoringController {
     @Req() request: SessionRequest,
     @Param("id") id: string,
     @Query("offset") offset?: string,
+    @Query("includePartial") includePartial?: string,
   ) {
     return this.service.reports(
       request,
       input(profileId, id),
       optionalOffset(offset),
+      includePartial === "1",
     );
   }
 

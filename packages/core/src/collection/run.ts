@@ -1,4 +1,4 @@
-import type { CollectionOperation, PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { CollectionProvider } from "./provider";
 import { collectionPlan, collectionRequest, operationSchema } from "./plan";
@@ -30,6 +30,19 @@ type Settings = {
 
 const defaultPoll = 3500;
 const defaultTimeout = 6 * 60_000;
+const operationSchedule = {
+  position: true,
+  spec: true,
+  status: true,
+  errorCode: true,
+  submissions: true,
+  providerRef: true,
+  nextActionAt: true,
+  expiresAt: true,
+} as const;
+type ScheduledOperation = Prisma.CollectionOperationGetPayload<{
+  select: typeof operationSchedule;
+}>;
 
 export function createCollectionProcessor(
   db: PrismaClient,
@@ -41,7 +54,7 @@ export function createCollectionProcessor(
 
   async function rememberResult(
     claim: Claim,
-    row: CollectionOperation,
+    row: ScheduledOperation,
     payload: unknown,
     providerRef: string,
   ) {
@@ -57,7 +70,7 @@ export function createCollectionProcessor(
     });
   }
 
-  async function submit(claim: Claim, row: CollectionOperation) {
+  async function submit(claim: Claim, row: ScheduledOperation) {
     const operation = operationSchema.parse(row.spec);
     const outcome = await provider.submit(operation);
     if (outcome.kind === "accepted") {
@@ -95,8 +108,8 @@ export function createCollectionProcessor(
     );
   }
 
-  async function poll(claim: Claim, row: CollectionOperation) {
-    if (!row.providerRef || !row.expiresAt || row.expiresAt <= new Date()) {
+  async function poll(claim: Claim, row: ScheduledOperation) {
+    if (!row.providerRef || !row.expiresAt) {
       await updateCollection(db, claim, row.position, {
         status: "UNKNOWN",
         errorCode: "PROVIDER_POLL_TIMEOUT",
@@ -106,23 +119,24 @@ export function createCollectionProcessor(
     const outcome = await provider.poll(row.providerRef);
     if (outcome.kind === "result") {
       await rememberResult(claim, row, outcome.result, row.providerRef);
-    } else {
-      await updateCollection(
-        db,
-        claim,
-        row.position,
-        outcome.kind === "failed"
-          ? { status: "FAILED", errorCode: outcome.code }
+      return;
+    }
+    const now = Date.now();
+    const expiresAt = row.expiresAt.getTime();
+    await updateCollection(
+      db,
+      claim,
+      row.position,
+      outcome.kind === "failed"
+        ? { status: "FAILED", errorCode: outcome.code }
+        : now >= expiresAt
+          ? { status: "UNKNOWN", errorCode: "PROVIDER_POLL_TIMEOUT" }
           : {
               nextActionAt: new Date(
-                Math.min(
-                  row.expiresAt.getTime(),
-                  Date.now() + Math.max(pollMs, outcome.delayMs),
-                ),
+                Math.min(expiresAt, now + Math.max(pollMs, outcome.delayMs)),
               ),
             },
-      );
-    }
+    );
   }
 
   return async (job: CollectionJob) => {
@@ -176,6 +190,7 @@ export function createCollectionProcessor(
           db.collectionOperation.findMany({
             where: { taskId: task.id },
             orderBy: { position: "asc" },
+            select: operationSchedule,
           }),
         ]);
         const cancelling = current.status === "CANCELLING";
@@ -186,14 +201,15 @@ export function createCollectionProcessor(
         const scrapeBlocked = rows.some(
           (row) => row.errorCode === "GOOGLE_BLOCKED",
         );
-        const inFlight = rows.filter((row) => row.status === "PENDING");
+        const [nextPoll] = rows
+          .filter((row) => row.status === "PENDING")
+          .sort((a, b) => a.nextActionAt.getTime() - b.nextActionAt.getTime());
 
-        if (cancelling || unknown || authFailure || scrapeBlocked) {
+        if (cancelling || authFailure || scrapeBlocked) {
           const skip = rows.filter(
             (row) =>
               row.status === "READY" &&
               (cancelling ||
-                unknown ||
                 authFailure ||
                 operationSchema.parse(row.spec).source === "scrape"),
           );
@@ -216,16 +232,22 @@ export function createCollectionProcessor(
         }
 
         const ready = rows.filter((row) => row.status === "READY");
-        if (!ready.length && !inFlight.length) {
-          if (unknown) await finishCollection(db, claim, { kind: "unknown" });
-          else if (cancelling)
-            await finishCollection(db, claim, { kind: "cancelled" });
-          else {
+        if (!ready.length && !nextPoll) {
+          if (cancelling) {
+            await finishCollection(db, claim, {
+              kind: unknown ? "unknown" : "cancelled",
+            });
+          } else {
+            const collected = await db.collectionOperation.findMany({
+              where: { taskId: task.id },
+              orderBy: { position: "asc" },
+              select: { spec: true, result: true, errorCode: true },
+            });
             const profileName = object(task.revision.configJson).name;
             const compiled = compileReport(
               typeof profileName === "string" ? profileName : task.profileId,
               config,
-              rows.map((row) => ({
+              collected.map((row) => ({
                 operation: operationSchema.parse(row.spec),
                 result: row.result
                   ? collectionResultSchema.parse(row.result)
@@ -235,7 +257,9 @@ export function createCollectionProcessor(
               new Date(),
               settings.secret,
             );
-            if (!compiled.summary.pages) {
+            if (unknown && !compiled.summary.pages) {
+              await finishCollection(db, claim, { kind: "unknown" });
+            } else if (!compiled.summary.pages) {
               await finishCollection(db, claim, {
                 kind: "failure",
                 error: authFailure
@@ -246,7 +270,10 @@ export function createCollectionProcessor(
               });
             } else {
               await finishCollection(db, claim, {
-                kind: compiled.summary.diagnostics ? "partial" : "success",
+                kind:
+                  unknown || compiled.summary.diagnostics
+                    ? "partial"
+                    : "success",
                 content: compiled.content,
                 summary: compiled.summary,
                 html: renderReport(compiled.content),
@@ -257,11 +284,8 @@ export function createCollectionProcessor(
         }
 
         const now = Date.now();
-        const duePoll = inFlight.find(
-          (row) => row.nextActionAt.getTime() <= now,
-        );
-        if (duePoll) {
-          await poll(claim, duePoll);
+        if (nextPoll && nextPoll.nextActionAt.getTime() <= now) {
+          await poll(claim, nextPoll);
           continue;
         }
         const dueSubmit = ready.find(
@@ -281,7 +305,7 @@ export function createCollectionProcessor(
           await submit(claim, dueSubmit);
           continue;
         }
-        if (!inFlight.length) {
+        if (!nextPoll) {
           const retryAt = Math.min(
             ...ready.map((row) => row.nextActionAt.getTime()),
           );
@@ -292,9 +316,7 @@ export function createCollectionProcessor(
           );
           return;
         }
-        const dueAt = Math.min(
-          ...inFlight.map((row) => row.nextActionAt.getTime()),
-        );
+        const dueAt = nextPoll.nextActionAt.getTime();
         await sleep(Math.min(1000, Math.max(10, dueAt - now)));
       }
     } finally {
