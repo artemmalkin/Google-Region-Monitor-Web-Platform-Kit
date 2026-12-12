@@ -4,6 +4,7 @@ export type Profile = {
   name: string;
   revision: number;
   profileGroup?: string;
+  queryCount?: number;
   type: "STANDARD" | "CUSTOM";
   visibility: "SHARED" | "PRIVATE";
   isActive: boolean;

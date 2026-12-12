@@ -31,6 +31,9 @@ import { readAccess, type Access } from "./access";
 import {
   apiTypes,
   collectionModes,
+  defaultGeneration,
+  GenerationError,
+  prepareGeneration,
 } from "../../../packages/core/src/generation";
 import { ProfileSummary, ProfileView } from "./dto";
 import { ApiInput, input, profileId } from "./inputs";
@@ -227,7 +230,7 @@ export class ProfileService {
     });
   }
 
-  async list(request: Request) {
+  async list(request: Request, includeQueryCount = false) {
     const db = this.runtime.database;
     const userId = request.account.id;
     const access = await readAccess(db, userId, request.sessionId);
@@ -237,22 +240,32 @@ export class ProfileService {
       orderBy: [{ name: "asc" }, { id: "asc" }],
     });
     const groups = await db.$queryRaw<
-      { id: string; profileGroup: string | null }[]
+      { id: string; profileGroup: string | null; config: Prisma.JsonValue }[]
     >`
       SELECT p.id, CASE WHEN jsonb_typeof(r."configJson"->'profileGroup') = 'string'
-        THEN r."configJson"->>'profileGroup' END AS "profileGroup"
+        THEN r."configJson"->>'profileGroup' END AS "profileGroup",
+        CASE WHEN ${includeQueryCount} THEN r."configJson" END AS config
       FROM "Profile" p JOIN "ProfileRevision" r ON r."profileId" = p.id AND r.revision = p."currentRevision"
       WHERE p."deletedAt" IS NULL
     `;
-    const groupById = new Map(
-      groups.map(({ id, profileGroup }) => [id, profileGroup?.trim() || ""]),
-    );
+    const configById = new Map(groups.map((row) => [row.id, row]));
     return profiles
       .filter((profile) => readProfile(access, profile, userId))
-      .map((profile) => ({
-        ...view(profile, access, userId, this.runtime.config),
-        profileGroup: groupById.get(profile.id) ?? "",
-      }));
+      .map((profile) => {
+        const row = configById.get(profile.id);
+        const result = {
+          ...view(profile, access, userId, this.runtime.config),
+          profileGroup: row?.profileGroup?.trim() ?? "",
+        };
+        if (!includeQueryCount) return result;
+        try {
+          const { queries } = prepareGeneration(row?.config, defaultGeneration);
+          return { ...result, queryCount: queries.length };
+        } catch (error) {
+          if (!(error instanceof GenerationError)) throw error;
+          return { ...result, queryCount: 0 };
+        }
+      });
   }
 
   async get(request: Request, id: string) {
@@ -467,8 +480,8 @@ export class ProfilesController {
 
   @Get()
   @ApiOkResponse({ type: [ProfileSummary] })
-  list(@Req() request: Request) {
-    return this.service.list(request);
+  list(@Req() request: Request, @Query("queryCounts") queryCounts?: string) {
+    return this.service.list(request, queryCounts === "1");
   }
 
   @Post()

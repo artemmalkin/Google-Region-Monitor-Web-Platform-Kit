@@ -40,6 +40,12 @@ export class ProfileSummary {
   @ApiProperty({ required: false })
   profileGroup?: string;
 
+  @ApiProperty({
+    required: false,
+    description: "Effective query count when queryCounts=1",
+  })
+  queryCount?: number;
+
   @ApiProperty()
   revision!: number;
 

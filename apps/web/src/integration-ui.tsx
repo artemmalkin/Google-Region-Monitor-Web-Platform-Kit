@@ -132,12 +132,10 @@ export function Integration({ permissions }: { permissions: string[] }) {
   return (
     <main className="catalog">
       <h1>API и расходы</h1>
-      {(canReadCosts || permissions.includes("admin.settings.manage")) && (
-        <ProviderPanel
-          canRead={canReadCosts}
-          canEdit={permissions.includes("admin.settings.manage")}
-        />
-      )}
+      <ProviderPanel
+        canRead={canReadCosts}
+        canEdit={permissions.includes("admin.settings.manage")}
+      />
       <ErrorNotice>{loadError || action.error}</ErrorNotice>
       <section className="panel stack">
         <h2>Токены API</h2>

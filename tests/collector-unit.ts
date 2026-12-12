@@ -24,6 +24,7 @@ import {
   prepareGeneration,
 } from "../packages/core/src/generation";
 import { twoCaptchaProvider } from "../packages/core/src/collection/provider";
+import { collectionWorkload } from "../packages/core/src/collection/workload";
 
 const query = { text: "news site:example.com", groupId: "news" };
 const config = collectionRequest.parse({
@@ -142,6 +143,22 @@ test("collector plans distinct Web, News and Scrape operations from the immutabl
     "lang_th|lang_vi|lang_en",
   );
   assert.equal(resultLanguageFilter(["es", "bn"]), "");
+});
+
+test("monthly forecast counts the same provider tasks as a full report", () => {
+  const options = { ...config, maxPages: 10 };
+  const queries = Array.from({ length: 6 }, () => query);
+  const workload = collectionWorkload(options, queries.length);
+  assert.deepEqual(workload, [
+    { source: "web", pages: 10, withAi: true, count: 6 },
+    { source: "news", pages: 10, withAi: false, count: 6 },
+    { source: "scrape", pages: 1, withAi: false, count: 60 },
+  ]);
+  assert.equal(collectionPlan({ ...options, queries }, 100)?.length, 72);
+  assert.equal(
+    workload.reduce((sum, item) => sum + item.count, 0) * 2 * 31,
+    4464,
+  );
 });
 
 test("collector gives direct addresses priority, fills HTML fallback pages and detects a blocked page", () => {

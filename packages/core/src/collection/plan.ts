@@ -2,6 +2,7 @@ import { z } from "zod";
 import { generationInput, validSearchPeriod } from "../generation";
 
 import { google, googleSearchUrl } from "../search-url";
+import { collectionSources, collectionWorkload } from "./workload";
 export { google, resultLanguageFilter } from "../search-url";
 
 export const collectionRequest = z
@@ -25,7 +26,7 @@ export const collectionRequest = z
 export type CollectionRequest = z.infer<typeof collectionRequest>;
 
 export const operationSchema = z.object({
-  source: z.enum(["web", "news", "ai_mode", "scrape"]),
+  source: z.enum(collectionSources),
   queryIndex: z.number().int().min(0),
   firstPage: z.number().int().min(1).max(10),
   lastPage: z.number().int().min(1).max(10),
@@ -38,29 +39,27 @@ export function collectionPlan(
   request: CollectionRequest,
   maxOperations: number,
 ) {
-  const sources: Operation["source"][] =
-    request.mode === "2captcha_scrape"
-      ? []
-      : request.searchType === "web_news"
-        ? ["web", "news"]
-        : [request.searchType];
+  const workload = collectionWorkload(request, request.queries.length);
+  const search = workload.filter(({ source }) => source !== "scrape");
   const scrape = request.mode !== "google_api";
-  const count =
-    request.queries.length * (sources.length + (scrape ? request.maxPages : 0));
+  const count = workload.reduce(
+    (total, operation) => total + operation.count,
+    0,
+  );
   if (count > maxOperations) return null;
   const plan: Operation[] = [];
 
   for (const [queryIndex, query] of request.queries.entries()) {
     const base = googleSearchUrl(query.text, request);
-    for (const source of sources) {
+    for (const { source, pages, withAi } of search) {
       const url = googleSearchUrl(query.text, request, source);
       plan.push({
         source,
         queryIndex,
         firstPage: 1,
-        lastPage: source === "ai_mode" ? 1 : request.maxPages,
+        lastPage: pages,
         url: url.href,
-        withAi: source === "web" && request.withAi,
+        withAi,
       });
     }
     if (scrape) {

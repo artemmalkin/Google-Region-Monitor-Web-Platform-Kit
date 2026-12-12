@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
+import type { BudgetRate } from "../../../packages/core/src/collection/workload";
 import { api, messageFor, write } from "./api";
+import { BudgetCalculator } from "./budget-ui";
 import { ErrorNotice, dateLabel, useAction } from "./security-ui";
 
 type Settings = { concurrentRequests: number; intervalMs: number };
@@ -8,6 +10,7 @@ type Stats = {
   unconfigured?: boolean;
   failed?: boolean;
   balance?: number | null;
+  budgetRates?: BudgetRate[];
   types?: {
     type: string;
     available: boolean;
@@ -89,8 +92,9 @@ export function ProviderPanel({
 
   return (
     <>
+      <BudgetCalculator history={stat} canReadHistory={canRead} />
       {canRead && (
-        <section className="panel stack">
+        <section className="panel stack" id="provider-stats">
           <h2>Баланс и статистика 2Captcha</h2>
           <ErrorNotice>{error || action.error}</ErrorNotice>
           <div className="actions">

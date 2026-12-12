@@ -82,6 +82,23 @@ export async function testCollector(
   });
   const path = "profiles/" + profile.id;
 
+  await t.test(
+    "budget uses current query counts from visible profiles",
+    async () => {
+      const response = await request("profiles?queryCounts=1", "GET", cookie);
+      assert.equal(response.status, 200);
+      const rows = (await response.json()) as {
+        id: string;
+        queryCount: number;
+      }[];
+      assert.equal(rows.find(({ id }) => id === profile.id)?.queryCount, 1);
+      assert.equal(
+        (await request("profiles?queryCounts=1", "GET")).status,
+        401,
+      );
+    },
+  );
+
   async function generate(
     key: string,
     mode: string,
@@ -417,6 +434,10 @@ export async function testCollector(
                     status: "done",
                     response_id: "provider-live-goto",
                     price: 0.1,
+                    params: {
+                      url: "https://www.google.com/search?q=fixture&udm=12",
+                      page_num: 1,
+                    },
                   },
                 ]
               : [],
@@ -426,6 +447,9 @@ export async function testCollector(
       assert.equal(stats.balance, 3);
       assert.equal(stats.types[0].estimatedRemaining, 30);
       assert.equal(stats.lastReport?.amount, 0.1);
+      assert.deepEqual(stats.budgetRates, [
+        { source: "news", pages: 1, withAi: false, count: 1, average: 0.1 },
+      ]);
     },
   );
 
