@@ -25,6 +25,7 @@ import {
 } from "../packages/core/src/generation";
 import { twoCaptchaProvider } from "../packages/core/src/collection/provider";
 import { collectionWorkload } from "../packages/core/src/collection/workload";
+import { parseReportDomains } from "../packages/core/src/report-domains";
 
 const query = { text: "news site:example.com", groupId: "news" };
 const config = collectionRequest.parse({
@@ -42,6 +43,17 @@ const config = collectionRequest.parse({
 const plan = collectionPlan(config, 10)!;
 const page = (link: string, title = "Readable headline") =>
   `<!doctype html><main id="search"><div class="g"><a href="${link}"><h3>${title}</h3></a><p class="VwiC3b">Report snippet</p></div></main>`;
+
+test("report domain filters accept sites, zones, and international domains", () => {
+  assert.deepEqual(
+    parseReportDomains(
+      ".RU, https://News.Example.com/articles\n*.рф; news.example.com",
+    ),
+    ["ru", "news.example.com", "xn--p1ai"],
+  );
+  assert.deepEqual(parseReportDomains(""), []);
+  assert.equal(parseReportDomains("https://user@example.com"), null);
+});
 
 test("manual searches carry the selected period, language, domains and source", () => {
   const links = manualSearchUrls("fixture", {

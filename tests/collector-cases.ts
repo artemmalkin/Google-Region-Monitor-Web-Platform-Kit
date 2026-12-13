@@ -1450,15 +1450,30 @@ export async function testCollector(
         password: "fixture-premium-secret",
       });
       const target = "https://news.example.org/shared-article-" + randomUUID();
+      const domains = new Map<number, string>([
+        [25, "https://another.net/article"],
+        [26, "https://example.ru:8443/article"],
+        [27, "https://world.example.ru/article"],
+        [28, "https://notexample.ru/article"],
+      ]);
       const content = {
         queries: [{ text: "fixture", groupId: null }],
         entries: Array.from({ length: 31 }, (_, index) => ({
           title: "Headline " + index,
           snippet: "",
-          display: "news.example.org",
-          url: [0, 29].includes(index)
-            ? target + "#item-" + index
-            : target + "-" + index,
+          display:
+            index === 30 ? "archive.example.ru › articles" : "news.example.org",
+          url:
+            index === 30
+              ? null
+              : (domains.get(index) ??
+                ([0, 29].includes(index)
+                  ? target + "#item-" + index
+                  : target + "-" + index)),
+          ...(index === 30 && {
+            redirectUrl:
+              "https://www.google.com/goto?url=fixture_report_domain",
+          }),
           sources: [{ source: "web", queryIndex: 0, page: 1 }],
         })),
       };
@@ -1538,6 +1553,47 @@ export async function testCollector(
       assert.equal(all.marks[0].visited, true);
       assert.equal(all.marks[29].visited, true);
       assert.equal(all.marks[1].visited, false);
+
+      const filters = new URLSearchParams({
+        allowedDomains: ".RU",
+        excludedDomains: "https://world.example.ru/articles, notexample.ru",
+        page: "2",
+        items: "25",
+        queries: "0",
+        q: "Headline",
+      });
+      for (const reference of [
+        url,
+        "tasks/" + today.taskId + "/report-preview",
+        path + "/report-preview",
+      ]) {
+        const response = await request(
+          reference + "?" + filters,
+          "GET",
+          cookie,
+        );
+        assert.equal(response.status, 200);
+        const filtered = await response.json();
+        assert.deepEqual(filtered.pageInfo, { page: 1, size: 25, total: 2 });
+        assert.deepEqual(
+          filtered.content.entries.map(({ title }: { title: string }) => title),
+          ["Headline 26", "Headline 30"],
+        );
+      }
+      const exact = await request(
+        url + "?allowedDomains=example.ru&items=all",
+        "GET",
+        cookie,
+      );
+      assert.equal(exact.status, 200);
+      assert.equal((await exact.json()).pageInfo.total, 3);
+      const disallowed = await request(
+        url + "?allowedDomains=.net&excludedDomains=another.net",
+        "GET",
+        cookie,
+      );
+      assert.equal(disallowed.status, 200);
+      assert.equal((await disallowed.json()).pageInfo.total, 0);
 
       assert.equal((await request(newest, "DELETE", member)).status, 403);
       await db.collectionOperation.create({

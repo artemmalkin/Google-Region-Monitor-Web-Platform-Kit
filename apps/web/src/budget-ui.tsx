@@ -20,6 +20,17 @@ type Scenario = Omit<WorkloadOptions, "maxPages"> & {
   runs: string;
   queries: string;
 };
+type SharedScenario = Omit<Scenario, "mode" | "searchType" | "withAi"> & {
+  mode: Scenario["mode"] | "";
+  searchType: Scenario["searchType"] | "";
+};
+const sharedDefaults: SharedScenario = {
+  mode: "",
+  searchType: "",
+  pages: "10",
+  runs: "3",
+  queries: "",
+};
 
 const modes = ["google_api", "2captcha_scrape", "combined"] as const;
 const searchTypes = ["web", "news", "web_news", "ai_mode"] as const;
@@ -51,6 +62,36 @@ function monthNow() {
 function validInteger(value: string, maximum = Number.MAX_SAFE_INTEGER) {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= maximum;
+}
+
+function profileDefaults(profile: Profile, shared: SharedScenario): Scenario {
+  const allowed = availableModes(profile);
+  const types = profile.monitoring.searchTypes;
+  const count = profile.queryCount ?? 0;
+  return {
+    ...shared,
+    mode:
+      shared.mode && allowed.includes(shared.mode)
+        ? shared.mode
+        : allowed.includes("combined")
+          ? "combined"
+          : allowed[0],
+    searchType:
+      shared.searchType && types.includes(shared.searchType)
+        ? shared.searchType
+        : types.includes("web_news")
+          ? "web_news"
+          : (searchTypes.find((type) => types.includes(type)) ?? "web"),
+    queries:
+      shared.queries === "" || validInteger(shared.queries)
+        ? String(
+            shared.queries === ""
+              ? count
+              : Math.min(count, Number(shared.queries)),
+          )
+        : shared.queries,
+    withAi: false,
+  };
 }
 
 function priceFor(kind: OperationKind, history: History | null | undefined) {
@@ -85,7 +126,10 @@ export function BudgetCalculator({
   const [profiles, setProfiles] = useState<Profile[]>();
   const [error, setError] = useState("");
   const [month, setMonth] = useState(monthNow);
-  const [selected, setSelected] = useState(new Map<string, Scenario>());
+  const [shared, setShared] = useState(sharedDefaults);
+  const [selected, setSelected] = useState(
+    new Map<string, Partial<Scenario>>(),
+  );
   const [overrides, setOverrides] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -111,21 +155,34 @@ export function BudgetCalculator({
   function choose(profile: Profile, checked: boolean) {
     setSelected((previous) => {
       const next = new Map(previous);
-      if (checked) {
-        next.set(profile.id, {
-          mode: availableModes(profile)[0],
-          searchType:
-            searchTypes.find((type) =>
-              profile.monitoring.searchTypes.includes(type),
-            ) ?? "web",
-          pages: "1",
-          runs: "1",
-          queries: String(profile.queryCount),
-          withAi: false,
-        });
-      } else next.delete(profile.id);
+      if (checked) next.set(profile.id, {});
+      else next.delete(profile.id);
       return next;
     });
+  }
+
+  function chooseAll() {
+    setSelected(
+      (previous) =>
+        new Map(profiles?.map(({ id }) => [id, previous.get(id) ?? {}])),
+    );
+  }
+
+  function editShared<K extends keyof SharedScenario>(
+    key: K,
+    value: SharedScenario[K],
+  ) {
+    setShared((previous) => ({ ...previous, [key]: value }));
+    setSelected(
+      (previous) =>
+        new Map(
+          [...previous].map(([id, fields]) => {
+            const next = { ...fields };
+            delete next[key];
+            return [id, next];
+          }),
+        ),
+    );
   }
 
   function edit(profile: Profile, patch: Partial<Scenario>) {
@@ -144,8 +201,9 @@ export function BudgetCalculator({
       : 0;
   const rates = new Map<string, OperationKind>();
   const rows = (profiles ?? []).flatMap((profile) => {
-    const scenario = selected.get(profile.id);
-    if (!scenario) return [];
+    const overrides = selected.get(profile.id);
+    if (!overrides) return [];
+    const scenario = { ...profileDefaults(profile, shared), ...overrides };
     const aiOnly =
       scenario.mode === "google_api" && scenario.searchType === "ai_mode";
     const maxPages = aiOnly ? 1 : Number(scenario.pages);
@@ -247,6 +305,24 @@ export function BudgetCalculator({
       {!!profiles?.length && (
         <fieldset className="budget-profile-picker">
           <legend>Профили для расчёта</legend>
+          <div className="actions">
+            <button
+              type="button"
+              className="outline"
+              disabled={selected.size === profiles.length}
+              onClick={chooseAll}
+            >
+              Выбрать все
+            </button>
+            <button
+              type="button"
+              className="outline"
+              disabled={!selected.size}
+              onClick={() => setSelected(new Map())}
+            >
+              Снять все
+            </button>
+          </div>
           {groupProfiles(profiles).map(([group, members]) => (
             <details key={group} open>
               <summary>{group || "Без группы"}</summary>
@@ -268,6 +344,80 @@ export function BudgetCalculator({
               </div>
             </details>
           ))}
+        </fieldset>
+      )}
+      {!!profiles?.length && (
+        <fieldset className="budget-scenario stack">
+          <legend>Настройки для всех профилей</legend>
+          <div className="budget-fields">
+            <label>
+              Общий режим
+              <select
+                value={shared.mode}
+                onChange={(event) =>
+                  editShared(
+                    "mode",
+                    event.target.value as SharedScenario["mode"],
+                  )
+                }
+              >
+                <option value="">Максимум по профилю</option>
+                {modes.map((mode) => (
+                  <option value={mode} key={mode}>
+                    {modeLabels[mode]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Общий тип поиска
+              <select
+                value={shared.searchType}
+                onChange={(event) =>
+                  editShared(
+                    "searchType",
+                    event.target.value as SharedScenario["searchType"],
+                  )
+                }
+              >
+                <option value="">Максимум по профилю</option>
+                {searchTypes.map((type) => (
+                  <option value={type} key={type}>
+                    {apiLabels[type]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Запросов на профиль
+              <input
+                type="number"
+                min="1"
+                placeholder="Все запросы"
+                value={shared.queries}
+                onChange={(event) => editShared("queries", event.target.value)}
+              />
+            </label>
+            <label>
+              Страниц для всех
+              <input
+                type="number"
+                min="1"
+                max="10"
+                value={shared.pages}
+                onChange={(event) => editShared("pages", event.target.value)}
+              />
+            </label>
+            <label>
+              Отчётов в день для всех
+              <input
+                type="number"
+                min="1"
+                value={shared.runs}
+                onChange={(event) => editShared("runs", event.target.value)}
+              />
+            </label>
+          </div>
         </fieldset>
       )}
       {predictions.map(

@@ -1309,12 +1309,22 @@ export class MonitoringController {
     @Query("queries") queries?: string,
     @Query("q") search?: string,
     @Query("watch") watch?: string,
+    @Query("allowedDomains") allowedDomains?: string,
+    @Query("excludedDomains") excludedDomains?: string,
   ) {
     return this.service.reportPreview(
       request,
       input(profileId, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items, queries, search, watch),
+      articleRange(
+        page,
+        items,
+        queries,
+        search,
+        watch,
+        allowedDomains,
+        excludedDomains,
+      ),
     );
   }
 
@@ -1328,12 +1338,22 @@ export class MonitoringController {
     @Query("queries") queries?: string,
     @Query("q") search?: string,
     @Query("watch") watch?: string,
+    @Query("allowedDomains") allowedDomains?: string,
+    @Query("excludedDomains") excludedDomains?: string,
   ) {
     return this.service.taskPreview(
       request,
       input(uuid, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items, queries, search, watch),
+      articleRange(
+        page,
+        items,
+        queries,
+        search,
+        watch,
+        allowedDomains,
+        excludedDomains,
+      ),
     );
   }
 
@@ -1347,12 +1367,22 @@ export class MonitoringController {
     @Query("queries") queries?: string,
     @Query("q") search?: string,
     @Query("watch") watch?: string,
+    @Query("allowedDomains") allowedDomains?: string,
+    @Query("excludedDomains") excludedDomains?: string,
   ) {
     return this.service.versionPreview(
       request,
       input(uuid, id),
       input(z.string().max(80), known ?? ""),
-      articleRange(page, items, queries, search, watch),
+      articleRange(
+        page,
+        items,
+        queries,
+        search,
+        watch,
+        allowedDomains,
+        excludedDomains,
+      ),
     );
   }
 

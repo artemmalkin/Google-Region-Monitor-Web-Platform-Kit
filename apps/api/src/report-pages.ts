@@ -1,6 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { object } from "../../../packages/core/src/collection/results";
+import {
+  parseReportDomains,
+  reportDomainFilterLength,
+} from "../../../packages/core/src/report-domains";
 import { readReportPolicy } from "../../../packages/core/src/report-retention";
 import {
   lookupVisits,
@@ -17,9 +21,19 @@ export function articleRange(
   queries?: string,
   search?: string,
   watch?: string,
+  allowedDomains?: string,
+  excludedDomains?: string,
 ) {
   if (
-    [page, items, queries, search, watch].every((value) => value === undefined)
+    [
+      page,
+      items,
+      queries,
+      search,
+      watch,
+      allowedDomains,
+      excludedDomains,
+    ].every((value) => value === undefined)
   )
     return undefined;
   const ids = input(
@@ -29,6 +43,11 @@ export function articleRange(
       .regex(/^(?:[0-9]{1,5}(?:,[0-9]{1,5})*)?$/),
     queries ?? "",
   );
+  const domains = z
+    .string()
+    .max(reportDomainFilterLength)
+    .transform(parseReportDomains)
+    .pipe(z.array(z.string()));
   return {
     watch: watch === "1",
     page: input(z.coerce.number().int().min(1).max(100_000), page ?? "1"),
@@ -37,9 +56,19 @@ export function articleRange(
     keywords: input(z.string().trim().max(200), search ?? "")
       .split(/\s+/)
       .filter(Boolean),
+    allowedDomains: input(domains, allowedDomains ?? ""),
+    excludedDomains: input(domains, excludedDomains ?? ""),
   };
 }
 export type ArticleRange = NonNullable<ReturnType<typeof articleRange>>;
+
+function matchesDomain(rules: string[]) {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM unnest(ARRAY[${Prisma.join(rules)}]::text[]) AS listed(domain)
+    WHERE destination.host = listed.domain
+      OR right(destination.host, length(listed.domain) + 1) = '.' || listed.domain
+  )`;
+}
 
 export async function reportPage(
   runtime: Runtime,
@@ -68,12 +97,29 @@ export async function reportPage(
       WHERE strpos(lower(COALESCE(item.entry->>'title','') || ' ' || COALESCE(item.entry->>'snippet','')), lower(word)) = 0
     )`
     : Prisma.empty;
+  const hasDomains =
+    range.allowedDomains.length > 0 || range.excludedDomains.length > 0;
+  const hostColumn = hasDomains
+    ? Prisma.sql`CROSS JOIN LATERAL (
+        VALUES (lower(rtrim(COALESCE(
+          substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"}),
+          substring(btrim(item.entry->>'display') FROM ${"(?i)^(?:https?://)?([^/:?#@[:space:]›»|]+)(?:[/:?#[:space:]›»|]|$)"}),
+          ''), '.')))
+      ) AS destination(host)`
+    : Prisma.empty;
+  const allowedFilter = range.allowedDomains.length
+    ? Prisma.sql`AND ${matchesDomain(range.allowedDomains)}`
+    : Prisma.empty;
+  const excludedFilter = range.excludedDomains.length
+    ? Prisma.sql`AND NOT ${matchesDomain(range.excludedDomains)}`
+    : Prisma.empty;
   const filtered =
-    range.queries.length || range.keywords.length
+    range.queries.length || range.keywords.length || hasDomains
       ? Prisma.sql`SELECT content, COALESCE((
         SELECT jsonb_agg(item.entry ORDER BY item.position)
         FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
-        WHERE true ${queryFilter} ${keywordFilter}
+        ${hostColumn}
+        WHERE true ${queryFilter} ${keywordFilter} ${allowedFilter} ${excludedFilter}
       ), '[]'::jsonb) AS entries FROM source_data`
       : Prisma.sql`SELECT content, entries FROM source_data`;
   const [row] = await runtime.database.$queryRaw<

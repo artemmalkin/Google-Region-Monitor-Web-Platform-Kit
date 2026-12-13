@@ -468,6 +468,9 @@ button.profile-button:hover:not(:disabled),
   cursor: pointer;
   font-weight: 600;
 }
+.budget-profile-picker > .actions {
+  margin-bottom: 0.6rem;
+}
 .budget-profile-picker .check-list span,
 .budget-scenario legend {
   overflow-wrap: anywhere;
@@ -625,6 +628,20 @@ button.outline[aria-pressed="true"] {
 }
 .report-results {
   padding-inline-start: 1.65rem;
+}
+.report-filter-fields {
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+.report-filter-fields input,
+.report-filter-fields textarea {
+  width: 100%;
+  min-width: 0;
+}
+.report-filter-fields textarea {
+  min-height: 2.85rem;
 }
 .report-results li {
   padding: 0.65rem 0;

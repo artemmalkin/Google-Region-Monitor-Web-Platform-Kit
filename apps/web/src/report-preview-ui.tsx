@@ -1,4 +1,8 @@
 import { type SearchDateRange } from "../../../packages/core/src/search-url";
+import {
+  parseReportDomains,
+  reportDomainFilterLength,
+} from "../../../packages/core/src/report-domains";
 import { useEffect, useState } from "react";
 import { api, messageFor, write } from "./api";
 import { SearchQueryLink } from "./search-query-link";
@@ -112,13 +116,21 @@ export function ReportPreview({
   const [queryIndexes, setQueryIndexes] = useState<number[]>([]);
   const [search, setSearch] = useState("");
   const [keyword, setKeyword] = useState("");
+  const [allowedText, setAllowedText] = useState("");
+  const [excludedText, setExcludedText] = useState("");
+  const [allowedDomains, setAllowedDomains] = useState("");
+  const [excludedDomains, setExcludedDomains] = useState("");
+  const include = parseReportDomains(allowedText)?.join(",");
+  const exclude = parseReportDomains(excludedText)?.join(",");
   useEffect(() => {
     const timer = setTimeout(() => {
       setKeyword(search.trim());
+      if (include !== undefined) setAllowedDomains(include);
+      if (exclude !== undefined) setExcludedDomains(exclude);
       setPage(1);
     }, 250);
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, include, exclude]);
   const queryFilter = queryIndexes.join(",");
   const [size, setSize] = useState(articlePreference);
   const [page, setPage] = useState(1);
@@ -196,6 +208,8 @@ export function ReportPreview({
               items: size,
               queries: queryFilter,
               q: keyword,
+              ...(allowedDomains && { allowedDomains }),
+              ...(excludedDomains && { excludedDomains }),
               watch: "1",
             }),
           { signal: controller.signal },
@@ -223,7 +237,16 @@ export function ReportPreview({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [path, page, size, reload, queryFilter, keyword]);
+  }, [
+    path,
+    page,
+    size,
+    reload,
+    queryFilter,
+    keyword,
+    allowedDomains,
+    excludedDomains,
+  ]);
 
   const shown = (index: number) =>
     !queryIndexes.length || queryIndexes.includes(index);
@@ -288,15 +311,66 @@ export function ReportPreview({
       )}
       {science && (
         <div className="stack report-filters">
-          <label>
-            Поиск по заголовкам и аннотациям
-            <input
-              type="search"
-              value={search}
-              maxLength={200}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </label>
+          <div className="report-filter-fields">
+            <label>
+              Поиск по заголовкам и аннотациям
+              <input
+                type="search"
+                value={search}
+                maxLength={200}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+            <label>
+              Разрешённые домены
+              <textarea
+                rows={2}
+                placeholder="example.com, .ru"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={include === undefined}
+                aria-describedby="report-domain-help"
+                maxLength={reportDomainFilterLength}
+                value={allowedText}
+                onChange={(event) => setAllowedText(event.target.value)}
+              />
+            </label>
+            <label>
+              Исключённые домены
+              <textarea
+                rows={2}
+                placeholder="news.example.com, .net"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={exclude === undefined}
+                aria-describedby="report-domain-help"
+                maxLength={reportDomainFilterLength}
+                value={excludedText}
+                onChange={(event) => setExcludedText(event.target.value)}
+              />
+            </label>
+          </div>
+          <small id="report-domain-help" className="muted">
+            Укажите сайт или доменную зону. Списки можно вводить через запятую
+            или с новой строки.
+          </small>
+          <ErrorNotice>
+            {include === undefined || exclude === undefined
+              ? "Проверьте адреса и длину списка доменов."
+              : ""}
+          </ErrorNotice>
+          {(allowedText || excludedText) && (
+            <button
+              type="button"
+              className="outline"
+              onClick={() => {
+                setAllowedText("");
+                setExcludedText("");
+              }}
+            >
+              Сбросить домены
+            </button>
+          )}
           {reportQueries.length > 0 && (
             <details open={reportQueries.length <= 6 || undefined}>
               <summary>
@@ -346,9 +420,10 @@ export function ReportPreview({
               </div>
             </details>
           )}
-          {(queryFilter || keyword) && report?.pageInfo && (
-            <p>Совпадений среди статей — {report.pageInfo.total}</p>
-          )}
+          {(queryFilter || keyword || allowedDomains || excludedDomains) &&
+            report?.pageInfo && (
+              <p>Совпадений среди статей — {report.pageInfo.total}</p>
+            )}
         </div>
       )}
       {!!report?.content?.diagnostics?.length && (
