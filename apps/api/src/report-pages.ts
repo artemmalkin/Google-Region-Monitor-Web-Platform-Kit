@@ -75,12 +75,15 @@ export async function reportPage(
   sessionId: string,
   source: { live: boolean; id: string },
   range: ArticleRange,
-  unchanged: boolean,
+  known: string,
 ) {
   const size = range.size === "all" ? 0 : Number(range.size);
   const publisher = source.live
-    ? Prisma.sql`SELECT preview AS content FROM "CollectionRun" WHERE "taskId" = ${source.id}::uuid`
-    : Prisma.sql`SELECT content FROM "ReportVersion" WHERE id = ${source.id}::uuid`;
+    ? Prisma.sql`SELECT preview AS content, "taskId"::text || '.' || "liveRevision"::text AS cursor
+        FROM "CollectionRun" WHERE "taskId" = ${source.id}::uuid`
+    : Prisma.sql`SELECT content, id::text || CASE WHEN "gotoRevision" = 0 THEN ''
+        ELSE '.' || "gotoRevision"::text END AS cursor
+        FROM "ReportVersion" WHERE id = ${source.id}::uuid`;
   const queryFilter = range.queries.length
     ? Prisma.sql`
     AND EXISTS (
@@ -115,35 +118,39 @@ export async function reportPage(
     : Prisma.empty;
   const filtered =
     range.queries.length || range.keywords.length || hasDomains
-      ? Prisma.sql`SELECT content, COALESCE((
+      ? Prisma.sql`SELECT content, cursor, COALESCE((
         SELECT jsonb_agg(item.entry ORDER BY item.position)
         FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
         ${hostColumn}
         WHERE true ${queryFilter} ${keywordFilter} ${allowedFilter} ${excludedFilter}
       ), '[]'::jsonb) AS entries FROM source_data`
-      : Prisma.sql`SELECT content, entries FROM source_data`;
+      : Prisma.sql`SELECT content, cursor, entries FROM source_data`;
   const [row] = await runtime.database.$queryRaw<
     {
       content: Prisma.JsonValue | null;
+      cursor: string;
+      unchanged: boolean;
       articles: Prisma.JsonValue[];
       total: number;
       page: number;
     }[]
   >`
     WITH doc AS (${publisher}), source_data AS (
-      SELECT content, CASE WHEN jsonb_typeof(content->'entries') = 'array'
+      SELECT content, cursor, CASE WHEN jsonb_typeof(content->'entries') = 'array'
         THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
-    ), data AS (${filtered}), totals AS (SELECT *, jsonb_array_length(entries) AS total FROM data),
+    ), data AS (${filtered}), totals AS (
+      SELECT *, jsonb_array_length(entries) AS total, cursor = ${known}::text AS unchanged FROM data
+    ),
     bounds AS (
       SELECT *, CASE WHEN ${size}::int = 0 THEN 1 ELSE
         LEAST(GREATEST(1, ceil(total::numeric / NULLIF(${size}::int, 0)))::int, ${range.page}::int) END AS page
       FROM totals
     )
-    SELECT CASE WHEN NOT ${unchanged} AND jsonb_typeof(content) = 'object' THEN content - 'entries' END AS content,
-      total, page,
+    SELECT CASE WHEN NOT unchanged AND jsonb_typeof(content) = 'object' THEN content - 'entries' END AS content,
+      cursor, unchanged, total, page,
       COALESCE((
         SELECT jsonb_agg(
-          CASE WHEN ${unchanged}
+          CASE WHEN unchanged
             THEN jsonb_build_array(entries->idx->>'url', entries->idx->>'redirectUrl', entries->idx->>'visitAlias')
             ELSE entries->idx END ORDER BY idx)
         FROM generate_series(CASE WHEN ${size}::int = 0 THEN 0 ELSE (page-1)*${size}::int END,
@@ -191,7 +198,8 @@ export async function reportPage(
   );
   const expires = (Math.floor(Date.now() / 3_600_000) + 2) * 3_600_000;
   return {
-    ...(!unchanged && {
+    cursor: row.cursor,
+    ...(!row.unchanged && {
       content:
         row.content === null
           ? null

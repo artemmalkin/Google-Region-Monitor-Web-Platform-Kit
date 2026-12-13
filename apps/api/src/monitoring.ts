@@ -684,9 +684,9 @@ export class MonitoringService {
           sessionId,
           { live: true, id: live.taskId },
           range,
-          cursor === known,
+          known,
         );
-        if (page) return { cursor, live: true, ...page };
+        if (page) return { live: true, ...page };
       }
       if (cursor === known) return { cursor };
       const row = await db.collectionRun.findUnique({
@@ -735,11 +735,10 @@ export class MonitoringService {
         sessionId,
         { live: false, id: version.id },
         range,
-        cursor === known,
+        known,
       );
       if (page)
         return {
-          cursor,
           live: false,
           version: versionInfo,
           ...page,

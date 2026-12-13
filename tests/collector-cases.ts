@@ -1,6 +1,7 @@
 import { randomToken, tokenHash } from "../packages/core/src/identity";
 import { finishTask, startTask } from "../packages/core/src/tasks";
 import assert from "node:assert/strict";
+import { load } from "cheerio";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { providerRequestGate } from "../packages/core/src/collection/provider-control";
@@ -255,13 +256,23 @@ export async function testCollector(
         where: { taskId: item.taskId },
       });
       const previewPath = "reports/" + version.id + "/preview";
-      async function readPreview() {
-        const response = await request(previewPath + "?watch=1", "GET", cookie);
+      async function readPreview(known = "") {
+        const response = await request(
+          previewPath + "?" + new URLSearchParams({ watch: "1", known }),
+          "GET",
+          cookie,
+        );
         assert.equal(response.status, 200);
         return (await response.json()) as {
           cursor: string;
           live: boolean;
-          content?: { entries: { url: string | null; redirectUrl?: string }[] };
+          content?: {
+            entries: {
+              title: string;
+              url: string | null;
+              redirectUrl?: string;
+            }[];
+          };
         };
       }
       const claim = async (session: string) => {
@@ -353,7 +364,7 @@ export async function testCollector(
       const firstTarget = "https://news.example.org/original-one";
       await completeFromExtension(helperJob.leaseId, firstTarget);
       const firstCursor = view.cursor;
-      view = await readPreview();
+      view = await readPreview(firstCursor);
       assert.notEqual(view.cursor, firstCursor);
       assert.ok(
         view.content?.entries.some((entry) => entry.url === firstTarget),
@@ -363,6 +374,9 @@ export async function testCollector(
           (entry) => entry.redirectUrl === ownerJob.url,
         ),
       );
+      const unchanged = await readPreview(view.cursor);
+      assert.equal(unchanged.cursor, view.cursor);
+      assert.equal(unchanged.content, undefined);
 
       await db.gotoResolution.updateMany({
         where: { leaseId: ownerJob.leaseId },
@@ -380,18 +394,26 @@ export async function testCollector(
       assert.notEqual(reassigned?.leaseId, ownerJob.leaseId);
       const secondTarget = "https://news.example.org/original-two";
       await completeFromExtension(reassigned!.leaseId, secondTarget);
-      view = await readPreview();
+      view = await readPreview(view.cursor);
       assert.deepEqual(
         new Set(view.content?.entries.map((entry) => entry.url)),
         new Set([firstTarget, secondTarget]),
       );
-      assert.match(
-        (
-          await db.reportVersion.findUniqueOrThrow({
-            where: { id: version.id },
-          })
-        ).html ?? "",
-        /original-two/,
+      const html = await request(
+        "reports/" + version.id + "/content?format=html",
+        "GET",
+        cookie,
+      );
+      assert.equal(html.status, 200);
+      const document = load(await html.text());
+      assert.deepEqual(
+        document("article h3 a")
+          .map((_, link) => ({
+            title: document(link).text(),
+            url: document(link).attr("href"),
+          }))
+          .get(),
+        view.content?.entries.map(({ title, url }) => ({ title, url })),
       );
 
       await db.apiToken.update({

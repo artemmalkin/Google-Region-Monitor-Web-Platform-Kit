@@ -85,7 +85,7 @@ const labels: Record<string, string> = {
   scrape: "Scrape",
 };
 
-function href(value?: string | null) {
+function articleUrl(value?: string | null) {
   if (!value) return undefined;
   try {
     const url = new URL(value);
@@ -94,7 +94,7 @@ function href(value?: string | null) {
       !url.username &&
       !url.password
     )
-      return url.href;
+      return url;
   } catch {
     // Older reports may contain missing or malformed result URLs.
   }
@@ -111,7 +111,7 @@ export function ReportPreview({
   canExport: boolean;
   onDeleted?(): void;
 }) {
-  const [report, setReport] = useState<Preview>();
+  const [report, setReport] = useState<Preview & { viewPath: string }>();
   const [error, setError] = useState("");
   const [queryIndexes, setQueryIndexes] = useState<number[]>([]);
   const [search, setSearch] = useState("");
@@ -138,6 +138,23 @@ export function ReportPreview({
   const [pending, setPending] = useState(new Set<string>());
   const [actionError, setActionError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const viewPath =
+    path +
+    "?" +
+    new URLSearchParams({
+      page: String(page),
+      items: size,
+      queries: queryFilter,
+      q: keyword,
+      ...(allowedDomains && { allowedDomains }),
+      ...(excludedDomains && { excludedDomains }),
+      watch: "1",
+    });
+  const articlesReady =
+    report?.viewPath === viewPath &&
+    keyword === search.trim() &&
+    include === allowedDomains &&
+    exclude === excludedDomains;
 
   async function mark(mark: Mark | null | undefined) {
     if (!mark) return;
@@ -200,27 +217,20 @@ export function ReportPreview({
     async function refresh() {
       try {
         const value = await api<Preview>(
-          path +
-            "?" +
-            new URLSearchParams({
-              known: cursor,
-              page: String(page),
-              items: size,
-              queries: queryFilter,
-              q: keyword,
-              ...(allowedDomains && { allowedDomains }),
-              ...(excludedDomains && { excludedDomains }),
-              watch: "1",
-            }),
-          { signal: controller.signal },
+          viewPath + "&known=" + encodeURIComponent(cursor),
+          {
+            signal: controller.signal,
+          },
         );
         if (controller.signal.aborted) return;
         const changed = value.cursor !== cursor;
         cursor = value.cursor;
         live = Boolean(value.live);
-        setReport((previous) =>
-          changed ? value : ({ ...previous, ...value } as Preview),
-        );
+        setReport((previous) => ({
+          ...(changed ? undefined : previous),
+          ...value,
+          viewPath,
+        }));
         setError("");
       } catch (failure) {
         if (!controller.signal.aborted) setError(messageFor(failure));
@@ -237,21 +247,13 @@ export function ReportPreview({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [
-    path,
-    page,
-    size,
-    reload,
-    queryFilter,
-    keyword,
-    allowedDomains,
-    excludedDomains,
-  ]);
+  }, [viewPath, reload, size]);
 
   const shown = (index: number) =>
     !queryIndexes.length || queryIndexes.includes(index);
   const science = report?.content;
   const reportQueries = science?.queries ?? [];
+  const occurrences = new Map<string, number>();
   function setQuery(index: number, checked: boolean) {
     setQueryIndexes((previous) =>
       checked
@@ -420,7 +422,8 @@ export function ReportPreview({
               </div>
             </details>
           )}
-          {(queryFilter || keyword || allowedDomains || excludedDomains) &&
+          {articlesReady &&
+            (queryFilter || keyword || allowedDomains || excludedDomains) &&
             report?.pageInfo && (
               <p>Совпадений среди статей — {report.pageInfo.total}</p>
             )}
@@ -484,7 +487,6 @@ export function ReportPreview({
               }
               setPage(1);
               setSize(value);
-              setReport(undefined);
             }}
           >
             <option value="25">По 25 на странице</option>
@@ -494,7 +496,12 @@ export function ReportPreview({
           </select>
         </label>
       )}
-      {report?.content?.entries && (
+      {science &&
+        !articlesReady &&
+        include !== undefined &&
+        exclude !== undefined &&
+        !error && <p role="status">Обновляем список статей…</p>}
+      {articlesReady && report?.content?.entries && (
         <ol
           className="report-results"
           start={
@@ -504,17 +511,21 @@ export function ReportPreview({
           }
         >
           {report.content.entries.map((entry, index) => {
-            const target = href(entry.url ?? entry.redirectUrl);
+            const target = articleUrl(entry.url ?? entry.redirectUrl);
+            // A row must never be reused for a different link while a click is in progress.
+            const identity = JSON.stringify([target?.href, entry.title]);
+            const occurrence = (occurrences.get(identity) ?? 0) + 1;
+            occurrences.set(identity, occurrence);
             const receipt = report.marks?.[index];
             const visited =
               receipt?.visited || receipt?.keys.some((key) => pending.has(key));
             return (
-              <li key={index}>
+              <li key={identity + ":" + occurrence}>
                 <article className="stack compact">
                   <strong>
                     {target ? (
                       <a
-                        href={target}
+                        href={target.href}
                         className={visited ? "visited-report-link" : undefined}
                         data-visited={visited || undefined}
                         onClick={() => void mark(receipt)}
@@ -530,12 +541,13 @@ export function ReportPreview({
                       entry.title || entry.display
                     )}
                   </strong>
-                  {entry.display && <small>{entry.display}</small>}
-                  {entry.redirectUrl && (
+                  {!entry.url && entry.redirectUrl ? (
                     <small className="muted">
                       Google /goto · ожидает раскрытия
                     </small>
-                  )}
+                  ) : target ? (
+                    <small>{target.hostname}</small>
+                  ) : null}
                   {entry.snippet && <span>{entry.snippet}</span>}
                   <small>
                     {entry.sources
@@ -556,7 +568,7 @@ export function ReportPreview({
           })}
         </ol>
       )}
-      {!!report?.pageInfo?.size && (
+      {articlesReady && !!report?.pageInfo?.size && (
         <Pagination
           offset={(report.pageInfo.page - 1) * report.pageInfo.size}
           nextOffset={
@@ -568,7 +580,6 @@ export function ReportPreview({
           size={report.pageInfo.size}
           onChange={(offset) => {
             setPage(Math.floor(offset / report.pageInfo!.size) + 1);
-            setReport(undefined);
           }}
         />
       )}
