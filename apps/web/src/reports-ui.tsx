@@ -1,7 +1,11 @@
 import type { GoogleSearchSettings } from "../../../packages/core/src/search-url";
 import { useEffect, useState, type ReactNode } from "react";
 import { api, messageFor, type Profile, type ProfileDetail } from "./api";
-import { ProfileMonitoring, type LaunchDefaults } from "./monitoring-ui";
+import {
+  launchForProfile,
+  ProfileMonitoring,
+  type LaunchDefaults,
+} from "./monitoring-ui";
 import { MyRequests } from "./my-requests-ui";
 import { ProfileCreate, ProfileEditor } from "./profile-editor";
 import { groupProfiles } from "./profile-groups";
@@ -345,7 +349,13 @@ function ProfileWorkspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [path, profile.monitoring.canReadReports, profile.visibility, refresh]);
+  }, [
+    path,
+    profile.revision,
+    profile.monitoring.canReadReports,
+    profile.visibility,
+    refresh,
+  ]);
 
   function changeView(next: "overview" | "requests") {
     setVersion(undefined);
@@ -359,12 +369,13 @@ function ProfileWorkspace({
     window.scrollTo(0, 0);
   }
 
+  const launch = launchForProfile(latest?.launch, profile.revision);
   const search = (publishing ? sharedSearch : personalSearch) ?? {
     ...detail?.config,
-    ...latest?.launch?.options,
-    mode: latest?.launch?.mode,
-    period: latest?.launch?.period ?? "day",
-    dateRange: latest?.launch?.dateRange,
+    ...launch?.options,
+    mode: launch?.mode,
+    period: launch?.period ?? "day",
+    dateRange: launch?.dateRange,
   };
   const panel = detail?.monitoring;
   const hasSource = panel?.modes.some(
@@ -421,6 +432,8 @@ function ProfileWorkspace({
           onChanged={(updated) => {
             onChanged(updated);
             setEditing(false);
+            setSharedSearch(undefined);
+            setPersonalSearch(undefined);
             setRefresh((previous) => previous + 1);
           }}
         />
@@ -511,7 +524,7 @@ function ProfileWorkspace({
               <ProfileMonitoring
                 key={detail.revision + "-shared"}
                 profile={detail}
-                initial={latest?.launch}
+                initial={launch}
                 onSearchChange={setSharedSearch}
                 shared
               />
@@ -526,9 +539,7 @@ function ProfileWorkspace({
                 <ProfileMonitoring
                   key={detail.revision + "-personal"}
                   profile={detail}
-                  initial={
-                    detail.visibility === "SHARED" ? latest?.launch : undefined
-                  }
+                  initial={detail.visibility === "SHARED" ? launch : undefined}
                   onSearchChange={setPersonalSearch}
                   onSubmitted={
                     panel.canReadReports

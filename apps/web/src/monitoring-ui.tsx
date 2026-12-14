@@ -54,6 +54,7 @@ type Version = {
 type Submitted = { taskId: string; status: string; deduplicated: boolean };
 
 export type LaunchDefaults = {
+  profileRevision?: number;
   mode?: string;
   period?: string;
   dateRange?: SearchDateRange;
@@ -69,6 +70,26 @@ export type LaunchDefaults = {
     withAi?: boolean;
   };
 };
+
+export function launchForProfile(
+  initial: LaunchDefaults | undefined,
+  revision: number,
+): LaunchDefaults | undefined {
+  if (!initial || initial.profileRevision === revision) return initial;
+  const { mode, period, dateRange, options } = initial;
+  // Keep the search shape while picking profile settings from the published revision.
+  return {
+    mode,
+    period,
+    dateRange,
+    options: {
+      searchType: options?.searchType,
+      pagesPerQuery: options?.pagesPerQuery,
+      withAi: options?.withAi,
+    },
+  };
+}
+
 export function ProfileMonitoring({
   profile,
   shared = false,

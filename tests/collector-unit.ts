@@ -245,8 +245,9 @@ test("report link validation accepts only Google GOTO wrappers and safe public d
   );
 });
 
-test("collector resolves GOTO in place and preserves separate result rows", () => {
+test("collector merges identical destinations and preserves excluded and duplicate links for debugging", () => {
   const opaque = "https://www.google.com/goto?url=final";
+  const excludedGoto = "https://www.google.com/goto?url=excluded";
   const evil = "<script>alert(1)</script>";
   const web = parseProviderResult(plan[0], {
     status: "success",
@@ -254,6 +255,7 @@ test("collector resolves GOTO in place and preserves separate result rows", () =
       organic: {
         items: [
           { title: evil, url: opaque },
+          { title: "Excluded after resolving", url: excludedGoto },
           { title: "Excluded", url: "https://sub.example.com/article" },
           { title: "Also excluded", url: "https://example.net/article" },
         ],
@@ -277,18 +279,29 @@ test("collector resolves GOTO in place and preserves separate result rows", () =
   assert.equal(compiled.content.entries[0].redirectUrl, opaque);
   const resolved = applyGotoDestinations(
     compiled.content,
-    new Map([[opaque, "https://press.com.ar/article"]]),
+    new Map([
+      [opaque, "https://press.com.ar/article"],
+      [excludedGoto, "https://sub.example.com/resolved"],
+    ]),
   );
-  assert.equal(resolved.summary.filtered, 2);
-  assert.equal(resolved.summary.links, 2);
+  assert.equal(resolved.summary.filtered, 3);
+  assert.equal(resolved.summary.links, 1);
   assert.equal(resolved.summary.unresolved, 0);
   assert.deepEqual(
-    resolved.entries.map((entry) => entry.sources[0].source),
+    resolved.entries[0].sources.map((item) => item.source),
     ["web", "scrape"],
   );
-  assert.ok(
-    resolved.entries.every(({ url }) => url === "https://press.com.ar/article"),
+  assert.deepEqual(
+    resolved.debugLinks?.map(({ url, filterReason }) => [url, filterReason]),
+    [
+      ["https://press.com.ar/article", null],
+      ["https://sub.example.com/resolved", "EXCLUDED_DOMAIN"],
+      ["https://sub.example.com/article", "EXCLUDED_DOMAIN"],
+      ["https://example.net/article", "NOT_ALLOWED_DOMAIN"],
+      ["https://press.com.ar/article", null],
+    ],
   );
+  assert.equal(resolved.debugLinks?.[1].redirectUrl, excludedGoto);
   const html = renderReport(resolved);
   assert.ok(!html.includes("<script>"));
   assert.match(html, /&lt;script&gt;/);

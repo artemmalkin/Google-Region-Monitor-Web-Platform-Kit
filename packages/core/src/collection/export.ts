@@ -1,4 +1,9 @@
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { gotoKey } from "./links";
+import { collectionRequest, operationSchema } from "./plan";
+import { applyGotoDestinations, compileReport } from "./report";
+import { collectionResultSchema } from "./results";
 
 const content = z.object({
   queries: z.array(
@@ -28,6 +33,56 @@ function cell(value: string | number | null) {
   const safe =
     /^[\s\uFEFF]*[=+@-]/u.test(raw) || /^[\t\r\n]/u.test(raw) ? "'" + raw : raw;
   return '"' + safe.replaceAll('"', '""') + '"';
+}
+
+export async function recoverReportDebugLinks(
+  db: PrismaClient,
+  taskId: string,
+  requestConfig: Prisma.JsonValue,
+  generatedAt: Date,
+) {
+  const config = collectionRequest.safeParse(requestConfig);
+  if (!config.success) return;
+  const rows = await db.collectionOperation.findMany({
+    where: { taskId, result: { not: Prisma.DbNull } },
+    orderBy: { position: "asc" },
+    select: { spec: true, result: true, errorCode: true },
+  });
+  const collected = rows.flatMap(({ spec, result, errorCode }) => {
+    const operation = operationSchema.safeParse(spec);
+    const parsed = collectionResultSchema.safeParse(result);
+    return operation.success && parsed.success
+      ? [{ operation: operation.data, result: parsed.data, errorCode }]
+      : [];
+  });
+  if (!collected.length) return;
+  const { content: restored } = compileReport(
+    "",
+    config.data,
+    collected,
+    generatedAt,
+  );
+  const ids = [
+    ...new Set(
+      restored.debugLinks.flatMap(({ url, redirectUrl }) =>
+        !url && redirectUrl ? [gotoKey(redirectUrl)] : [],
+      ),
+    ),
+  ];
+  if (!ids.length) return restored.debugLinks;
+  const targets = new Map<string, string>();
+  for (let start = 0; start < ids.length; start += 1000) {
+    const resolutions = await db.gotoResolution.findMany({
+      where: {
+        id: { in: ids.slice(start, start + 1000) },
+        target: { not: null },
+      },
+      select: { url: true, target: true },
+    });
+    for (const { url, target } of resolutions)
+      if (target) targets.set(url, target);
+  }
+  return applyGotoDestinations(restored, targets).debugLinks;
 }
 
 export function exportReportCsv(value: unknown) {

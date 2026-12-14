@@ -1,4 +1,5 @@
 import ipaddr from "ipaddr.js";
+import { createHash } from "node:crypto";
 import { google } from "./plan";
 
 const publicV6 = ipaddr.IPv6.parse("2000::");
@@ -71,6 +72,10 @@ export function gotoLink(candidate: string, base: string): URL | null {
   } catch {
     return null;
   }
+}
+
+export function gotoKey(url: string) {
+  return createHash("sha256").update(url).digest("hex");
 }
 
 export function directLink(candidate: string, base: string): URL | null {

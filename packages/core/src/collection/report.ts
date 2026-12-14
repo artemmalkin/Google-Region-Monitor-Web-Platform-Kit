@@ -24,7 +24,23 @@ type Entry = {
   visitAlias?: string;
   sources: Source[];
 };
-type Compilation = ReturnType<typeof compileReport>["content"];
+type DomainLists = Pick<
+  CollectionRequest,
+  "allowedDomains" | "excludedDomains"
+>;
+type FilterReason = "EXCLUDED_DOMAIN" | "NOT_ALLOWED_DOMAIN";
+type DebugLink = Source & {
+  title: string;
+  url: string | null;
+  redirectUrl?: string;
+  filterReason: FilterReason | null;
+};
+type Compilation = Omit<
+  ReturnType<typeof compileReport>["content"],
+  "debugLinks"
+> & {
+  debugLinks?: DebugLink[];
+};
 const sources: Record<Source["source"], string> = {
   web: "Google Search API · Web",
   news: "Google Search API · News",
@@ -72,6 +88,41 @@ function matches(host: string, rules: string[]) {
   return rules.some((rule) => host === rule || host.endsWith("." + rule));
 }
 
+function domainFilter(config: DomainLists) {
+  const exclude = config.excludedDomains.map(domainRule).filter(Boolean);
+  const allow = config.allowedDomains.map(domainRule).filter(Boolean);
+  const requiresAllowedDomain = config.allowedDomains.some((value) =>
+    value.trim(),
+  );
+  return (host: string, hasDestination = true): FilterReason | null => {
+    if (matches(host, exclude)) return "EXCLUDED_DOMAIN";
+    if (requiresAllowedDomain && (!hasDestination || !matches(host, allow)))
+      return "NOT_ALLOWED_DOMAIN";
+    return null;
+  };
+}
+
+function addEntry(entries: Map<string, Entry>, entry: Entry, fallback: string) {
+  const key = entry.url ?? entry.redirectUrl ?? fallback;
+  const existing = entries.get(key);
+  if (!existing) {
+    entries.set(key, entry);
+    return;
+  }
+  existing.visitAlias ??= entry.visitAlias;
+  for (const origin of entry.sources) {
+    if (
+      !existing.sources.some(
+        ({ queryIndex, source, page }) =>
+          queryIndex === origin.queryIndex &&
+          source === origin.source &&
+          page === origin.page,
+      )
+    )
+      existing.sources.push(origin);
+  }
+}
+
 export function compileReport(
   profileName: string,
   config: CollectionRequest,
@@ -79,8 +130,7 @@ export function compileReport(
   generatedAt: Date,
   secret = "",
 ) {
-  const exclude = config.excludedDomains.map(domainRule).filter(Boolean);
-  const allow = config.allowedDomains.map(domainRule).filter(Boolean);
+  const filter = domainFilter(config);
   const resolved = new Map<string, string | null>();
   for (const { result } of operations) {
     for (const { items } of result?.pages ?? []) {
@@ -93,6 +143,7 @@ export function compileReport(
   }
 
   const entries = new Map<string, Entry>();
+  const debugLinks: DebugLink[] = [];
   const pages = [];
   const diagnostics = [];
   const answers: {
@@ -144,43 +195,38 @@ export function compileReport(
         const host =
           (destination ?? wrappedTarget)?.hostname.replace(/\.$/, "") ||
           domainRule(item.display.split(/\s+[›»|]/)[0]);
-        if (
-          (destination || !safeWrapper) &&
-          ((host && matches(host, exclude)) ||
-            (config.allowedDomains.some((value) => value.trim()) &&
-              (!destination || !matches(host, allow))))
-        ) {
+        const scope = { queryIndex, source, page: page.page };
+        const filterReason =
+          destination || !safeWrapper
+            ? filter(host, Boolean(destination))
+            : null;
+        debugLinks.push({
+          ...scope,
+          title: item.title,
+          url: destination?.href ?? null,
+          ...(safeWrapper && { redirectUrl: safeWrapper }),
+          filterReason,
+        });
+        if (filterReason) {
           filtered++;
           continue;
         }
-        const scope = { queryIndex, source, page: page.page };
-        const key =
-          destination?.href ?? item.redirect ?? JSON.stringify([scope, index]);
-        const found = entries.get(key);
-        if (found) {
-          if (
-            !found.sources.some(
-              (from) =>
-                from.queryIndex === queryIndex &&
-                from.source === source &&
-                from.page === page.page,
-            )
-          )
-            found.sources.push(scope);
-          continue;
-        }
-        entries.set(key, {
-          title: item.title,
-          snippet: item.snippet,
-          url: destination?.href ?? null,
-          display: destination?.hostname ?? item.display,
-          ...(safeWrapper && !destination && { redirectUrl: safeWrapper }),
-          ...(safeWrapper &&
-            destination && {
-              visitAlias: visitKey(safeWrapper) ?? undefined,
-            }),
-          sources: [scope],
-        });
+        addEntry(
+          entries,
+          {
+            title: item.title,
+            snippet: item.snippet,
+            url: destination?.href ?? null,
+            display: destination?.hostname ?? item.display,
+            ...(safeWrapper && !destination && { redirectUrl: safeWrapper }),
+            ...(safeWrapper &&
+              destination && {
+                visitAlias: visitKey(safeWrapper) ?? undefined,
+              }),
+            sources: [scope],
+          },
+          JSON.stringify([scope, index]),
+        );
       }
     }
   }
@@ -236,6 +282,7 @@ export function compileReport(
     diagnostics,
     answers,
     entries: [...entries.values()],
+    debugLinks,
   };
   return { summary, content };
 }
@@ -244,42 +291,51 @@ export function applyGotoDestinations(
   report: Compilation,
   targets: Map<string, string>,
 ): Compilation {
-  const allow = report.options.allowedDomains.map(domainRule).filter(Boolean);
-  const exclude = report.options.excludedDomains
-    .map(domainRule)
-    .filter(Boolean);
-  const entries: Entry[] = [];
+  const filter = domainFilter(report.options);
+  const unique = new Map<string, Entry>();
   let filtered = report.summary.filtered;
-  for (const item of report.entries) {
+  for (const [index, item] of report.entries.entries()) {
     const target = item.redirectUrl && targets.get(item.redirectUrl);
     if (!target) {
-      entries.push(item);
+      addEntry(unique, { ...item, sources: [...item.sources] }, String(index));
       continue;
     }
     const host = new URL(target).hostname.replace(/\.$/, "");
-    if (
-      matches(host, exclude) ||
-      (report.options.allowedDomains.some((value) => value.trim()) &&
-        !matches(host, allow))
-    ) {
+    if (filter(host)) {
       filtered++;
       continue;
     }
     const { redirectUrl, ...rest } = item;
-    entries.push({
-      ...rest,
-      url: target,
-      display: host,
-      visitAlias: visitKey(redirectUrl) ?? undefined,
-    });
+    addEntry(
+      unique,
+      {
+        ...rest,
+        url: target,
+        display: host,
+        visitAlias: visitKey(redirectUrl) ?? undefined,
+        sources: [...item.sources],
+      },
+      String(index),
+    );
   }
+  const entries = [...unique.values()];
+  const debugLinks = report.debugLinks?.map((link) => {
+    const target =
+      !link.url && link.redirectUrl && targets.get(link.redirectUrl);
+    if (!target) return link;
+    const host = new URL(target).hostname.replace(/\.$/, "");
+    return { ...link, url: target, filterReason: filter(host) };
+  });
   return {
     ...report,
     entries,
+    ...(debugLinks && { debugLinks }),
     summary: {
       ...report.summary,
       links: entries.length,
-      filtered,
+      filtered: debugLinks
+        ? debugLinks.filter((entry) => entry.filterReason).length
+        : filtered,
       unresolved: entries.filter((entry) => entry.redirectUrl).length,
     },
   };

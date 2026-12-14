@@ -54,7 +54,12 @@ import {
   taskLock,
 } from "../../../packages/core/src/tasks";
 import { resultLanguageFilter } from "../../../packages/core/src/search-url";
-import { exportReportCsv } from "../../../packages/core/src/collection/export";
+import {
+  exportReportCsv,
+  recoverReportDebugLinks,
+} from "../../../packages/core/src/collection/export";
+import { isRenderedReport } from "../../../packages/core/src/collection/report";
+import { object } from "../../../packages/core/src/collection/results";
 import { readAccess, type Access } from "./access";
 import { ApiInput, input, profileId, uuid } from "./inputs";
 import { readProfile } from "./profiles";
@@ -199,25 +204,41 @@ const storedLaunch = storedOptions.extend({
   excludedDomains: z.array(z.string()).optional(),
 });
 
-function launchDefaults(config: unknown) {
+function launchDefaults(
+  config: unknown,
+  profileRevision: number,
+  currentRevision: number,
+) {
   const { data } = storedLaunch.safeParse(config);
   if (!data) return;
+  const sameRevision = profileRevision === currentRevision;
   return {
+    profileRevision,
     mode: data.mode,
     period: data.period,
     dateRange: data.dateRange,
-    queries: data.queries,
+    queries: sameRevision ? data.queries : undefined,
     options: {
-      region: data.region,
-      interfaceLang: data.interfaceLang,
-      resultLanguageFilter: resultLanguageFilter(data.resultLangs ?? ""),
+      ...(sameRevision && {
+        region: data.region,
+        interfaceLang: data.interfaceLang,
+        resultLanguageFilter: resultLanguageFilter(data.resultLangs ?? ""),
+        allowedDomains: data.allowedDomains,
+        excludedDomains: data.excludedDomains,
+      }),
       searchType: data.searchType,
-      allowedDomains: data.allowedDomains,
-      excludedDomains: data.excludedDomains,
       pagesPerQuery: data.maxPages,
       withAi: data.withAi,
     },
   };
+}
+
+function displayContent(content: Prisma.JsonValue) {
+  if (!content || typeof content !== "object" || Array.isArray(content))
+    return content;
+  const view = { ...content };
+  delete view.debugLinks;
+  return view;
 }
 
 type MonitoringActor = {
@@ -543,7 +564,7 @@ export class MonitoringService {
       request.sessionId,
       request.apiTokenId,
     );
-    await visibleProfile(db, access, userId, id);
+    const profile = await visibleProfile(db, access, userId, id);
     access.require("reports.view", "profile:" + id);
     if (request.apiTokenId) access.require("api.reports.read", "profile:" + id);
     const latestFields = {
@@ -552,7 +573,9 @@ export class MonitoringService {
       generatedAt: true,
       summary: true,
       status: true,
-      task: { select: { type: true, requestConfig: true } },
+      task: {
+        select: { type: true, requestConfig: true, profileRevision: true },
+      },
       content: offset === undefined,
       rendererVersion: true,
     } as const;
@@ -602,9 +625,18 @@ export class MonitoringService {
       latest: latestVersion
         ? {
             ...latestVersion,
+            ...(offset === undefined && {
+              content: displayContent(latestVersion.content),
+            }),
             task: undefined,
             taskType: task?.type,
-            launch: launchDefaults(task?.requestConfig),
+            launch:
+              task &&
+              launchDefaults(
+                task.requestConfig,
+                task.profileRevision,
+                profile.currentRevision,
+              ),
           }
         : null,
       versions: paged?.items ?? versions,
@@ -693,7 +725,8 @@ export class MonitoringService {
         where: { taskId: live.taskId },
         select: { preview: true },
       });
-      if (row?.preview) return { cursor, live: true, content: row.preview };
+      if (row?.preview)
+        return { cursor, live: true, content: displayContent(row.preview) };
     }
     const version = await db.reportVersion.findFirst({
       where: {
@@ -756,7 +789,7 @@ export class MonitoringService {
     return {
       cursor,
       live: false,
-      content: stored?.content ?? null,
+      content: displayContent(stored?.content ?? null),
       version: versionInfo,
     };
   }
@@ -821,6 +854,7 @@ export class MonitoringService {
       select: {
         id: true,
         html: true,
+        rendererVersion: true,
         gotoIndexed: true,
         gotoRevision: true,
         gotoWatchedUntil: true,
@@ -1085,7 +1119,16 @@ export class MonitoringService {
       if (!version) throw new NotFoundException();
     }
     if (format === "html" && version.html) return version.html;
-    if (format === "json" && version.content !== null)
+    if (format === "json" && version.content !== null) {
+      const debugLinks =
+        isRenderedReport(version.content) && !version.content.debugLinks
+          ? await recoverReportDebugLinks(
+              db,
+              version.taskId,
+              task.requestConfig,
+              version.generatedAt,
+            )
+          : undefined;
       return JSON.stringify(
         {
           id,
@@ -1093,11 +1136,14 @@ export class MonitoringService {
           status: version.status,
           generatedAt: version.generatedAt,
           summary: version.summary,
-          content: version.content,
+          content: debugLinks
+            ? { ...object(version.content), debugLinks }
+            : version.content,
         },
         null,
         2,
       );
+    }
     if (format === "csv") {
       const csv = exportReportCsv(version.content);
       if (csv !== null) return csv;

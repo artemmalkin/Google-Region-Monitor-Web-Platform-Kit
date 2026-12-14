@@ -8,6 +8,7 @@ import { providerRequestGate } from "../packages/core/src/collection/provider-co
 import { fetchProviderStats } from "../packages/core/src/collection/provider-stats";
 import {
   compileReport,
+  isRenderedReport,
   renderReport,
 } from "../packages/core/src/collection/report";
 import { parseProviderResult } from "../packages/core/src/collection/results";
@@ -426,6 +427,44 @@ export async function testCollector(
           .get(),
         view.content?.entries.map(({ title, url }) => ({ title, url })),
       );
+      assert.equal("debugLinks" in view.content!, false);
+      const jsonPath = "reports/" + version.id + "/content?format=json";
+      const downloaded = await request(jsonPath, "GET", cookie);
+      assert.equal(downloaded.status, 200);
+      const full = await downloaded.json();
+      assert.deepEqual(
+        new Set(
+          full.content.debugLinks.map(
+            ({ redirectUrl }: { redirectUrl: string }) => redirectUrl,
+          ),
+        ),
+        new Set(wrappers),
+      );
+
+      const saved = await db.reportVersion.findUniqueOrThrow({
+        where: { id: version.id },
+      });
+      assert.ok(isRenderedReport(saved.content));
+      const legacy = {
+        ...saved.content,
+        entries: [...saved.content.entries, saved.content.entries[0]],
+      };
+      delete legacy.debugLinks;
+      await db.reportVersion.update({
+        where: { id: version.id },
+        data: { rendererVersion: "html-v1", content: legacy },
+      });
+      const recovered = await request(jsonPath, "GET", cookie);
+      assert.equal(recovered.status, 200);
+      const legacyExport = await recovered.json();
+      assert.equal(legacyExport.content.entries.length, 2);
+      const recoveredUrls = legacyExport.content.debugLinks.map(
+        ({ url }: { url: string }) => url,
+      );
+      assert.deepEqual(
+        new Set(recoveredUrls),
+        new Set([firstTarget, secondTarget]),
+      );
 
       await db.apiToken.update({
         where: { id: extensionKey.id },
@@ -676,6 +715,90 @@ export async function testCollector(
   );
 
   await t.test(
+    "publishing changed domain filters invalidates launch defaults from older profile revisions",
+    async () => {
+      const initial = {
+        name: "Profile domain revision",
+        queries: ["regional news"],
+        allowedDomains: [".com"],
+        excludedDomains: ["old.example.com"],
+      };
+      const made = await request("profiles", "POST", cookie, {
+        config: initial,
+      });
+      assert.equal(made.status, 201);
+      const original = await made.json();
+      const url = "profiles/" + original.id;
+      assert.equal(
+        (await request(url, "PATCH", cookie, { visibility: "SHARED" })).status,
+        200,
+      );
+      const originalJob = await request(
+        url + "/generate",
+        "POST",
+        cookie,
+        { mode: "google_api", forceRefresh: true },
+        "domain-version-old",
+      );
+      assert.equal(originalJob.status, 202);
+      const originalId = (await originalJob.json()).taskId;
+      assert.ok(await startTask(db, originalId, 1));
+      await finishTask(db, originalId, 1, { kind: "success", content: {} });
+      async function launch() {
+        const response = await request(url + "/report?offset=0", "GET", cookie);
+        assert.equal(response.status, 200);
+        return (await response.json()).latest.launch;
+      }
+      assert.deepEqual((await launch()).options.allowedDomains, [".com"]);
+
+      const changed = {
+        ...initial,
+        allowedDomains: [".cn"],
+        excludedDomains: [],
+      };
+      const draft = await request(url + "/revisions", "POST", cookie, {
+        baseRevision: original.revision,
+        config: changed,
+      });
+      assert.equal(draft.status, 201);
+      const revision = (await draft.json()).revision;
+      const published = await request(
+        url + "/revisions/" + revision + "/publish",
+        "POST",
+        cookie,
+      );
+      assert.equal(published.status, 201);
+      const stored = await request(url, "GET", cookie);
+      assert.equal(stored.status, 200);
+      const profile = await stored.json();
+      assert.equal(profile.revision, revision);
+      assert.deepEqual(profile.config.allowedDomains, [".cn"]);
+      assert.deepEqual(profile.config.excludedDomains, []);
+      const stale = await launch();
+      assert.equal(stale.profileRevision, original.revision);
+      assert.equal(stale.options.allowedDomains, undefined);
+      assert.equal(stale.options.excludedDomains, undefined);
+
+      const submitted = await request(
+        url + "/generate",
+        "POST",
+        cookie,
+        { mode: "google_api", forceRefresh: true, profileRevision: revision },
+        "domain-version-new",
+      );
+      assert.equal(submitted.status, 202);
+      const id = (await submitted.json()).taskId;
+      const job = await db.task.findUniqueOrThrow({ where: { id } });
+      const config = collectionRequest.parse(job.requestConfig);
+      assert.equal(job.profileRevision, revision);
+      assert.deepEqual(config.allowedDomains, [".cn"]);
+      assert.deepEqual(config.excludedDomains, []);
+      assert.ok(await startTask(db, id, 1));
+      await finishTask(db, id, 1, { kind: "cancelled" });
+    },
+  );
+
+  await t.test(
     "administrator controls global provider request concurrency and interval",
     async () => {
       const configPath = "admin/provider/settings";
@@ -808,7 +931,7 @@ export async function testCollector(
         include: { reportVersion: true },
       });
       assert.equal(result.status, "COMPLETED");
-      assert.equal(result.reportVersion?.rendererVersion, "html-v1");
+      assert.equal(result.reportVersion?.rendererVersion, "html-v2");
       assert.ok(!JSON.stringify(result.reportVersion).includes(secret));
       assert.deepEqual(result.reportVersion?.summary, {
         requests: 3,

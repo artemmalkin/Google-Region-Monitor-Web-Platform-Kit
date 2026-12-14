@@ -30,6 +30,7 @@ export async function taskLock(tx: Prisma.TransactionClient) {
 }
 
 export const personalReportTypes: TaskType[] = ["CUSTOM_QUERY", "USER_REPORT"];
+export const reportRendererVersion = "html-v2";
 
 type Request = (
   | { quickQuery: string; initiatedById: string }
@@ -370,7 +371,9 @@ async function saveVersion(
       content: outcome.kind === "failure" ? undefined : outcome.content,
       html: outcome.kind === "failure" ? undefined : outcome.html,
       rendererVersion:
-        outcome.kind !== "failure" && outcome.html ? "html-v1" : undefined,
+        outcome.kind !== "failure" && outcome.html
+          ? reportRendererVersion
+          : undefined,
       summary: outcome.kind === "failure" ? undefined : outcome.summary,
     },
   });

@@ -146,7 +146,8 @@ export async function reportPage(
         LEAST(GREATEST(1, ceil(total::numeric / NULLIF(${size}::int, 0)))::int, ${range.page}::int) END AS page
       FROM totals
     )
-    SELECT CASE WHEN NOT unchanged AND jsonb_typeof(content) = 'object' THEN content - 'entries' END AS content,
+    SELECT CASE WHEN NOT unchanged AND jsonb_typeof(content) = 'object'
+      THEN content - 'entries' - 'debugLinks' END AS content,
       cursor, unchanged, total, page,
       COALESCE((
         SELECT jsonb_agg(

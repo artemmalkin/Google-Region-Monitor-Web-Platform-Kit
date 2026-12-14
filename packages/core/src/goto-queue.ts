@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { directLink, gotoLink } from "./collection/links";
+import { directLink, gotoKey, gotoLink } from "./collection/links";
 import {
   applyGotoDestinations,
   isRenderedReport,
@@ -8,17 +8,20 @@ import {
 } from "./collection/report";
 import { gotoLock, readGotoPolicy, type GotoPolicy } from "./goto-policy";
 import { dayCutoff } from "./report-retention";
+import { reportRendererVersion } from "./tasks";
 
 const leaseMs = 30_000;
 
 type ReportState = {
   id: string;
+  rendererVersion: string | null;
   gotoIndexed: boolean;
   gotoRevision: number;
   gotoWatchedUntil: Date | null;
 };
 const reportState = {
   id: true,
+  rendererVersion: true,
   gotoIndexed: true,
   gotoRevision: true,
   gotoWatchedUntil: true,
@@ -62,7 +65,12 @@ async function synchronizeReportGoto(
       },
       select: { gotoId: true },
     }));
-  if ((!index || report.gotoIndexed) && !hasWork) return report.gotoRevision;
+  if (
+    (!index || report.gotoIndexed) &&
+    !hasWork &&
+    report.rendererVersion !== "html-v1"
+  )
+    return report.gotoRevision;
 
   return db.$transaction(
     async (tx) => {
@@ -98,7 +106,7 @@ async function synchronizeReportGoto(
           if (url?.href === redirectUrl) urls.add(redirectUrl);
         }
         const jobs = [...urls].map((url) => ({
-          id: createHash("sha256").update(url).digest("hex"),
+          id: gotoKey(url),
           url,
         }));
         if (jobs.length) {
@@ -126,18 +134,22 @@ async function synchronizeReportGoto(
 
       const update: Prisma.ReportVersionUpdateInput =
         !current.gotoIndexed && index ? { gotoIndexed: true } : {};
-      if (targets.size) {
+      if (targets.size || current.rendererVersion === "html-v1") {
         const content = applyGotoDestinations(current.content, targets);
         update.gotoRevision = { increment: 1 };
         update.content = content as Prisma.InputJsonObject;
         update.summary = content.summary;
-        if (current.rendererVersion) update.html = renderReport(content);
-        await tx.reportGoto.deleteMany({
-          where: {
-            reportId: report.id,
-            gotoId: { in: completed.map(({ gotoId }) => gotoId) },
-          },
-        });
+        if (current.rendererVersion) {
+          update.html = renderReport(content);
+          update.rendererVersion = reportRendererVersion;
+        }
+        if (completed.length)
+          await tx.reportGoto.deleteMany({
+            where: {
+              reportId: report.id,
+              gotoId: { in: completed.map(({ gotoId }) => gotoId) },
+            },
+          });
       }
       const watchSeconds = watch ? (await readGotoPolicy(tx)).watchSeconds : 0;
       if (
