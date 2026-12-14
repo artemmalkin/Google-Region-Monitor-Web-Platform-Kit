@@ -397,6 +397,7 @@ model ReportVersion {
   @@unique([reportId, version])
   @@index([generatedAt, id])
   @@index([gotoWatchedUntil])
+  @@index([gotoIndexed, generatedAt, id])
 }
 
 model GotoResolution {
@@ -544,6 +545,20 @@ model ReportPolicy {
   id         String @id
   reportDays Int?
   visitDays  Int    @default(30)
+}
+
+enum GotoMode {
+  WATCHED
+  CONTINUOUS
+  PAUSED
+}
+
+model GotoPolicy {
+  id             String   @id
+  mode           GotoMode @default(WATCHED)
+  watchSeconds   Int      @default(120)
+  preferWatched  Boolean  @default(true)
+  backgroundDays Int?
 }
 
 model DailyLink {

@@ -6,13 +6,10 @@ import {
   isRenderedReport,
   renderReport,
 } from "./collection/report";
+import { gotoLock, readGotoPolicy, type GotoPolicy } from "./goto-policy";
+import { dayCutoff } from "./report-retention";
 
-const watchMs = 120_000;
 const leaseMs = 30_000;
-
-function lock(tx: Prisma.TransactionClient) {
-  return tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(190482, 4)`;
-}
 
 type ReportState = {
   id: string;
@@ -20,29 +17,56 @@ type ReportState = {
   gotoRevision: number;
   gotoWatchedUntil: Date | null;
 };
+const reportState = {
+  id: true,
+  gotoIndexed: true,
+  gotoRevision: true,
+  gotoWatchedUntil: true,
+} as const;
 
-export async function updateReportGoto(
+export function updateReportGoto(
   db: PrismaClient,
   report: ReportState,
   watch: boolean,
   now = new Date(),
 ) {
-  const refresh =
+  return synchronizeReportGoto(db, report, watch, false, now);
+}
+
+function watchNeedsRenewal(until: Date | null, seconds: number, now: Date) {
+  return !until || until.getTime() < now.getTime() + seconds * 500;
+}
+
+async function synchronizeReportGoto(
+  db: PrismaClient,
+  report: ReportState,
+  watch: boolean,
+  background: boolean,
+  now: Date,
+) {
+  const index = watch || background;
+  const renew =
     watch &&
-    (!report.gotoIndexed ||
-      (report.gotoWatchedUntil !== null &&
-        report.gotoWatchedUntil.getTime() < now.getTime() + watchMs / 2));
-  const ready =
+    (!report.gotoWatchedUntil ||
+      watchNeedsRenewal(
+        report.gotoWatchedUntil,
+        (await readGotoPolicy(db)).watchSeconds,
+        now,
+      ));
+  const hasWork =
     report.gotoIndexed &&
     (await db.reportGoto.findFirst({
-      where: { reportId: report.id, resolution: { target: { not: null } } },
+      where: {
+        reportId: report.id,
+        ...(!renew && { resolution: { target: { not: null } } }),
+      },
       select: { gotoId: true },
     }));
-  if (!refresh && !ready) return report.gotoRevision;
+  if ((!index || report.gotoIndexed) && !hasWork) return report.gotoRevision;
 
   return db.$transaction(
     async (tx) => {
-      await lock(tx);
+      await gotoLock(tx);
       // The row lock also serializes with manual and timed deletion of reports.
       const [current] = await tx.$queryRaw<
         {
@@ -66,7 +90,7 @@ export async function updateReportGoto(
         return current.gotoRevision;
       }
 
-      if (watch && !current.gotoIndexed) {
+      if (index && !current.gotoIndexed) {
         const urls = new Set<string>();
         for (const { redirectUrl } of current.content.entries) {
           if (typeof redirectUrl !== "string") continue;
@@ -100,15 +124,14 @@ export async function updateReportGoto(
       for (const { resolution } of completed)
         if (resolution.target) targets.set(resolution.url, resolution.target);
 
-      let update: Prisma.ReportVersionUpdateInput = {};
+      const update: Prisma.ReportVersionUpdateInput =
+        !current.gotoIndexed && index ? { gotoIndexed: true } : {};
       if (targets.size) {
         const content = applyGotoDestinations(current.content, targets);
-        update = {
-          gotoRevision: { increment: 1 },
-          content: content as Prisma.InputJsonObject,
-          summary: content.summary,
-          ...(current.rendererVersion && { html: renderReport(content) }),
-        };
+        update.gotoRevision = { increment: 1 };
+        update.content = content as Prisma.InputJsonObject;
+        update.summary = content.summary;
+        if (current.rendererVersion) update.html = renderReport(content);
         await tx.reportGoto.deleteMany({
           where: {
             reportId: report.id,
@@ -116,23 +139,21 @@ export async function updateReportGoto(
           },
         });
       }
+      const watchSeconds = watch ? (await readGotoPolicy(tx)).watchSeconds : 0;
       if (
         watch &&
-        (!current.gotoIndexed ||
-          (current.gotoWatchedUntil?.getTime() ?? 0) <
-            now.getTime() + watchMs / 2)
+        watchNeedsRenewal(current.gotoWatchedUntil, watchSeconds, now)
       ) {
         const pending = await tx.reportGoto.findFirst({
           where: { reportId: report.id },
           select: { gotoId: true },
         });
-        update.gotoIndexed = true;
-        // Use a null marker for completed reports so that polling does not write again.
         update.gotoWatchedUntil = pending
-          ? new Date(now.getTime() + watchMs)
+          ? new Date(now.getTime() + watchSeconds * 1000)
           : null;
       } else if (
         completed.length &&
+        current.gotoWatchedUntil !== null &&
         !(await tx.reportGoto.findFirst({
           where: { reportId: report.id },
           select: { gotoId: true },
@@ -152,46 +173,96 @@ export async function updateReportGoto(
   );
 }
 
+function backgroundRange(
+  policy: GotoPolicy,
+  now: Date,
+): Prisma.ReportVersionWhereInput {
+  return policy.backgroundDays === null
+    ? {}
+    : { generatedAt: { gte: dayCutoff(policy.backgroundDays, now.getTime()) } };
+}
+
+export async function processGotoBackground(
+  db: PrismaClient,
+  now = new Date(),
+) {
+  const policy = await readGotoPolicy(db);
+  if (policy.mode !== "CONTINUOUS") return;
+  const reports = await db.reportVersion.findMany({
+    where: {
+      status: { in: ["SUCCESS", "PARTIAL"] },
+      OR: [
+        {
+          gotoIndexed: false,
+          content: { not: Prisma.DbNull },
+          ...backgroundRange(policy, now),
+        },
+        { gotoEntries: { some: { resolution: { target: { not: null } } } } },
+      ],
+    },
+    orderBy: [{ generatedAt: "desc" }, { id: "desc" }],
+    take: 10,
+    select: reportState,
+  });
+  for (const report of reports)
+    await synchronizeReportGoto(db, report, false, true, now);
+}
+
 export function claimGoto(db: PrismaClient, userId: string, now = new Date()) {
   return db.$transaction(async (tx) => {
-    await lock(tx);
+    await gotoLock(tx);
+    const policy = await readGotoPolicy(tx);
+    if (policy.mode === "PAUSED") return null;
     const busy = await tx.gotoResolution.findFirst({
       where: { leasedTo: userId, leaseUntil: { gt: now } },
       select: { id: true },
     });
     if (busy) return null;
-    const assignment = await tx.reportGoto.findFirst({
-      where: {
-        report: { gotoWatchedUntil: { gt: now } },
-        resolution: {
-          target: null,
-          readyAt: { lte: now },
-          OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
+    const watched = { gotoWatchedUntil: { gt: now } };
+    const next = (report: Prisma.ReportVersionWhereInput) =>
+      tx.reportGoto.findFirst({
+        where: {
+          report,
+          resolution: {
+            target: null,
+            readyAt: { lte: now },
+            OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
+          },
         },
-      },
-      orderBy: [
-        { report: { gotoLastServedAt: { sort: "asc", nulls: "first" } } },
-        { resolution: { readyAt: "asc" } },
-        { reportId: "asc" },
-        { gotoId: "asc" },
-      ],
-      select: { reportId: true, gotoId: true },
-    });
+        orderBy: [
+          { report: { gotoLastServedAt: { sort: "asc", nulls: "first" } } },
+          { resolution: { readyAt: "asc" } },
+          { reportId: "asc" },
+          { gotoId: "asc" },
+        ],
+        select: { reportId: true, gotoId: true },
+      });
+    const background =
+      policy.backgroundDays === null
+        ? {}
+        : { OR: [watched, backgroundRange(policy, now)] };
+    const assignment =
+      policy.mode === "WATCHED"
+        ? await next(watched)
+        : ((policy.preferWatched ? await next(watched) : null) ??
+          (await next(background)));
     if (!assignment) return null;
     const changed = await tx.reportVersion.updateMany({
       where: { id: assignment.reportId },
       data: { gotoLastServedAt: now },
     });
     if (!changed.count) return null;
-    return tx.gotoResolution.update({
+    const leaseId = randomUUID();
+    const { url } = await tx.gotoResolution.update({
       where: { id: assignment.gotoId },
       data: {
-        leaseId: randomUUID(),
+        leaseId,
         leasedTo: userId,
         leaseUntil: new Date(now.getTime() + leaseMs),
       },
-      select: { leaseId: true, url: true },
+      select: { url: true },
     });
+    return { leaseId, url };
   });
 }
 
@@ -203,7 +274,7 @@ export function completeGoto(
   now = new Date(),
 ) {
   return db.$transaction(async (tx) => {
-    await lock(tx);
+    await gotoLock(tx);
     const job = await tx.gotoResolution.findFirst({
       where: { leaseId, leasedTo: userId, leaseUntil: { gt: now } },
       select: { id: true, url: true, attempts: true },
@@ -229,7 +300,7 @@ export function completeGoto(
 
 export function pruneUnusedGoto(db: PrismaClient, now = Date.now()) {
   return db.$transaction(async (tx) => {
-    await lock(tx);
+    await gotoLock(tx);
     await tx.gotoResolution.deleteMany({
       where: {
         reports: { none: {} },

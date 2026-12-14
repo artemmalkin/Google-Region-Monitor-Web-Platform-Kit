@@ -36,7 +36,10 @@ import {
 } from "../../../packages/core/src/report-retention";
 import { pruneVisits } from "../../../packages/core/src/report-visits";
 import { pruneDailyLinks } from "../../../packages/core/src/daily-links";
-import { pruneUnusedGoto } from "../../../packages/core/src/goto-queue";
+import {
+  processGotoBackground,
+  pruneUnusedGoto,
+} from "../../../packages/core/src/goto-queue";
 import { fetchProviderStats } from "../../../packages/core/src/collection/provider-stats";
 import {
   providerRequestGate,
@@ -267,6 +270,17 @@ async function main() {
   const taskTimer = setInterval(tick, 2000);
   tick();
 
+  let gotoWork: Promise<void> | undefined;
+  function tickGoto() {
+    gotoWork ??= processGotoBackground(database)
+      .catch(() => console.error("Background GOTO queue update failed."))
+      .finally(() => {
+        gotoWork = undefined;
+      });
+  }
+  const gotoTimer = setInterval(tickGoto, 10_000);
+  tickGoto();
+
   const health = createServer((request, response) => {
     const reply = (status: number, label: string) => {
       response.writeHead(status, {
@@ -299,11 +313,12 @@ async function main() {
   function shutdown() {
     clearInterval(maintenanceTimer);
     clearInterval(taskTimer);
+    clearInterval(gotoTimer);
     health.close();
     const timeout = setTimeout(() => process.exit(1), 10000);
     timeout.unref();
     void Promise.all([worker.close(), collectionWorker?.close()])
-      .then(() => Promise.all([queue.close(), working]))
+      .then(() => Promise.all([queue.close(), working, gotoWork]))
       .then(() => dispatchQueue.close())
       .then(async () => {
         connection.disconnect();

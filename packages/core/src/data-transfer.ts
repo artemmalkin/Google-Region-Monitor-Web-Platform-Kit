@@ -3,6 +3,11 @@ import { z } from "zod";
 import { identityLock, profileLock } from "./access";
 import { TransferProblem } from "./transfer-file";
 import {
+  gotoPolicyInput,
+  readGotoPolicy,
+  writeGotoPolicy,
+} from "./goto-policy";
+import {
   dailyLinkLock,
   dailyLinkPolicyInput,
   dailyPolicy,
@@ -41,6 +46,7 @@ const snapshotSchema = z
         provider: rows,
         reports: rows,
         dailyLinks: dailyLinkPolicyInput.optional(),
+        goto: gotoPolicyInput.optional(),
       })
       .optional(),
   })
@@ -140,6 +146,7 @@ export async function exportData(
           provider: await readRows(tx, provider),
           reports: await readRows(tx, reports),
           dailyLinks: await dailyPolicy(tx),
+          goto: await readGotoPolicy(tx),
         };
       return snapshotSchema.parse(snapshot);
     },
@@ -473,6 +480,7 @@ export async function importData(
           if (!settings.reports.length) await tx.reportPolicy.deleteMany();
           await writeRows(tx, provider, settings.provider);
           await writeRows(tx, reports, settings.reports);
+          if (settings.goto) await writeGotoPolicy(tx, settings.goto);
           await writeRows(tx, schedule, settings.schedules);
           if (settings.dailyLinks) {
             await dailyLinkLock(tx);

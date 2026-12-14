@@ -1,6 +1,7 @@
 import { DataTransfer } from "./data-transfer-ui";
 import { Pagination, pageSize } from "./pagination";
 import { ReportPolicy } from "./report-policy-ui";
+import { GotoSettings } from "./goto-policy-ui";
 import { TaskLoad } from "./load-ui";
 import { useEffect, useRef, useState } from "react";
 import { api, messageFor } from "./api";
@@ -388,6 +389,9 @@ export function Operations({
       )}
       {permissions.includes("admin.report_retention.manage") && (
         <ReportPolicy key={policyRevision} />
+      )}
+      {permissions.includes("admin.settings.manage") && (
+        <GotoSettings key={"goto-" + policyRevision} />
       )}
       {canSystem && <TaskLoad />}
     </main>

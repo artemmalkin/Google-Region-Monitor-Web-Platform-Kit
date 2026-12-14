@@ -36,6 +36,7 @@ import {
 } from "./data-transfer";
 import { PresenceController } from "./presence";
 import { ReportPolicyController } from "./report-policy";
+import { GotoPolicyController } from "./goto-policy";
 import { ReportVisitController } from "./report-visit";
 import { ProviderAdminController } from "./provider-admin";
 import { OperationsController } from "./operations";
@@ -73,6 +74,7 @@ import {
     ProviderAdminController,
     ReportVisitController,
     ReportPolicyController,
+    GotoPolicyController,
     DataTransferController,
   ],
   providers: [

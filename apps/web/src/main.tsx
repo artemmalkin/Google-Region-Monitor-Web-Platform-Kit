@@ -177,6 +177,7 @@ function Workspace({
       "admin.presence.view",
       "admin.system_monitor.view",
       "admin.report_retention.manage",
+      "admin.settings.manage",
     );
   const extension = has("companion.connect", "daily_links.view");
   const canReports = hasProfile("profiles.view") && hasProfile("reports.view");

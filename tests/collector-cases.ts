@@ -6,6 +6,17 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { providerRequestGate } from "../packages/core/src/collection/provider-control";
 import { fetchProviderStats } from "../packages/core/src/collection/provider-stats";
+import {
+  compileReport,
+  renderReport,
+} from "../packages/core/src/collection/report";
+import { parseProviderResult } from "../packages/core/src/collection/results";
+import {
+  claimGoto,
+  completeGoto,
+  processGotoBackground,
+} from "../packages/core/src/goto-queue";
+import { exportData } from "../packages/core/src/data-transfer";
 import { pruneExpiredReports } from "../packages/core/src/report-retention";
 import {
   markVisits,
@@ -472,6 +483,195 @@ export async function testCollector(
       assert.deepEqual(stats.budgetRates, [
         { source: "news", pages: 1, withAi: false, count: 1, average: 0.1 },
       ]);
+    },
+  );
+
+  await t.test(
+    "GOTO policy queues unopened reports, prioritizes viewers, and pauses assignment",
+    async () => {
+      const policyPath = "admin/goto-policy";
+      const originalResponse = await request(policyPath, "GET", cookie);
+      assert.equal(originalResponse.status, 200);
+      const original = await originalResponse.json();
+      assert.deepEqual(original, {
+        mode: "WATCHED",
+        watchSeconds: 120,
+        preferWatched: true,
+        backgroundDays: null,
+      });
+      const viewer = await login({
+        email: "viewer@example.test",
+        password: "example-viewer-password",
+      });
+      assert.equal((await request(policyPath, "GET", viewer)).status, 403);
+      assert.equal(
+        (await request(policyPath, "PUT", viewer, original)).status,
+        403,
+      );
+      const actor = await db.user.findUniqueOrThrow({
+        where: { email: root.email },
+      });
+
+      async function publish(key: string) {
+        const job = await generate(key, "google_api", 1, "news");
+        const task = await db.task.findUniqueOrThrow({
+          where: { id: job.taskId },
+        });
+        const config = collectionRequest.parse(task.requestConfig);
+        const [operation] = collectionPlan(config, 10)!;
+        const wrapper = "https://www.google.com/goto?url=" + key;
+        const result = parseProviderResult(operation, {
+          status: "success",
+          groups: { news: { items: [{ title: key, url: wrapper }] } },
+        });
+        const { summary, content } = compileReport(
+          profile.name,
+          config,
+          [{ operation, result, errorCode: null }],
+          new Date(),
+        );
+        assert.ok(await startTask(db, job.taskId, job.attempt));
+        await finishTask(db, job.taskId, job.attempt, {
+          kind: "success",
+          content,
+          summary,
+          html: renderReport(content),
+        });
+        const report = await db.reportVersion.findUniqueOrThrow({
+          where: { taskId: job.taskId },
+        });
+        return { report, wrapper };
+      }
+
+      const older = await publish("goto-policy-old");
+      await db.reportVersion.update({
+        where: { id: older.report.id },
+        data: { generatedAt: new Date(Date.now() - 3 * 86_400_000) },
+      });
+      const closed = await publish("goto-policy-closed");
+      const opened = await publish("goto-policy-opened");
+      const continuous = {
+        mode: "CONTINUOUS",
+        watchSeconds: 45,
+        preferWatched: true,
+        backgroundDays: 2,
+      };
+      try {
+        await processGotoBackground(db);
+        assert.equal(
+          await db.reportGoto.count({ where: { reportId: closed.report.id } }),
+          0,
+        );
+        assert.equal(await claimGoto(db, actor.id), null);
+        assert.equal(
+          (
+            await request(policyPath, "PUT", cookie, {
+              ...continuous,
+              watchSeconds: 0,
+            })
+          ).status,
+          400,
+        );
+        const updated = await request(policyPath, "PUT", cookie, continuous);
+        assert.equal(updated.status, 200);
+        assert.deepEqual(await updated.json(), continuous);
+        assert.deepEqual(
+          (await exportData(db, ["settings"])).settings?.goto,
+          continuous,
+        );
+
+        await processGotoBackground(db);
+        assert.equal(
+          await db.reportGoto.count({ where: { reportId: closed.report.id } }),
+          1,
+        );
+        assert.equal(
+          await db.reportGoto.count({ where: { reportId: older.report.id } }),
+          0,
+        );
+        const preview = await request(
+          "reports/" + opened.report.id + "/preview?watch=1",
+          "GET",
+          cookie,
+        );
+        assert.equal(preview.status, 200);
+        const watched = await db.reportVersion.update({
+          where: { id: opened.report.id },
+          data: { gotoLastServedAt: new Date() },
+        });
+        assert.ok(
+          watched.gotoWatchedUntil &&
+            watched.gotoWatchedUntil.getTime() > Date.now(),
+        );
+        assert.ok(watched.gotoWatchedUntil.getTime() <= Date.now() + 45_000);
+
+        const first = await claimGoto(db, actor.id);
+        assert.equal(first?.url, opened.wrapper);
+        assert.equal(
+          (
+            await request(policyPath, "PUT", cookie, {
+              ...continuous,
+              mode: "PAUSED",
+            })
+          ).status,
+          200,
+        );
+        assert.ok(
+          await completeGoto(
+            db,
+            actor.id,
+            first!.leaseId,
+            "https://example.org/opened",
+          ),
+        );
+        assert.equal(await claimGoto(db, actor.id), null);
+
+        assert.equal(
+          (await request(policyPath, "PUT", cookie, continuous)).status,
+          200,
+        );
+        const next = await claimGoto(db, actor.id);
+        assert.equal(next?.url, closed.wrapper);
+        const destination = "https://example.com/closed";
+        assert.ok(await completeGoto(db, actor.id, next!.leaseId, destination));
+        await processGotoBackground(db);
+        const result = await db.reportVersion.findUniqueOrThrow({
+          where: { id: closed.report.id },
+        });
+        assert.equal(result.gotoWatchedUntil, null);
+        assert.match(result.html ?? "", /https:\/\/example\.com\/closed/);
+        assert.equal(
+          await db.reportGoto.count({ where: { reportId: result.id } }),
+          0,
+        );
+
+        assert.equal(
+          (
+            await request(policyPath, "PUT", cookie, {
+              ...continuous,
+              backgroundDays: null,
+            })
+          ).status,
+          200,
+        );
+        await processGotoBackground(db);
+        const last = await claimGoto(db, actor.id);
+        assert.equal(last?.url, older.wrapper);
+        assert.ok(
+          await completeGoto(
+            db,
+            actor.id,
+            last!.leaseId,
+            "https://example.org/older",
+          ),
+        );
+        await processGotoBackground(db);
+      } finally {
+        assert.equal(
+          (await request(policyPath, "PUT", cookie, original)).status,
+          200,
+        );
+      }
     },
   );
 
