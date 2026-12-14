@@ -58,7 +58,6 @@ export function destinationUrl(location, source) {
         ))
     )
       return null;
-    url.hash = "";
     return url.href.length <= 4096 ? url.href : null;
   } catch {
     return null;

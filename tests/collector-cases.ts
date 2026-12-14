@@ -372,7 +372,7 @@ export async function testCollector(
         helperJob.leaseId,
         "https://bad.example.org/mismatched-worker",
       );
-      const firstTarget = "https://news.example.org/original-one";
+      const firstTarget = "https://news.example.org/archive#/original-one";
       await completeFromExtension(helperJob.leaseId, firstTarget);
       const firstCursor = view.cursor;
       view = await readPreview(firstCursor);
@@ -403,7 +403,7 @@ export async function testCollector(
       const reassigned = await claimFromExtension();
       assert.equal(reassigned?.url, ownerJob.url);
       assert.notEqual(reassigned?.leaseId, ownerJob.leaseId);
-      const secondTarget = "https://news.example.org/original-two";
+      const secondTarget = "https://news.example.org/archive#/original-two";
       await completeFromExtension(reassigned!.leaseId, secondTarget);
       view = await readPreview(view.cursor);
       assert.deepEqual(

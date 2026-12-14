@@ -248,61 +248,39 @@ export function applyGotoDestinations(
   const exclude = report.options.excludedDomains
     .map(domainRule)
     .filter(Boolean);
-  const entries = new Map<string, Entry>();
+  const entries: Entry[] = [];
   let filtered = report.summary.filtered;
-  for (const [index, item] of report.entries.entries()) {
+  for (const item of report.entries) {
     const target = item.redirectUrl && targets.get(item.redirectUrl);
-    let entry = item;
-    if (target) {
-      const host = new URL(target).hostname.replace(/\.$/, "");
-      if (
-        matches(host, exclude) ||
-        (report.options.allowedDomains.some((value) => value.trim()) &&
-          !matches(host, allow))
-      ) {
-        filtered++;
-        continue;
-      }
-      const { redirectUrl, ...rest } = item;
-      entry = {
-        ...rest,
-        url: target,
-        display: host,
-        visitAlias: visitKey(redirectUrl) ?? undefined,
-      };
-    }
-    const key = entry.url ?? entry.redirectUrl ?? String(index);
-    const found = entries.get(key);
-    if (!found) {
-      entries.set(key, entry);
+    if (!target) {
+      entries.push(item);
       continue;
     }
-    entries.set(key, {
-      ...found,
-      visitAlias: found.visitAlias ?? entry.visitAlias,
-      sources: [
-        ...found.sources,
-        ...entry.sources.filter(
-          (source) =>
-            !found.sources.some(
-              (existing) =>
-                existing.queryIndex === source.queryIndex &&
-                existing.source === source.source &&
-                existing.page === source.page,
-            ),
-        ),
-      ],
+    const host = new URL(target).hostname.replace(/\.$/, "");
+    if (
+      matches(host, exclude) ||
+      (report.options.allowedDomains.some((value) => value.trim()) &&
+        !matches(host, allow))
+    ) {
+      filtered++;
+      continue;
+    }
+    const { redirectUrl, ...rest } = item;
+    entries.push({
+      ...rest,
+      url: target,
+      display: host,
+      visitAlias: visitKey(redirectUrl) ?? undefined,
     });
   }
   return {
     ...report,
-    entries: [...entries.values()],
+    entries,
     summary: {
       ...report.summary,
-      links: entries.size,
+      links: entries.length,
       filtered,
-      unresolved: [...entries.values()].filter((entry) => entry.redirectUrl)
-        .length,
+      unresolved: entries.filter((entry) => entry.redirectUrl).length,
     },
   };
 }

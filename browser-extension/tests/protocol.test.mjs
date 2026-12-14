@@ -23,7 +23,7 @@ test("resolves chained Google GOTO without requesting the publisher", async () =
       : "/url?q=https%3A%2F%2Fnews.example.org%2Fstory%23ref";
   });
   assert.deepEqual(requested, [first, second]);
-  assert.equal(final, "https://news.example.org/story");
+  assert.equal(final, "https://news.example.org/story#ref");
 });
 
 test("rejects arbitrary requests, loops and blocked pages", async () => {

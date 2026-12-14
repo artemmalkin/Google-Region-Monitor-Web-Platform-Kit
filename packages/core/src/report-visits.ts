@@ -9,7 +9,9 @@ const capacity = 100_000;
 export function visitKey(target: unknown) {
   if (typeof target !== "string") return null;
   const url = publicLink(target);
-  return url ? createHash("sha256").update(url.href).digest("hex") : null;
+  if (!url) return null;
+  url.hash = "";
+  return createHash("sha256").update(url.href).digest("hex");
 }
 
 const trim = `

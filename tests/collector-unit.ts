@@ -241,11 +241,11 @@ test("report link validation accepts only Google GOTO wrappers and safe public d
   assert.equal(directLink("/sorry/index", base), null);
   assert.equal(
     directLink("https://example.com/article#tracking", base)?.href,
-    "https://example.com/article",
+    "https://example.com/article#tracking",
   );
 });
 
-test("collector filters after redirect resolution, merges origins and escapes offline HTML", async () => {
+test("collector resolves GOTO in place and preserves separate result rows", () => {
   const opaque = "https://www.google.com/goto?url=final";
   const evil = "<script>alert(1)</script>";
   const web = parseProviderResult(plan[0], {
@@ -280,17 +280,65 @@ test("collector filters after redirect resolution, merges origins and escapes of
     new Map([[opaque, "https://press.com.ar/article"]]),
   );
   assert.equal(resolved.summary.filtered, 2);
-  assert.equal(resolved.summary.links, 1);
+  assert.equal(resolved.summary.links, 2);
   assert.equal(resolved.summary.unresolved, 0);
   assert.deepEqual(
-    resolved.entries[0].sources.map((item) => item.source),
+    resolved.entries.map((entry) => entry.sources[0].source),
     ["web", "scrape"],
+  );
+  assert.ok(
+    resolved.entries.every(({ url }) => url === "https://press.com.ar/article"),
   );
   const html = renderReport(resolved);
   assert.ok(!html.includes("<script>"));
   assert.match(html, /&lt;script&gt;/);
   assert.ok(!html.includes(opaque));
   assert.match(html, /href="https:\/\/press\.com\.ar\/article"/);
+});
+
+test("GOTO article routes that differ after # remain distinct without domain filters", () => {
+  const request = collectionRequest.parse({
+    queries: [{ text: "fixture", groupId: null }],
+  });
+  const [operation] = collectionPlan(request, 10)!;
+  const wrappers = ["one", "two"].map(
+    (id) => "https://www.google.com/goto?url=" + id,
+  );
+  const destinations = ["one", "two"].map(
+    (id) => "https://press.example.com/archive#/article/" + id,
+  );
+  const result = parseProviderResult(operation, {
+    status: "success",
+    groups: {
+      organic: {
+        items: wrappers.map((url, index) => ({
+          url,
+          title: "Article " + index,
+        })),
+      },
+    },
+  });
+  const { content } = compileReport(
+    "Fixture",
+    request,
+    [{ operation, result, errorCode: null }],
+    new Date(),
+  );
+  const mapped = new Map(
+    wrappers.map((url, index) => [
+      url,
+      directLink(destinations[index], url)!.href,
+    ]),
+  );
+  const resolved = applyGotoDestinations(content, mapped);
+  assert.equal(resolved.summary.filtered, 0);
+  assert.equal(resolved.summary.links, 2);
+  assert.deepEqual(
+    resolved.entries.map(({ url }) => url),
+    destinations,
+  );
+  for (const url of destinations)
+    assert.ok(renderReport(resolved).includes('href="' + url + '"'));
 });
 
 test("provider distinguishes explicit overload, unknown POST outcomes and authorized creation", async () => {

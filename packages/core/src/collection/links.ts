@@ -36,7 +36,6 @@ export function publicLink(value: string): URL | null {
           /(?:^|\.)(?:localhost|local|internal|onion|home\.arpa)$/.test(host)
     )
       return null;
-    url.hash = "";
     return url;
   } catch {
     return null;
