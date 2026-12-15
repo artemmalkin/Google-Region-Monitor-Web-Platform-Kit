@@ -20,6 +20,7 @@ import {
   CompanionController,
   CompanionQueue,
   ExtensionController,
+  auditCompanion,
   isExtensionRequest,
 } from "./companion";
 import {
@@ -159,6 +160,7 @@ export async function makeApp() {
 
     const path = externalPath(request);
     if (path) auditExternal(runtime, request, response, path);
+    auditCompanion(runtime, request, response);
     if (
       !(path && !request.headers.origin) &&
       !isExtensionRequest(request) &&

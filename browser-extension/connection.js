@@ -1,4 +1,11 @@
 import { pageAccess, siteOrigin } from "./protocol.js";
+import {
+  diagnosticBatch,
+  recordDiagnostic,
+  requestFailure,
+  updateDiagnostics,
+  versionHeader,
+} from "./diagnostics.js";
 
 const alarmName = "grm-background-companion";
 export const connectionKeys = ["website", "companionToken", "historyToken"];
@@ -13,38 +20,85 @@ export function connectionSettings(saved) {
     : null;
 }
 
-export async function extensionRequest(settings, action, body, signal) {
+export async function extensionRequest(
+  settings,
+  action,
+  body,
+  signal,
+  onFailure,
+) {
   const endpoint = new URL(
     "/api/v1/companion/v1/extension/" + action,
     settings.website,
   );
   const timeout = AbortSignal.timeout(6000);
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Bearer " + settings.token,
-    },
-    body: JSON.stringify(body),
-    cache: "no-store",
-    credentials: "omit",
-    redirect: "error",
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
-  if (!response.ok) return null;
-  return response.status === 204 ? true : response.json();
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + settings.token,
+        ...versionHeader(),
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!response.ok) {
+      onFailure?.({ reason: "http", statusCode: response.status });
+      return null;
+    }
+    return response.status === 204 ? true : await response.json();
+  } catch (error) {
+    if (!signal?.aborted) onFailure?.(requestFailure(error));
+    throw error;
+  }
 }
 
 export async function processCompanion(settings, resolve, signal) {
-  const pulse = await extensionRequest(
+  const batch = (await diagnosticBatch(settings)) ?? [];
+  let failure;
+  const onFailure = (details) => {
+    failure = details;
+    void recordDiagnostic(settings, "connection", details);
+  };
+  const body = {
+    claim: true,
+    ...(batch.length && {
+      events: batch.map(({ id, event }) => ({ id, ...event })),
+    }),
+  };
+  let pulse = await extensionRequest(
     settings,
     "pulse",
-    { claim: true },
+    body,
     signal,
+    onFailure,
   );
+  if (!pulse && batch.length && failure?.statusCode === 400)
+    pulse = await extensionRequest(
+      settings,
+      "pulse",
+      { claim: true },
+      signal,
+      onFailure,
+    );
+  if (pulse?.capabilities) {
+    await updateDiagnostics(
+      settings,
+      pulse.diagnostics === true,
+      pulse.diagnosticsAccepted ? batch : [],
+    );
+    if (pulse.capabilities.history === false)
+      void recordDiagnostic(settings, "history", {
+        reason: "no_history_access",
+      });
+  }
   const job = pulse?.job;
   if (!job || signal.aborted) return false;
-  const target = await resolve(job.url);
+  const target = await resolve(job.url, settings);
   if (target === undefined || signal.aborted) return false;
   return Boolean(
     await extensionRequest(
@@ -52,6 +106,7 @@ export async function processCompanion(settings, resolve, signal) {
       "complete",
       { leaseId: job.leaseId, target },
       signal,
+      (details) => void recordDiagnostic(settings, "goto_submit", details),
     ),
   );
 }
@@ -61,18 +116,21 @@ export async function registerSiteBridge(website) {
   const url = new URL(website);
   const pattern = url.protocol + "//" + url.hostname + "/*";
   const id = "grm-website";
+  const js = ["content-runtime.js", "site-bridge.js"];
   const [registered] = await chrome.scripting.getRegisteredContentScripts({
     ids: [id],
   });
   if (registered) {
-    if (registered.matches?.[0] !== pattern)
-      await chrome.scripting.updateContentScripts([{ id, matches: [pattern] }]);
+    if (registered.matches?.[0] !== pattern || registered.js?.[0] !== js[0])
+      await chrome.scripting.updateContentScripts([
+        { id, matches: [pattern], js },
+      ]);
   } else
     await chrome.scripting.registerContentScripts([
       {
         id,
         matches: [pattern],
-        js: ["site-bridge.js"],
+        js,
         runAt: "document_idle",
       },
     ]);
@@ -84,8 +142,13 @@ export function startBackgroundConnection(resolve) {
   let timer;
 
   async function permittedConnection() {
-    if (!(await chrome.permissions.contains(pageAccess))) return null;
-    return connectionSettings(await chrome.storage.local.get(connectionKeys));
+    const settings = connectionSettings(
+      await chrome.storage.local.get(connectionKeys),
+    );
+    if (!settings) return null;
+    if (await chrome.permissions.contains(pageAccess)) return settings;
+    void recordDiagnostic(settings, "permissions", { reason: "no_permission" });
+    return null;
   }
 
   async function verifyAlarm() {

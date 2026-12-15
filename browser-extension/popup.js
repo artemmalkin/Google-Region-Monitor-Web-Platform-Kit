@@ -3,7 +3,8 @@ import {
   connectionSettings,
   extensionRequest,
 } from "./connection.js";
-import { pageAccess } from "./protocol.js";
+import { requestFailure } from "./diagnostics.js";
+import { channel, pageAccess, protocolVersion } from "./protocol.js";
 
 const form = document.querySelector("#connection");
 const access = document.querySelector("#page-access");
@@ -11,6 +12,7 @@ const grant = document.querySelector("#grant-access");
 const field = document.querySelector("#website");
 const keyField = document.querySelector("#companion-token");
 const message = document.querySelector("#status");
+const diagnosticsStatus = document.querySelector("#diagnostics-status");
 const remove = document.querySelector("#remove");
 const connect = form.querySelector("button[type=submit]");
 const release = document.querySelector("#release");
@@ -23,12 +25,28 @@ const saved = await chrome.storage.local.get(connectionKeys);
 let connection = connectionSettings(saved);
 let permitted = await chrome.permissions.contains(pageAccess);
 let capabilities;
+let diagnosticsEnabled = false;
 field.value = connection?.website ?? saved.website ?? "";
+
+async function diagnostic(action, details) {
+  try {
+    await chrome.runtime.sendMessage({
+      channel,
+      version: protocolVersion,
+      type: "diagnostic",
+      action,
+      ...details,
+    });
+  } catch {
+    // Diagnostics should not interrupt the connection form.
+  }
+}
 
 function show() {
   access.hidden = permitted;
   form.hidden = !permitted;
   remove.hidden = !connection;
+  diagnosticsStatus.hidden = !permitted || !connection || !diagnosticsEnabled;
   release.hidden = !permitted || !connection;
   section.hidden = !permitted || !connection;
   historyMessage.textContent =
@@ -63,10 +81,20 @@ async function checkRelease() {
         signal: AbortSignal.timeout(6000),
       },
     );
-    if (!response.ok || connection?.website !== website) return;
-    const { version } = await response.json();
-    if (typeof version !== "string" || !/^\d+(?:\.\d+){1,3}$/.test(version))
+    if (connection?.website !== website) return;
+    if (!response.ok) {
+      void diagnostic("update", {
+        reason: "http",
+        statusCode: response.status,
+      });
       return;
+    }
+    const { version } = await response.json();
+    if (typeof version !== "string" || !/^\d+(?:\.\d+){1,3}$/.test(version)) {
+      void diagnostic("update", { reason: "bad_response" });
+      return;
+    }
+    void diagnostic("update");
     const currentParts = installed.split(".").map(Number);
     const latest = version.split(".").map(Number);
     const difference = latest
@@ -77,8 +105,8 @@ async function checkRelease() {
     releaseDownload.href = new URL("/downloads/companion.zip", website).href;
     releaseDownload.hidden = false;
     updates.hidden = false;
-  } catch {
-    // The local extension remains usable when the release endpoint is unreachable.
+  } catch (error) {
+    void diagnostic("update", requestFailure(error));
   }
 }
 
@@ -86,10 +114,18 @@ async function checkConnection() {
   if (!connection || !permitted) return;
   const checked = connection;
   try {
-    const result = await extensionRequest(checked, "pulse", { claim: false });
+    const result = await extensionRequest(
+      checked,
+      "pulse",
+      { claim: false },
+      undefined,
+      (details) => void diagnostic("connection", details),
+    );
     if (connection !== checked || !permitted) return;
     if (!result?.capabilities) throw new Error("Rejected key");
     capabilities = result.capabilities;
+    diagnosticsEnabled = result.diagnostics === true;
+    void diagnostic("connection", { diagnostics: result.diagnostics });
     show();
   } catch {
     if (connection === checked && permitted)
@@ -102,6 +138,10 @@ grant.addEventListener("click", async () => {
   grant.disabled = true;
   try {
     permitted = await chrome.permissions.request(pageAccess);
+    void diagnostic(
+      "permissions",
+      permitted ? undefined : { reason: "no_permission" },
+    );
     show();
     if (!permitted) {
       message.textContent = "Подтвердите доступ в запросе браузера.";
@@ -110,6 +150,7 @@ grant.addEventListener("click", async () => {
     void checkConnection();
     void checkRelease();
   } catch {
+    void diagnostic("permissions", { reason: "browser_error" });
     message.textContent =
       "Не удалось запросить доступ. Откройте настройки расширения и повторите попытку.";
   } finally {
@@ -131,7 +172,19 @@ form.addEventListener("submit", async (event) => {
   connect.disabled = true;
   remove.disabled = true;
   try {
-    const result = await extensionRequest(chosen, "pulse", { claim: false });
+    const result = await extensionRequest(
+      chosen,
+      "pulse",
+      { claim: false },
+      undefined,
+      (details) => {
+        if (
+          connection?.website === chosen.website &&
+          connection.token === chosen.token
+        )
+          void diagnostic("connection", details);
+      },
+    );
     if (!result?.capabilities) throw new Error("Rejected key");
     await chrome.storage.local.set({
       website: chosen.website,
@@ -139,6 +192,8 @@ form.addEventListener("submit", async (event) => {
     });
     connection = chosen;
     capabilities = result.capabilities;
+    diagnosticsEnabled = result.diagnostics === true;
+    void diagnostic("connection", { diagnostics: result.diagnostics });
     field.value = chosen.website;
     keyField.value = "";
     show();
@@ -154,11 +209,13 @@ form.addEventListener("submit", async (event) => {
 
 remove.addEventListener("click", async () => {
   try {
+    await diagnostic("disconnect");
     await chrome.storage.local.remove(connectionKeys);
     connection = null;
     field.value = "";
     keyField.value = "";
     capabilities = undefined;
+    diagnosticsEnabled = false;
     show();
   } catch {
     message.textContent = "Не удалось завершить отключение. Повторите попытку.";

@@ -3,6 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { processCompanion, startBackgroundConnection } from "../connection.js";
 import { startPageAccess } from "../permissions.js";
+import { diagnosticBatch, recordDiagnostic } from "../diagnostics.js";
 
 const token = "grm_" + "a".repeat(43);
 const settings = { website: "https://monitor.example.com", token };
@@ -146,6 +147,10 @@ test("the permission step preserves the saved connection and restores scripts af
       registerContentScripts: async (entries) => {
         for (const entry of entries) scripts.set(entry.id, entry);
       },
+      updateContentScripts: async (entries) => {
+        for (const entry of entries)
+          scripts.set(entry.id, { ...scripts.get(entry.id), ...entry });
+      },
       unregisterContentScripts: async ({ ids }) => {
         for (const id of ids) scripts.delete(id);
       },
@@ -170,16 +175,20 @@ test("the permission step preserves the saved connection and restores scripts af
     assert.deepEqual(scripts.get("grm-clean-tracking"), {
       id: "grm-clean-tracking",
       matches: ["http://*/*", "https://*/*"],
-      js: ["clean-tracking.js"],
+      js: ["content-runtime.js", "clean-tracking.js"],
       runAt: "document_start",
       allFrames: true,
       persistAcrossSessions: true,
     });
 
-    scripts.clear();
+    scripts.get("grm-website").js = ["site-bridge.js"];
+    scripts.get("grm-daily-link-badge").js = ["history-badge.js"];
+    scripts.get("grm-clean-tracking").js = ["clean-tracking.js"];
     listeners.installed({ reason: "update" });
     await setImmediate();
     assert.equal(scripts.size, 3);
+    for (const script of scripts.values())
+      assert.equal(script.js[0], "content-runtime.js");
     assert.equal(tabs.length, 1);
     assert.equal(saved.companionToken, token);
     assert.equal(saved.website, settings.website);
@@ -196,6 +205,56 @@ test("the permission step preserves the saved connection and restores scripts af
     await setImmediate();
     assert.deepEqual([...scripts.keys()], ["grm-clean-tracking"]);
   } finally {
+    delete globalThis.chrome;
+  }
+});
+
+test("the companion sends opted-in events after a temporary network failure", async () => {
+  const session = {};
+  globalThis.chrome = {
+    runtime: { getManifest: () => ({ version: "0.5.2" }) },
+    storage: {
+      session: {
+        get: async () => structuredClone(session),
+        set: async (value) => Object.assign(session, structuredClone(value)),
+      },
+    },
+  };
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (_, options) => {
+    assert.equal(options.headers["X-GRM-Extension-Version"], "0.5.2");
+    calls.push(JSON.parse(options.body));
+    if (calls.length === 2) throw new TypeError("Could not reach service");
+    return Response.json({
+      capabilities: { history: true, goto: true },
+      ...(calls.length < 4 && { diagnostics: true }),
+      ...(calls.length === 3 && { diagnosticsAccepted: true }),
+      job: null,
+    });
+  };
+  const poll = () =>
+    processCompanion(
+      settings,
+      () => assert.fail("Unexpected job"),
+      AbortSignal.timeout(6000),
+    );
+  try {
+    await recordDiagnostic(settings, "history", { count: 9 });
+    await poll();
+    assert.deepEqual(calls[0], { claim: true });
+    await recordDiagnostic(settings, "history", { count: 4, matched: 1 });
+    await assert.rejects(poll, /Could not reach service/);
+    await poll();
+    assert.equal(calls[1].events[0].id, calls[2].events[0].id);
+    assert.equal(calls[2].events[0].matched, 1);
+    assert.equal(calls[2].events[1].reason, "network");
+    assert.deepEqual(await diagnosticBatch(settings), []);
+    await poll();
+    await recordDiagnostic(settings, "history", { count: 1 });
+    assert.deepEqual(await diagnosticBatch(settings), []);
+  } finally {
+    globalThis.fetch = original;
     delete globalThis.chrome;
   }
 });

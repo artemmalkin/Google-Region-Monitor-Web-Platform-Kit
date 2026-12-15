@@ -36,6 +36,7 @@ import {
 } from "../../../packages/core/src/report-retention";
 import { pruneVisits } from "../../../packages/core/src/report-visits";
 import { pruneDailyLinks } from "../../../packages/core/src/daily-links";
+import { companionLogCutoff } from "../../../packages/core/src/companion-logs";
 import {
   processGotoBackground,
   pruneUnusedGoto,
@@ -101,6 +102,9 @@ async function main() {
         }),
         database.providerLoadSample.deleteMany({
           where: { at: { lt: new Date(Date.now() - 172_800_000) } },
+        }),
+        database.companionLog.deleteMany({
+          where: { createdAt: { lt: companionLogCutoff() } },
         }),
       ]);
       for (let batch = 0; batch < 20; batch++) {

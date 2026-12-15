@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { crc32, deflateRawSync } from "node:zlib";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { PrismaClient } from "@prisma/client";
 import type { TestContext } from "node:test";
 import {
@@ -506,6 +508,104 @@ export async function testDailyLinks(
         capabilities: { goto: false, history: true },
         job: null,
       });
+
+      const logPath = "admin/users/" + member.id + "/companion-logs";
+      assert.equal((await adminApi(logPath, person)).status, 403);
+      assert.equal(
+        (await adminApi(logPath, person, "PUT", { enabled: true })).status,
+        403,
+      );
+      const off = await (await adminApi(logPath, root)).json();
+      assert.deepEqual(off, {
+        items: [],
+        nextOffset: null,
+        enabled: false,
+        retentionDays: 7,
+      });
+      assert.equal(
+        (await adminApi(logPath, root, "PUT", { enabled: true })).status,
+        200,
+      );
+      const diagnostic = {
+        id: randomUUID(),
+        at: Date.now(),
+        action: "history",
+        reason: "http",
+        statusCode: 403,
+        count: 2,
+      };
+      const pulseWith = (events: unknown[]) =>
+        request("companion/v1/extension/pulse", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+            "X-GRM-Extension-Version": "0.5.2",
+          },
+          body: JSON.stringify({ claim: false, events }),
+        });
+      assert.equal(
+        (await pulseWith([{ ...diagnostic, url: article }])).status,
+        400,
+      );
+      for (let attempt = 0; attempt < 2; attempt++)
+        assert.deepEqual(await (await pulseWith([diagnostic])).json(), {
+          capabilities: { goto: false, history: true },
+          diagnostics: true,
+          diagnosticsAccepted: true,
+          job: null,
+        });
+      assert.equal((await lookupMany(wrongToken, [row.key])).status, 403);
+      for (let attempt = 0; attempt < 20; attempt++) {
+        if (
+          await db.companionLog.count({
+            where: {
+              userId: member.id,
+              action: "history_request",
+              statusCode: 403,
+            },
+          })
+        )
+          break;
+        await delay(50);
+      }
+      const logs = await (await adminApi(logPath + "?errors=1", root)).json();
+      assert.equal(logs.enabled, true);
+      assert.ok(logs.items.every((event: { error: boolean }) => event.error));
+      assert.ok(
+        logs.items.some(
+          (event: { action: string; statusCode: number }) =>
+            event.action === "history_request" && event.statusCode === 403,
+        ),
+      );
+      const browserEvents = logs.items.filter(
+        (event: { source: string }) => event.source === "browser",
+      );
+      assert.equal(browserEvents.length, 1);
+      assert.equal(browserEvents[0].reason, "http");
+      assert.equal(browserEvents[0].version, "0.5.2");
+      assert.ok(!JSON.stringify(logs).includes(article));
+      assert.ok(!JSON.stringify(logs).includes(token));
+      assert.equal(
+        (await adminApi(logPath, root, "PUT", { enabled: false })).status,
+        200,
+      );
+      const ignoredId = randomUUID();
+      assert.deepEqual(
+        await (await pulseWith([{ ...diagnostic, id: ignoredId }])).json(),
+        {
+          capabilities: { goto: false, history: true },
+          job: null,
+        },
+      );
+      assert.equal(
+        await db.companionLog.count({ where: { clientEventId: ignoredId } }),
+        0,
+      );
+      assert.equal(
+        (await (await adminApi(logPath, root)).json()).enabled,
+        false,
+      );
 
       const policy = (session: string) =>
         request("daily-links/policy", {

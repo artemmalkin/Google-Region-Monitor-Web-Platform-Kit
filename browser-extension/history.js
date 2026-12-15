@@ -1,4 +1,9 @@
 import { connectionKeys, connectionSettings } from "./connection.js";
+import {
+  recordDiagnostic,
+  requestFailure,
+  versionHeader,
+} from "./diagnostics.js";
 import { dailyUrl } from "./daily-url.mjs";
 import { pageAccess } from "./protocol.js";
 
@@ -28,6 +33,7 @@ async function lookup(settings, keys) {
     headers: {
       "Content-Type": "application/json",
       Authorization: "Bearer " + settings.token,
+      ...versionHeader(),
     },
     body: JSON.stringify({ keys }),
     credentials: "omit",
@@ -35,9 +41,18 @@ async function lookup(settings, keys) {
     redirect: "error",
     signal: AbortSignal.timeout(6000),
   });
-  if (!response.ok) return null;
+  if (!response.ok) {
+    void recordDiagnostic(settings, "history", {
+      reason: "http",
+      statusCode: response.status,
+    });
+    return null;
+  }
   const { matches } = await response.json();
-  if (!Array.isArray(matches)) return null;
+  if (!Array.isArray(matches)) {
+    void recordDiagnostic(settings, "history", { reason: "bad_response" });
+    return null;
+  }
   return new Map(
     matches.map(({ key, fileNames }) => [
       key,
@@ -56,14 +71,17 @@ export async function checkPageHistory(sender, addresses) {
     !/^https?:\/\//i.test(sender.url ?? sender.tab.url ?? "") ||
     !Array.isArray(addresses) ||
     !addresses.length ||
-    addresses.length > maxBatch ||
-    !(await chrome.permissions.contains(pageAccess))
+    addresses.length > maxBatch
   )
     return null;
   const settings = connectionSettings(
     await chrome.storage.local.get(connectionKeys),
   );
   if (!settings || settings.website === sender.origin) return null;
+  if (!(await chrome.permissions.contains(pageAccess))) {
+    void recordDiagnostic(settings, "history", { reason: "no_permission" });
+    return null;
+  }
   if (cache?.website !== settings.website || cache.token !== settings.token)
     cache = { ...settings, links: new Map() };
   const links = cache.links;
@@ -79,7 +97,10 @@ export async function checkPageHistory(sender, addresses) {
     (key) => key && (links.get(key)?.expires ?? 0) <= now,
   );
   if (missing.length) {
-    const matches = await lookup(settings, missing);
+    const matches = await lookup(settings, missing).catch((error) => {
+      void recordDiagnostic(settings, "history", requestFailure(error));
+      return null;
+    });
     if (!matches) return null;
     for (const key of missing) {
       links.delete(key);
@@ -90,5 +111,10 @@ export async function checkPageHistory(sender, addresses) {
     }
     while (links.size > 2000) links.delete(links.keys().next().value);
   }
-  return { fileNames: keys.map((key) => links.get(key)?.fileNames ?? null) };
+  const fileNames = keys.map((key) => links.get(key)?.fileNames ?? null);
+  void recordDiagnostic(settings, "history", {
+    count: keys.filter(Boolean).length,
+    matched: fileNames.filter((files) => files !== null).length,
+  });
+  return { fileNames };
 }

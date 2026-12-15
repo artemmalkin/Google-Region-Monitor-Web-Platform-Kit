@@ -1,6 +1,8 @@
 (() => {
   if (globalThis.grmDailyHistory) return;
   globalThis.grmDailyHistory = true;
+  const runtime = globalThis.grmContentRuntime;
+  const listeners = { signal: runtime.signal };
 
   const marker = "data-grm-daily-link";
   const refreshAfter = 60_000;
@@ -16,6 +18,18 @@
   let retryAfter = 0;
   let scanning = false;
   let rescan = false;
+
+  function reportDisplay(details) {
+    void runtime
+      .send({
+        channel: "grm-companion",
+        version: 1,
+        type: "diagnostic",
+        action: "history_display",
+        ...details,
+      })
+      .catch(() => undefined);
+  }
 
   const css = new CSSStyleSheet();
   css.replaceSync(`
@@ -146,7 +160,7 @@
   }
 
   async function scan() {
-    if (document.hidden || Date.now() < retryAfter) return;
+    if (!runtime.live() || document.hidden || Date.now() < retryAfter) return;
     if (scanning) {
       rescan = true;
       return;
@@ -178,18 +192,23 @@
       refreshMarks(anchors, url);
       for (let start = 0; start < pending.length; start += 100) {
         const batch = pending.slice(start, start + 100);
-        const result = await chrome.runtime.sendMessage({
+        const result = await runtime.send({
           channel: "grm-companion",
           version: 1,
           type: "history.check",
           addresses: batch,
         });
+        if (!runtime.live()) return;
         if (url !== location.href) {
           schedule();
           return;
         }
-        if (!Array.isArray(result?.fileNames))
-          throw new Error("History unavailable");
+        if (!Array.isArray(result?.fileNames)) {
+          known.clear();
+          refreshMarks(new Map(), url);
+          retryAfter = Date.now() + 15_000;
+          return;
+        }
         for (const [index, address] of batch.entries()) {
           known.set(address, {
             expires: now + refreshAfter,
@@ -198,10 +217,15 @@
         }
         refreshMarks(anchors, url);
       }
+      if (pending.length)
+        reportDisplay({
+          count: Math.min(1000, marked.size + Number(Boolean(badge))),
+        });
     } catch {
       known.clear();
       refreshMarks(new Map(), url);
       retryAfter = Date.now() + 15_000;
+      reportDisplay({ reason: "browser_error" });
     } finally {
       scanning = false;
       if (rescan) {
@@ -212,7 +236,7 @@
   }
 
   function schedule() {
-    if (scanTimer || document.hidden) return;
+    if (!runtime.live() || scanTimer || document.hidden) return;
     scanTimer = setTimeout(() => {
       scanTimer = null;
       void scan();
@@ -222,7 +246,7 @@
   const hasLinks = (node) =>
     node instanceof Element &&
     (node.matches("a[href]") || node.querySelector("a[href]"));
-  new MutationObserver((changes) => {
+  const observer = new MutationObserver((changes) => {
     if (
       changes.some(({ target, type, addedNodes, removedNodes }) =>
         type === "attributes"
@@ -231,37 +255,65 @@
       )
     )
       schedule();
-  }).observe(document.documentElement, {
+  });
+  observer.observe(document.documentElement, {
     subtree: true,
     childList: true,
     attributes: true,
     attributeFilter: ["href"],
   });
-  document.addEventListener("pointerover", showTooltip);
-  document.addEventListener("pointerout", (event) => {
-    if (
-      tooltipLink?.contains(event.target) &&
-      !tooltipLink.contains(event.relatedTarget)
-    )
-      delayHide();
+  document.addEventListener("pointerover", showTooltip, listeners);
+  document.addEventListener(
+    "pointerout",
+    (event) => {
+      if (
+        tooltipLink?.contains(event.target) &&
+        !tooltipLink.contains(event.relatedTarget)
+      )
+        delayHide();
+    },
+    listeners,
+  );
+  document.addEventListener("focusin", showTooltip, listeners);
+  document.addEventListener(
+    "focusout",
+    (event) => {
+      if (tooltipLink?.contains(event.target)) hideTooltip();
+    },
+    listeners,
+  );
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape") hideTooltip();
+    },
+    listeners,
+  );
+  window.addEventListener("scroll", hideTooltip, {
+    ...listeners,
+    passive: true,
   });
-  document.addEventListener("focusin", showTooltip);
-  document.addEventListener("focusout", (event) => {
-    if (tooltipLink?.contains(event.target)) hideTooltip();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") hideTooltip();
-  });
-  window.addEventListener("scroll", hideTooltip, { passive: true });
-  window.addEventListener("pageshow", schedule);
-  window.addEventListener("popstate", schedule);
-  document.addEventListener("visibilitychange", schedule);
-  window.setInterval(() => {
+  window.addEventListener("pageshow", schedule, listeners);
+  window.addEventListener("popstate", schedule, listeners);
+  document.addEventListener("visibilitychange", schedule, listeners);
+  const timer = window.setInterval(() => {
     if (
       location.href !== activeUrl ||
       (known.get(activeUrl)?.expires ?? 0) <= Date.now()
     )
       schedule();
   }, 1500);
+  runtime.signal.addEventListener(
+    "abort",
+    () => {
+      observer.disconnect();
+      clearInterval(timer);
+      clearTimeout(scanTimer);
+      known.clear();
+      refreshMarks(new Map(), "");
+      hideTooltip();
+    },
+    { once: true },
+  );
   schedule();
 })();

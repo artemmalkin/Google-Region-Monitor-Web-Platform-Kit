@@ -7,6 +7,8 @@ const files = [
   "manifest.json",
   "background.js",
   "connection.js",
+  "diagnostics.js",
+  "content-runtime.js",
   "permissions.js",
   "protocol.js",
   "site-bridge.js",

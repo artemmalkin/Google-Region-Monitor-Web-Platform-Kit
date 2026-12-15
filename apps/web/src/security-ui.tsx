@@ -47,10 +47,13 @@ export function ErrorNotice({ children }: { children: ReactNode }) {
   ) : null;
 }
 
-export function dateLabel(value: string) {
+export function dateLabel(
+  value: string,
+  timeStyle: "short" | "medium" = "short",
+) {
   return new Intl.DateTimeFormat("ru", {
     dateStyle: "medium",
-    timeStyle: "short",
+    timeStyle,
   }).format(new Date(value));
 }
 

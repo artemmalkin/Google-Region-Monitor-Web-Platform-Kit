@@ -27,6 +27,11 @@ import {
   type PermissionKey,
 } from "../../../packages/core/src/access";
 import { randomToken, tokenHash } from "../../../packages/core/src/identity";
+import {
+  companionLogCutoff,
+  companionLogDays,
+  companionLogSettings,
+} from "../../../packages/core/src/companion-logs";
 import { readAccess, type Access } from "./access";
 import {
   accountEditBody,
@@ -149,7 +154,8 @@ export class AdminService {
     const access = await readAccess(db, request.account.id, request.sessionId);
     if (
       !access.allows("admin.users.manage") &&
-      !access.allows("admin.permissions.manage")
+      !access.allows("admin.permissions.manage") &&
+      !(access.administrator && access.allows("admin.logs.view"))
     )
       throw new ForbiddenException();
     const users = await db.user.findMany({
@@ -167,7 +173,8 @@ export class AdminService {
         "admin.users.manage",
         "admin.groups.manage",
         "admin.permissions.manage",
-      ].some((key) => access.allows(key as PermissionKey))
+      ].some((key) => access.allows(key as PermissionKey)) &&
+      !(access.administrator && access.allows("admin.logs.view"))
     )
       throw new ForbiddenException();
     return {
@@ -189,6 +196,63 @@ export class AdminService {
       include: { actor: { select: { displayName: true } } },
     });
     return offset === undefined ? items : pageResult(items, offset);
+  }
+
+  async companionLogs(
+    request: SessionRequest,
+    id: string,
+    offset: number,
+    errors: boolean,
+  ) {
+    const db = this.runtime.database;
+    const access = await readAccess(db, request.account.id, request.sessionId);
+    if (!access.administrator) throw new ForbiddenException();
+    access.require("admin.logs.view");
+    const user = await db.user.findUnique({
+      where: { id },
+      select: { companionLogsEnabled: true },
+    });
+    if (!user) throw new NotFoundException();
+    const items = await db.companionLog.findMany({
+      where: {
+        userId: id,
+        createdAt: { gte: companionLogCutoff() },
+        ...(errors && { error: true }),
+      },
+      orderBy: { id: "desc" },
+      ...paging(offset),
+      omit: { userId: true, createdAt: true, clientEventId: true },
+    });
+    return {
+      ...pageResult(items, offset),
+      enabled: user.companionLogsEnabled,
+      retentionDays: companionLogDays,
+    };
+  }
+
+  setCompanionLogs(request: SessionRequest, id: string, enabled: boolean) {
+    return this.mutate(request, "admin.logs.view", async (tx, access) => {
+      if (!access.administrator) throw new ForbiddenException();
+      const user = await tx.user.findUnique({
+        where: { id },
+        select: { companionLogsEnabled: true },
+      });
+      if (!user) throw new NotFoundException();
+      if (user.companionLogsEnabled !== enabled) {
+        await tx.user.update({
+          where: { id },
+          data: { companionLogsEnabled: enabled },
+        });
+        await recordAudit(
+          tx,
+          request.account.id,
+          "account.companion_logs_updated",
+          id,
+          { enabled },
+        );
+      }
+      return { enabled };
+    });
   }
 
   private async issueInvitation(tx: Prisma.TransactionClient, userId: string) {
@@ -528,6 +592,35 @@ export class AdminController {
   @Get("groups")
   groups(@Req() request: SessionRequest) {
     return this.service.groups(request);
+  }
+
+  @Get("users/:id/companion-logs")
+  companionLogs(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Query("offset") offset?: string,
+    @Query("errors") errors?: string,
+  ) {
+    return this.service.companionLogs(
+      request,
+      input(uuid, id),
+      optionalOffset(offset) ?? 0,
+      errors === "1",
+    );
+  }
+
+  @Put("users/:id/companion-logs")
+  @ApiInput(companionLogSettings)
+  setCompanionLogs(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Body() value: unknown,
+  ) {
+    return this.service.setCompanionLogs(
+      request,
+      input(uuid, id),
+      input(companionLogSettings, value).enabled,
+    );
   }
 
   @Post("groups")

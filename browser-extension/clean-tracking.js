@@ -1,5 +1,27 @@
 (() => {
+  const runtime = globalThis.grmContentRuntime;
+  const listeners = { signal: runtime.signal };
   const links = "a[href], area[href]";
+  let cleanedCount = 0;
+  let reportAt;
+
+  function reportChanged() {
+    cleanedCount = Math.min(1000, cleanedCount + 1);
+    reportAt ??= setTimeout(() => {
+      const count = cleanedCount;
+      cleanedCount = 0;
+      reportAt = undefined;
+      void runtime
+        .send({
+          channel: "grm-companion",
+          version: 1,
+          type: "diagnostic",
+          action: "tracking",
+          count,
+        })
+        .catch(() => undefined);
+    }, 2000);
+  }
 
   function cleanAddress(address) {
     const queryStart = address.indexOf("?");
@@ -33,7 +55,10 @@
   function cleanLink(link) {
     const address = link.getAttribute("href");
     const cleaned = cleanAddress(address);
-    if (cleaned !== address) link.setAttribute("href", cleaned);
+    if (cleaned !== address) {
+      link.setAttribute("href", cleaned);
+      reportChanged();
+    }
   }
 
   function cleanLinks(root) {
@@ -41,7 +66,8 @@
     root.querySelectorAll(links).forEach(cleanLink);
   }
 
-  new MutationObserver((changes) => {
+  const observer = new MutationObserver((changes) => {
+    if (!runtime.live()) return;
     for (const change of changes) {
       if (change.type === "attributes") {
         if (change.target.matches(links)) cleanLink(change.target);
@@ -50,7 +76,8 @@
           if (node instanceof Element) cleanLinks(node);
       }
     }
-  }).observe(document, {
+  });
+  observer.observe(document, {
     subtree: true,
     childList: true,
     attributes: true,
@@ -59,6 +86,7 @@
   cleanLinks(document);
 
   function cleanActivatedLink(event) {
+    if (!runtime.live()) return;
     const link = event
       .composedPath()
       .find((node) => node instanceof Element && node.matches(links));
@@ -73,36 +101,59 @@
     "click",
     "auxclick",
   ])
-    window.addEventListener(type, cleanActivatedLink, true);
+    window.addEventListener(type, cleanActivatedLink, {
+      ...listeners,
+      capture: true,
+    });
 
-  window.addEventListener("copy", (event) => {
-    const field = event.composedPath()[0];
-    const selection =
-      typeof field?.selectionStart === "number"
-        ? field.value.slice(field.selectionStart, field.selectionEnd)
-        : (window.getSelection()?.toString() ?? "");
-    const address = selection.trim();
-    if (!/^https?:\/\/\S+$/i.test(address) || !event.clipboardData) return;
-    const cleaned = cleanAddress(address);
-    if (cleaned === address) return;
-    event.clipboardData.setData(
-      "text/plain",
-      selection.replace(address, cleaned),
-    );
-    event.preventDefault();
-  });
+  window.addEventListener(
+    "copy",
+    (event) => {
+      if (!runtime.live()) return;
+      const field = event.composedPath()[0];
+      const selection =
+        typeof field?.selectionStart === "number"
+          ? field.value.slice(field.selectionStart, field.selectionEnd)
+          : (window.getSelection()?.toString() ?? "");
+      const address = selection.trim();
+      if (!/^https?:\/\/\S+$/i.test(address) || !event.clipboardData) return;
+      const cleaned = cleanAddress(address);
+      if (cleaned === address) return;
+      event.clipboardData.setData(
+        "text/plain",
+        selection.replace(address, cleaned),
+      );
+      event.preventDefault();
+      reportChanged();
+    },
+    listeners,
+  );
 
   function cleanLocation() {
+    if (!runtime.live()) return;
     const address = location.href;
     const cleaned = cleanAddress(address);
     if (cleaned === address) return;
     try {
       history.replaceState(history.state, "", cleaned);
+      reportChanged();
     } catch (error) {
       if (error.name !== "SecurityError") throw error;
     }
   }
-  window.addEventListener("pageshow", cleanLocation);
-  window.navigation?.addEventListener("currententrychange", cleanLocation);
+  runtime.signal.addEventListener(
+    "abort",
+    () => {
+      observer.disconnect();
+      clearTimeout(reportAt);
+    },
+    { once: true },
+  );
+  window.addEventListener("pageshow", cleanLocation, listeners);
+  window.navigation?.addEventListener(
+    "currententrychange",
+    cleanLocation,
+    listeners,
+  );
   cleanLocation();
 })();

@@ -2,6 +2,7 @@ import { Pagination, pageSize, type Page } from "./pagination";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
 import { dateLabel, ErrorNotice, useAction, type Access } from "./security-ui";
+import { CompanionLogs } from "./companion-logs-ui";
 
 type Group = {
   id: string;
@@ -126,6 +127,10 @@ function UserPanel({
       </summary>
       <p>{user.email}</p>
       <ErrorNotice>{action.error}</ErrorNotice>
+      {access.administrator &&
+        access.permissions.includes("admin.logs.view") && (
+          <CompanionLogs userId={user.id} />
+        )}
       {canEdit && (
         <>
           <form className="stack" onSubmit={edit}>
@@ -424,6 +429,7 @@ const auditLabels: Record<string, string> = {
   "reports.retention_updated": "Изменены сроки хранения",
   "account.bootstrap": "Создан первый администратор",
   "account.invited": "Выдано приглашение",
+  "account.companion_logs_updated": "Изменено журналирование расширения",
   "account.invitation_reissued": "Приглашение перевыпущено",
   "account.invitation_accepted": "Приглашение принято",
   "account.updated": "Учётная запись изменена",
@@ -443,7 +449,10 @@ const auditLabels: Record<string, string> = {
 
 export function Admin({ access }: { access: Access }) {
   const can = (key: string) => access.permissions.includes("admin." + key);
-  const allowUsers = can("users.manage") || can("permissions.manage");
+  const allowUsers =
+    can("users.manage") ||
+    can("permissions.manage") ||
+    (access.administrator && can("logs.view"));
   const allowGroups = can("groups.manage");
   const allowAudit = can("logs.view");
   const [section, setSection] = useState(

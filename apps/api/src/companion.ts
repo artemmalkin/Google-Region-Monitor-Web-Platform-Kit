@@ -10,16 +10,23 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { ApiBearerAuth, ApiCookieAuth } from "@nestjs/swagger";
-import type { Request } from "express";
+import type { Request, Response } from "express";
 import { z } from "zod";
+import {
+  appendCompanionLogs,
+  browserCompanionLogs,
+  companionLogBatch,
+  companionVersion,
+} from "../../../packages/core/src/companion-logs";
 import { claimGoto, completeGoto } from "../../../packages/core/src/goto-queue";
+import { tokenHash } from "../../../packages/core/src/identity";
 import {
   promoteVisit,
   visitKey,
 } from "../../../packages/core/src/report-visits";
 import { readReportPolicy } from "../../../packages/core/src/report-retention";
 import { readAccess } from "./access";
-import { ExternalGuard, type ExternalRequest } from "./external";
+import { bearer, ExternalGuard, type ExternalRequest } from "./external";
 import { ApiInput, input, uuid } from "./inputs";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
@@ -28,19 +35,80 @@ const completion = z.strictObject({
   leaseId: uuid,
   target: z.httpUrl().max(4096).nullable(),
 });
-const pulseBody = z.strictObject({ claim: z.boolean() });
+const pulseBody = z.strictObject({
+  claim: z.boolean(),
+  events: companionLogBatch.optional(),
+});
 export const companionScope = "companion.connect";
+
+function companionAction(request: Request) {
+  const path = request.path.toLowerCase().replace(/\/$/, "");
+  const prefix = "/api/v1/companion/v1/";
+  if (!path.startsWith(prefix)) return;
+  const route = path.slice(prefix.length);
+  if (route === "history/lookup" && ["GET", "POST"].includes(request.method))
+    return "history_request";
+  if (request.method !== "POST") return;
+  if (route === "extension/pulse") return "pulse";
+  if (route === "extension/complete") return "goto_complete";
+}
 
 // The extension endpoints authenticate an explicit bearer credential.
 export function isExtensionRequest(request: Request) {
   return (
     request.method === "POST" &&
-    /^\/api\/v1\/companion\/v1\/(?:extension\/(?:pulse|complete)|history\/lookup)\/?$/i.test(
-      request.path,
-    ) &&
+    Boolean(companionAction(request)) &&
     (!request.headers.origin ||
       /^chrome-extension:\/\/[a-p]{32}$/.test(request.headers.origin))
   );
+}
+
+function extensionVersion(request: Request) {
+  return companionVersion.safeParse(request.get("X-GRM-Extension-Version"))
+    .data;
+}
+
+export function auditCompanion(
+  runtime: Runtime,
+  request: Request,
+  response: Response,
+) {
+  const action = companionAction(request);
+  if (!action) return;
+  const start = performance.now();
+  response.once("finish", () => {
+    const statusCode = response.statusCode;
+    const durationMs = Math.round(performance.now() - start);
+    const record = async () => {
+      const db = runtime.database;
+      let userId = (request as Partial<ExternalRequest>).account?.id;
+      if (!userId && statusCode === 401) {
+        const token = bearer(request);
+        if (token) {
+          userId = (
+            await db.apiToken.findUnique({
+              where: { tokenHash: tokenHash(token) },
+              select: { userId: true },
+            })
+          )?.userId;
+        }
+      }
+      if (!userId) return;
+      await appendCompanionLogs(db, userId, [
+        {
+          action,
+          source: "server",
+          error: statusCode >= 400,
+          statusCode,
+          durationMs,
+          version: extensionVersion(request),
+        },
+      ]);
+    };
+    void record().catch(() =>
+      console.error("Could not save companion request log."),
+    );
+  });
 }
 
 @Injectable()
@@ -136,10 +204,32 @@ export class ExtensionController {
   @HttpCode(200)
   @ApiInput(pulseBody)
   async pulse(@Req() request: ExternalRequest, @Body() value: unknown) {
-    const { claim } = input(pulseBody, value);
+    const { claim, events } = input(pulseBody, value);
     const capabilities = await this.connect(request);
+    const db = this.runtime.database;
+    const account = await db.user.findUnique({
+      where: { id: request.account.id },
+      select: { companionLogsEnabled: true },
+    });
+    const diagnostics = account?.companionLogsEnabled;
+    const diagnosticsAccepted =
+      diagnostics && events?.length
+        ? await appendCompanionLogs(
+            db,
+            request.account.id,
+            browserCompanionLogs(events, extensionVersion(request)),
+          ).then(
+            () => true,
+            () => {
+              console.error("Could not save browser companion events.");
+              return false;
+            },
+          )
+        : false;
     return {
       capabilities,
+      ...(diagnostics && { diagnostics: true }),
+      ...(diagnosticsAccepted && { diagnosticsAccepted: true }),
       job:
         claim && capabilities.goto
           ? await this.queue.claim(request.account.id)

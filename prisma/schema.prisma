@@ -40,6 +40,8 @@ model User {
   createdAt    DateTime   @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
 
+  companionLogsEnabled Boolean @default(false)
+
   groupAssignment   UserGroupAssignment?
   overrides         UserPermissionOverride[]
   sessions          UserSession[]
@@ -54,6 +56,29 @@ model User {
   dailyUploads      DailyUpload[]
   sentNotices       SiteNotice[]
   receivedNotices   NoticeRecipient[]
+  companionLogs     CompanionLog[]
+}
+
+model CompanionLog {
+  id            Int      @id @default(autoincrement())
+  userId        String   @db.Uuid
+  action        String
+  source        String
+  error         Boolean
+  reason        String?
+  statusCode    Int?
+  durationMs    Int?
+  count         Int?
+  matched       Int?
+  version       String?
+  clientEventId String? @unique @db.Uuid
+  occurredAt    DateTime @db.Timestamptz(3)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, id])
+  @@index([createdAt])
 }
 
 model PermissionGroup {
