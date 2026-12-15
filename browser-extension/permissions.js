@@ -7,19 +7,35 @@ import { pageAccess } from "./protocol.js";
 
 const historyScript = "grm-daily-link-badge";
 const siteScript = "grm-website";
+const trackingScript = "grm-clean-tracking";
 
 async function syncScripts() {
   const settings = connectionSettings(
     await chrome.storage.local.get(connectionKeys),
   );
   const registered = await chrome.scripting.getRegisteredContentScripts({
-    ids: [historyScript, siteScript],
+    ids: [historyScript, siteScript, trackingScript],
   });
-  if (!settings || !(await chrome.permissions.contains(pageAccess))) {
+  const allowed = await chrome.permissions.contains(pageAccess);
+  if (!allowed || !settings) {
     const ids = registered.map(({ id }) => id);
-    if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
-    return;
+    const remove = allowed ? ids.filter((id) => id !== trackingScript) : ids;
+    if (remove.length)
+      await chrome.scripting.unregisterContentScripts({ ids: remove });
   }
+  if (!allowed) return;
+  if (!registered.some(({ id }) => id === trackingScript))
+    await chrome.scripting.registerContentScripts([
+      {
+        id: trackingScript,
+        matches: pageAccess.origins,
+        js: ["clean-tracking.js"],
+        runAt: "document_start",
+        allFrames: true,
+        persistAcrossSessions: true,
+      },
+    ]);
+  if (!settings) return;
   await registerSiteBridge(settings.website);
   const history = {
     id: historyScript,
