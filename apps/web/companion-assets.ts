@@ -7,6 +7,7 @@ const files = [
   "manifest.json",
   "background.js",
   "connection.js",
+  "permissions.js",
   "protocol.js",
   "site-bridge.js",
   "popup.html",
@@ -14,6 +15,7 @@ const files = [
   "popup.js",
   "history.js",
   "history-badge.js",
+  "history-badge.css",
   "daily-url.mjs",
   ...[16, 32, 48, 128].map((size) => `icons/icon-${size}.png`),
 ];

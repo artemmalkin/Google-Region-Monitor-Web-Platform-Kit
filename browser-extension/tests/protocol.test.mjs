@@ -8,6 +8,15 @@ test("connects only to the selected HTTPS origin or localhost", () => {
     "https://monitor.example.com",
   );
   assert.equal(siteOrigin("http://localhost:8080"), "http://localhost:8080");
+  assert.equal(siteOrigin("localhost:8080"), "http://localhost:8080");
+  assert.equal(
+    siteOrigin(" monitor.example.com "),
+    "https://monitor.example.com",
+  );
+  assert.equal(
+    siteOrigin("monitor.example.com:8443/path"),
+    "https://monitor.example.com:8443",
+  );
   assert.equal(siteOrigin("http://monitor.example.com"), null);
   assert.equal(siteOrigin("https://user@monitor.example.com"), null);
 });

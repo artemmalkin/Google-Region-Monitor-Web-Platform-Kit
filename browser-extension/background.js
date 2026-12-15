@@ -1,8 +1,14 @@
-import { connectionSettings, startBackgroundConnection } from "./connection.js";
-import { checkTabHistory } from "./history.js";
+import {
+  connectionKeys,
+  connectionSettings,
+  startBackgroundConnection,
+} from "./connection.js";
+import { checkPageHistory } from "./history.js";
+import { startPageAccess } from "./permissions.js";
 import {
   capability,
   channel,
+  pageAccess,
   protocolVersion,
   resolveGoto,
 } from "./protocol.js";
@@ -76,24 +82,22 @@ function readLocation(url) {
 }
 
 async function accept(message, sender) {
-  const saved = await chrome.storage.local.get([
-    "website",
-    "companionToken",
-    "historyToken",
-  ]);
-  const { website } = saved;
+  const saved = await chrome.storage.local.get(connectionKeys);
+  const settings = connectionSettings(saved);
+  const website = settings?.website ?? saved.website;
   if (
     !website ||
     sender.origin !== website ||
     sender.frameId !== 0 ||
-    !sender.tab
+    !sender.tab ||
+    !(await chrome.permissions.contains(pageAccess))
   )
     return { status: "disconnected" };
   if (message.type === "hello")
     return {
       status: "ready",
       capabilities: [capability],
-      paired: Boolean(connectionSettings(saved)),
+      paired: Boolean(settings),
       version: chrome.runtime.getManifest?.().version,
     };
   if (message.type !== capability) return { status: "unsupported" };
@@ -112,12 +116,15 @@ async function resolveAssignment(url) {
 }
 
 startBackgroundConnection(resolveAssignment);
+startPageAccess();
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.channel !== channel || message.version !== protocolVersion)
     return false;
-  if (message.type === "history.lookup")
-    void checkTabHistory(sender).then(reply, () => reply({ matched: false }));
+  if (message.type === "history.check")
+    void checkPageHistory(sender, message.addresses).then(reply, () =>
+      reply(null),
+    );
   else
     void accept(message, sender).then(reply, () =>
       reply({ status: "disconnected" }),

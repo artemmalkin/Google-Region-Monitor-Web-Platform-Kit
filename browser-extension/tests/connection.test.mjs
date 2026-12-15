@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { processCompanion, startBackgroundConnection } from "../connection.js";
+import { startPageAccess } from "../permissions.js";
 
 const token = "grm_" + "a".repeat(43);
 const settings = { website: "https://monitor.example.com", token };
@@ -66,6 +67,11 @@ test("Chromium alarms wake the background companion without an application tab",
       onInstalled: event("installation"),
       onStartup: event("startup"),
     },
+    permissions: {
+      contains: async () => true,
+      onAdded: event("grant"),
+      onRemoved: event("withdraw"),
+    },
     storage: {
       local: {
         get: async () => ({ website: settings.website, companionToken: token }),
@@ -101,6 +107,81 @@ test("Chromium alarms wake the background companion without an application tab",
     assert.equal(pings, 2);
   } finally {
     globalThis.fetch = original;
+    delete globalThis.chrome;
+  }
+});
+
+test("the permission step preserves the saved connection and restores scripts after reload", async () => {
+  const listeners = {};
+  const event = (name) => ({
+    addListener: (handler) => {
+      listeners[name] = handler;
+    },
+  });
+  const saved = {
+    website: settings.website,
+    companionToken: token,
+    historyEnabled: false,
+  };
+  const scripts = new Map();
+  const tabs = [];
+  let allowed = false;
+  globalThis.chrome = {
+    runtime: {
+      getURL: (file) => "chrome-extension://fixture/" + file,
+      onStartup: event("startup"),
+      onInstalled: event("installed"),
+    },
+    permissions: {
+      contains: async ({ origins }) => {
+        assert.deepEqual(origins, ["http://*/*", "https://*/*"]);
+        return allowed;
+      },
+      onAdded: event("grant"),
+      onRemoved: event("withdraw"),
+    },
+    scripting: {
+      getRegisteredContentScripts: async ({ ids }) =>
+        ids.flatMap((id) => (scripts.has(id) ? [scripts.get(id)] : [])),
+      registerContentScripts: async (entries) => {
+        for (const entry of entries) scripts.set(entry.id, entry);
+      },
+      unregisterContentScripts: async ({ ids }) => {
+        for (const id of ids) scripts.delete(id);
+      },
+    },
+    storage: { local: { get: async () => saved }, onChanged: event("storage") },
+    tabs: { create: async (tab) => tabs.push(tab.url) },
+  };
+  try {
+    startPageAccess();
+    listeners.installed({ reason: "install" });
+    await setImmediate();
+    assert.deepEqual(tabs, ["chrome-extension://fixture/popup.html"]);
+    assert.equal(scripts.size, 0);
+
+    allowed = true;
+    listeners.grant();
+    await setImmediate();
+    assert.equal(scripts.size, 2);
+    assert.deepEqual(scripts.get("grm-daily-link-badge").css, [
+      "history-badge.css",
+    ]);
+
+    scripts.clear();
+    listeners.installed({ reason: "update" });
+    await setImmediate();
+    assert.equal(scripts.size, 2);
+    assert.equal(tabs.length, 1);
+    assert.equal(saved.companionToken, token);
+    assert.equal(saved.website, settings.website);
+
+    allowed = false;
+    listeners.withdraw();
+    await setImmediate();
+    assert.equal(scripts.size, 0);
+    assert.equal(saved.companionToken, token);
+  } finally {
     delete globalThis.chrome;
   }
 });

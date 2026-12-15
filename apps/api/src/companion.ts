@@ -31,11 +31,11 @@ const completion = z.strictObject({
 const pulseBody = z.strictObject({ claim: z.boolean() });
 export const companionScope = "companion.connect";
 
-// These two endpoints authenticate an explicit bearer credential, never a site cookie.
+// The extension endpoints authenticate an explicit bearer credential.
 export function isExtensionRequest(request: Request) {
   return (
     request.method === "POST" &&
-    /^\/api\/v1\/companion\/v1\/extension\/(?:pulse|complete)\/?$/i.test(
+    /^\/api\/v1\/companion\/v1\/(?:extension\/(?:pulse|complete)|history\/lookup)\/?$/i.test(
       request.path,
     ) &&
     (!request.headers.origin ||

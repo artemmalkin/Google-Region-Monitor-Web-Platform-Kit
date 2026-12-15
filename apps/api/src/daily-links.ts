@@ -46,6 +46,9 @@ import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
 
 const lookupKey = z.string().regex(/^[a-f0-9]{64}$/);
+const lookupBatch = z.strictObject({
+  keys: z.array(lookupKey).min(1).max(100),
+});
 
 type Upload = { originalname: string; buffer: Buffer };
 type ParsedFile =
@@ -364,14 +367,19 @@ export class DailyLinksController {
 export class DailyLinkLookupController {
   constructor(private readonly runtime: Runtime) {}
 
-  @Get("lookup")
-  async lookup(@Req() request: ExternalRequest, @Query("key") raw: string) {
+  private async requireHistory(request: ExternalRequest) {
     if (!request.scopes.includes("daily_links.view"))
       throw new ForbiddenException();
     const db = this.runtime.database;
     (
       await readAccess(db, request.account.id, undefined, request.apiTokenId)
     ).require("daily_links.view");
+    return db;
+  }
+
+  @Get("lookup")
+  async lookup(@Req() request: ExternalRequest, @Query("key") raw: string) {
+    const db = await this.requireHistory(request);
     const key = input(lookupKey, raw);
     return {
       matched: Boolean(
@@ -380,6 +388,18 @@ export class DailyLinkLookupController {
           select: { key: true },
         }),
       ),
+    };
+  }
+
+  @Post("lookup")
+  @HttpCode(200)
+  @ApiInput(lookupBatch)
+  async lookupMany(@Req() request: ExternalRequest, @Body() value: unknown) {
+    const db = await this.requireHistory(request);
+    const { keys } = input(lookupBatch, value);
+    const sources = await dailyLinkSources(db, [...new Set(keys)]);
+    return {
+      matches: [...sources].map(([key, fileNames]) => ({ key, fileNames })),
     };
   }
 }

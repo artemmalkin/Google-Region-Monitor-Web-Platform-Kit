@@ -1,7 +1,10 @@
+import { connectionKeys, connectionSettings } from "./connection.js";
 import { dailyUrl } from "./daily-url.mjs";
+import { pageAccess } from "./protocol.js";
 
-export const historyOrigins = ["http://*/*", "https://*/*"];
-export const historyScript = "grm-daily-link-badge";
+const maxBatch = 100;
+const cacheDuration = 60_000;
+let cache;
 
 export async function historyKey(address) {
   const clean = dailyUrl(address);
@@ -15,39 +18,77 @@ export async function historyKey(address) {
     .join("");
 }
 
-export async function requestHistory(website, token, key) {
-  const endpoint = new URL("/api/v1/companion/v1/history/lookup", website);
-  endpoint.searchParams.set("key", key);
+async function lookup(settings, keys) {
+  const endpoint = new URL(
+    "/api/v1/companion/v1/history/lookup",
+    settings.website,
+  );
   const response = await fetch(endpoint, {
-    headers: { Authorization: "Bearer " + token },
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + settings.token,
+    },
+    body: JSON.stringify({ keys }),
     credentials: "omit",
     cache: "no-store",
     redirect: "error",
     signal: AbortSignal.timeout(6000),
   });
   if (!response.ok) return null;
-  return (await response.json()).matched === true;
+  const { matches } = await response.json();
+  if (!Array.isArray(matches)) return null;
+  return new Map(
+    matches.map(({ key, fileNames }) => [
+      key,
+      Array.isArray(fileNames)
+        ? fileNames.filter((name) => typeof name === "string")
+        : [],
+    ]),
+  );
 }
 
-export async function checkTabHistory(sender) {
-  if (!sender.tab || sender.tab.incognito || sender.frameId !== 0)
-    return { matched: false };
-  const { website, companionToken, historyToken, historyEnabled } =
-    await chrome.storage.local.get([
-      "website",
-      "companionToken",
-      "historyToken",
-      "historyEnabled",
-    ]);
-  const token = companionToken || historyToken;
-  if (!website || !token || !(historyEnabled ?? Boolean(historyToken)))
-    return { matched: false };
-  const address = sender.tab.url ?? sender.url;
-  if (!address || new URL(address).origin === website)
-    return { matched: false };
-  const key = await historyKey(address);
-  if (!key) return { matched: false };
-  return {
-    matched: (await requestHistory(website, token, key)) === true,
-  };
+export async function checkPageHistory(sender, addresses) {
+  if (
+    !sender.tab ||
+    sender.tab.incognito ||
+    sender.frameId !== 0 ||
+    !/^https?:\/\//i.test(sender.url ?? sender.tab.url ?? "") ||
+    !Array.isArray(addresses) ||
+    !addresses.length ||
+    addresses.length > maxBatch ||
+    !(await chrome.permissions.contains(pageAccess))
+  )
+    return null;
+  const settings = connectionSettings(
+    await chrome.storage.local.get(connectionKeys),
+  );
+  if (!settings || settings.website === sender.origin) return null;
+  if (cache?.website !== settings.website || cache.token !== settings.token)
+    cache = { ...settings, links: new Map() };
+  const links = cache.links;
+  const keys = await Promise.all(
+    addresses.map((address) =>
+      typeof address === "string" && !address.startsWith(settings.website + "/")
+        ? historyKey(address)
+        : null,
+    ),
+  );
+  const now = Date.now();
+  const missing = [...new Set(keys)].filter(
+    (key) => key && (links.get(key)?.expires ?? 0) <= now,
+  );
+  if (missing.length) {
+    const matches = await lookup(settings, missing);
+    if (!matches) return null;
+    for (const key of missing) {
+      links.delete(key);
+      links.set(key, {
+        fileNames: matches.get(key) ?? null,
+        expires: now + cacheDuration,
+      });
+    }
+    while (links.size > 2000) links.delete(links.keys().next().value);
+  }
+  return { fileNames: keys.map((key) => links.get(key)?.fileNames ?? null) };
 }

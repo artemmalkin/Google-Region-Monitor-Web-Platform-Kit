@@ -463,6 +463,36 @@ export async function testDailyLinks(
         });
       assert.equal((await lookup(wrongToken)).status, 403);
       assert.deepEqual(await (await lookup(token)).json(), { matched: true });
+      const lookupMany = (
+        secret: string,
+        keys: string[],
+        sender = "chrome-extension://" + "a".repeat(32),
+      ) =>
+        request("companion/v1/history/lookup", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + secret,
+            "Content-Type": "application/json",
+            Origin: sender,
+          },
+          body: JSON.stringify({ keys }),
+        });
+      const absent = dailyLinkKey("https://news.example.org/missing");
+      assert.equal((await lookupMany(wrongToken, [row.key])).status, 403);
+      assert.equal(
+        (await lookupMany(token, [row.key], "https://another.example.org"))
+          .status,
+        403,
+      );
+      assert.equal(
+        (await lookupMany(token, Array(101).fill(row.key))).status,
+        400,
+      );
+      const found = await lookupMany(token, [row.key, absent, row.key]);
+      assert.equal(found.status, 200);
+      assert.deepEqual(await found.json(), {
+        matches: [{ key: row.key, fileNames: ["repeat.docx", "second.docx"] }],
+      });
       const standalone = await request("companion/v1/extension/pulse", {
         method: "POST",
         headers: {
@@ -505,6 +535,9 @@ export async function testDailyLinks(
       });
       await pruneDailyLinks(db);
       assert.deepEqual(await (await lookup(token)).json(), { matched: false });
+      assert.deepEqual(await (await lookupMany(token, [row.key])).json(), {
+        matches: [],
+      });
       assert.equal(await db.dailyLink.count(), 2);
       assert.equal(
         await db.dailyLinkSource.count({ where: { linkKey: row.key } }),

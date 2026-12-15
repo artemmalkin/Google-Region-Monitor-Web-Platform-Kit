@@ -1,10 +1,18 @@
 export const channel = "grm-companion";
 export const protocolVersion = 1;
 export const capability = "goto.resolve";
+export const pageAccess = { origins: ["http://*/*", "https://*/*"] };
 
 export function siteOrigin(input) {
+  if (typeof input !== "string" || !input.trim()) return null;
+  const address = input.trim();
+  const localhost = /^(?:localhost|127\.0\.0\.1)(?=[:/?#]|$)/i.test(address);
   try {
-    const url = new URL(input);
+    const url = new URL(
+      /^[a-z][a-z\d+.-]*:\/\//i.test(address)
+        ? address
+        : (localhost ? "http://" : "https://") + address,
+    );
     if (
       url.username ||
       url.password ||

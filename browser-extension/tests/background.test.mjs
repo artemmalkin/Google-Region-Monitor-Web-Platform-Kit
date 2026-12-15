@@ -12,6 +12,7 @@ test("the extension accepts only the chosen origin and observes its own manual G
   const realFetch = globalThis.fetch;
   globalThis.chrome = {
     runtime: { getURL: () => origin + "/", onMessage: event("message") },
+    permissions: { contains: async () => true },
     storage: {
       local: { get: async () => ({ website: "https://monitor.example.com" }) },
     },

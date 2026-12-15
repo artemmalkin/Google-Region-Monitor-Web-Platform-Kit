@@ -1,0 +1,8 @@
+a[data-grm-daily-link] {
+  outline: 2px solid #4f8be4 !important;
+  outline-offset: 2px !important;
+  border-radius: 2px;
+  text-decoration: underline !important;
+  text-decoration-color: #4f8be4 !important;
+  text-underline-offset: 3px;
+}

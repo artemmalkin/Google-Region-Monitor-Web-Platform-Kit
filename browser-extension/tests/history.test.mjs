@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { checkTabHistory, historyKey } from "../history.js";
+import { checkPageHistory, historyKey } from "../history.js";
 
-test("history hashes a normalized exact page and sends only the hash to the configured site", async () => {
+test("history batches normalized hashes and attaches the filenames to the corresponding URLs", async () => {
   const website = "https://monitor.example.com";
   const canonical = "https://news.example.org/article?section=world";
   const url =
@@ -16,10 +16,18 @@ test("history hashes a normalized exact page and sends only the hash to the conf
   );
   assert.equal(await historyKey("http://127.0.0.1/admin"), null);
 
+  const other = "https://news.example.org/unlisted";
+  const token = "grm_" + "h".repeat(43);
+  const fileNames = ["Отчёт.docx", "Мониторинг.docx"];
   globalThis.chrome = {
+    permissions: { contains: async () => true },
     storage: {
       local: {
-        get: async () => ({ website, historyToken: "fixture-history-token" }),
+        get: async () => ({
+          website,
+          historyToken: token,
+          historyEnabled: false,
+        }),
       },
     },
   };
@@ -27,23 +35,34 @@ test("history hashes a normalized exact page and sends only the hash to the conf
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (target, options) => {
     fetchCalls.push(String(target));
-    assert.equal(options.headers.Authorization, "Bearer fixture-history-token");
+    assert.equal(options.headers.Authorization, "Bearer " + token);
     assert.equal(options.credentials, "omit");
-    return Response.json({ matched: true });
+    assert.equal(options.method, "POST");
+    assert.deepEqual(JSON.parse(options.body), {
+      keys: [key, await historyKey(other)],
+    });
+    return Response.json({ matches: [{ key, fileNames }] });
   };
   try {
     assert.deepEqual(
-      await checkTabHistory({ tab: { url, incognito: true }, frameId: 0 }),
-      { matched: false },
+      await checkPageHistory({ tab: { url, incognito: true }, frameId: 0 }, [
+        url,
+      ]),
+      null,
     );
-    assert.deepEqual(await checkTabHistory({ tab: { url }, frameId: 1 }), {
-      matched: false,
+    assert.equal(
+      await checkPageHistory({ tab: { url }, frameId: 1 }, [url]),
+      null,
+    );
+    const sender = { tab: { url }, frameId: 0, origin: new URL(url).origin };
+    assert.deepEqual(await checkPageHistory(sender, [url, other, canonical]), {
+      fileNames: [fileNames, null, fileNames],
     });
-    assert.deepEqual(await checkTabHistory({ tab: { url }, frameId: 0 }), {
-      matched: true,
+    assert.deepEqual(await checkPageHistory(sender, [url]), {
+      fileNames: [fileNames],
     });
     assert.deepEqual(fetchCalls, [
-      website + "/api/v1/companion/v1/history/lookup?key=" + key,
+      website + "/api/v1/companion/v1/history/lookup",
     ]);
   } finally {
     globalThis.fetch = realFetch;

@@ -1,7 +1,7 @@
-import { siteOrigin } from "./protocol.js";
+import { pageAccess, siteOrigin } from "./protocol.js";
 
 const alarmName = "grm-background-companion";
-const storedKeys = ["website", "companionToken", "historyToken"];
+export const connectionKeys = ["website", "companionToken", "historyToken"];
 
 export function connectionSettings(saved) {
   const website = siteOrigin(saved.website);
@@ -61,11 +61,13 @@ export async function registerSiteBridge(website) {
   const url = new URL(website);
   const pattern = url.protocol + "//" + url.hostname + "/*";
   const id = "grm-website";
-  if (
-    (await chrome.scripting.getRegisteredContentScripts({ ids: [id] })).length
-  )
-    await chrome.scripting.updateContentScripts([{ id, matches: [pattern] }]);
-  else
+  const [registered] = await chrome.scripting.getRegisteredContentScripts({
+    ids: [id],
+  });
+  if (registered) {
+    if (registered.matches?.[0] !== pattern)
+      await chrome.scripting.updateContentScripts([{ id, matches: [pattern] }]);
+  } else
     await chrome.scripting.registerContentScripts([
       {
         id,
@@ -81,10 +83,13 @@ export function startBackgroundConnection(resolve) {
   let active;
   let timer;
 
+  async function permittedConnection() {
+    if (!(await chrome.permissions.contains(pageAccess))) return null;
+    return connectionSettings(await chrome.storage.local.get(connectionKeys));
+  }
+
   async function verifyAlarm() {
-    const settings = connectionSettings(
-      await chrome.storage.local.get(storedKeys),
-    );
+    const settings = await permittedConnection();
     if (!settings) {
       await chrome.alarms.clear(alarmName);
       return;
@@ -99,9 +104,7 @@ export function startBackgroundConnection(resolve) {
     const cycle = new AbortController();
     active = cycle;
     try {
-      const settings = connectionSettings(
-        await chrome.storage.local.get(storedKeys),
-      );
+      const settings = await permittedConnection();
       if (
         settings &&
         !cycle.signal.aborted &&
@@ -127,18 +130,14 @@ export function startBackgroundConnection(resolve) {
   chrome.alarms.onAlarm.addListener(({ name }) => {
     if (name === alarmName) void poll();
   });
-  chrome.runtime.onInstalled.addListener(() => {
-    restart();
-    void chrome.storage.local
-      .get(storedKeys)
-      .then((saved) => registerSiteBridge(connectionSettings(saved)?.website))
-      .catch(() => undefined);
-  });
+  chrome.runtime.onInstalled.addListener(restart);
   chrome.runtime.onStartup.addListener(restart);
+  chrome.permissions.onAdded.addListener(restart);
+  chrome.permissions.onRemoved.addListener(restart);
   chrome.storage.onChanged.addListener((changes, area) => {
     if (
       area === "local" &&
-      storedKeys.some((name) => Object.hasOwn(changes, name))
+      connectionKeys.some((name) => Object.hasOwn(changes, name))
     )
       restart();
   });
