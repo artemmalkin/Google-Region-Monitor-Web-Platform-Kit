@@ -163,15 +163,23 @@ test("the permission step preserves the saved connection and restores scripts af
     allowed = true;
     listeners.grant();
     await setImmediate();
-    assert.equal(scripts.size, 2);
+    assert.equal(scripts.size, 3);
     assert.deepEqual(scripts.get("grm-daily-link-badge").css, [
       "history-badge.css",
     ]);
+    assert.deepEqual(scripts.get("grm-clean-tracking"), {
+      id: "grm-clean-tracking",
+      matches: ["http://*/*", "https://*/*"],
+      js: ["clean-tracking.js"],
+      runAt: "document_start",
+      allFrames: true,
+      persistAcrossSessions: true,
+    });
 
     scripts.clear();
     listeners.installed({ reason: "update" });
     await setImmediate();
-    assert.equal(scripts.size, 2);
+    assert.equal(scripts.size, 3);
     assert.equal(tabs.length, 1);
     assert.equal(saved.companionToken, token);
     assert.equal(saved.website, settings.website);
@@ -181,6 +189,12 @@ test("the permission step preserves the saved connection and restores scripts af
     await setImmediate();
     assert.equal(scripts.size, 0);
     assert.equal(saved.companionToken, token);
+
+    delete saved.companionToken;
+    allowed = true;
+    listeners.grant();
+    await setImmediate();
+    assert.deepEqual([...scripts.keys()], ["grm-clean-tracking"]);
   } finally {
     delete globalThis.chrome;
   }

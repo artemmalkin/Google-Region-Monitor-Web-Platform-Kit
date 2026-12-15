@@ -13,6 +13,7 @@ const files = [
   "popup.html",
   "popup.css",
   "popup.js",
+  "clean-tracking.js",
   "history.js",
   "history-badge.js",
   "history-badge.css",
