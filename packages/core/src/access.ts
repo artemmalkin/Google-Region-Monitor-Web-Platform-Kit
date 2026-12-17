@@ -114,7 +114,7 @@ export async function profileLock(tx: Prisma.TransactionClient) {
 
 export function recordAudit(
   tx: Prisma.TransactionClient,
-  actorUserId: string,
+  actorUserId: string | null,
   action: string,
   targetId: string,
   details?: Prisma.InputJsonObject,

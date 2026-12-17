@@ -601,11 +601,31 @@ model DailyUpload {
   fileName  String
   ownerId   String?           @db.Uuid
   createdAt DateTime          @default(now()) @db.Timestamptz(3)
+  source    String            @default("web")
   owner     User?             @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   links     DailyLinkSource[]
 
   @@index([ownerId, createdAt, id])
   @@index([createdAt, id])
+}
+
+model DailyMailCursor {
+  id      String @id @db.Char(64)
+  lastUid BigInt @default(0)
+}
+
+model DailyMailSettings {
+  id              String   @id
+  enabled         Boolean  @default(false)
+  address         String
+  host            String
+  port            Int
+  user            String
+  secret          Bytes
+  intervalSeconds Int
+  revision        Int      @default(1)
+  lastCheckedAt   DateTime? @db.Timestamptz(3)
+  lastError       Boolean  @default(false)
 }
 
 model DailyLinkSource {

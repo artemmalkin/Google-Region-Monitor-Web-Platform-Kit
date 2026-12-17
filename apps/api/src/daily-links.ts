@@ -30,14 +30,21 @@ import {
   dailyLinkSources,
   dailyPolicy,
   dailyPolicyId,
-  type DailyLinkInput,
 } from "../../../packages/core/src/daily-links";
 import {
-  collectDocxLinks,
-  DocxProblem,
   maxDocxBytes,
   maxDocxFiles,
 } from "../../../packages/core/src/docx-links";
+import {
+  parseDailyUploads,
+  saveDailyUploads,
+  type DailyUploadFile,
+} from "../../../packages/core/src/daily-upload";
+import {
+  dailyMailId,
+  dailyMailSettingsInput,
+  sealDailyMailPassword,
+} from "../../../packages/core/src/daily-mail";
 import { readAccess } from "./access";
 import { ExternalGuard, type ExternalRequest } from "./external";
 import { ApiInput, input, uuid } from "./inputs";
@@ -49,27 +56,6 @@ const lookupKey = z.string().regex(/^[a-f0-9]{64}$/);
 const lookupBatch = z.strictObject({
   keys: z.array(lookupKey).min(1).max(100),
 });
-
-type Upload = { originalname: string; buffer: Buffer };
-type ParsedFile =
-  | { name: string; links: DailyLinkInput[]; error?: never }
-  | { name: string; error: string; links?: never };
-
-function fileName(value: string) {
-  let name = value;
-  if ([...value].every((character) => character.charCodeAt(0) <= 255)) {
-    try {
-      name = new TextDecoder("utf-8", { fatal: true }).decode(
-        Buffer.from(value, "latin1"),
-      );
-    } catch {
-      /* The filename was not UTF-8 encoded. */
-    }
-  }
-  return (name.split(/[\\/]/).at(-1) ?? "")
-    .replace(/\p{Cc}/gu, "")
-    .slice(0, 240);
-}
 
 @Injectable()
 export class DailyUploadAccess {
@@ -102,15 +88,91 @@ export class DailyLinksController {
       !access.allows("admin.daily_links.manage")
     )
       throw new ForbiddenException();
-    const [count, policy, ownUpload] = await Promise.all([
+    const [count, policy, ownUpload, mail] = await Promise.all([
       db.dailyLink.count(),
       dailyPolicy(db),
       db.dailyUpload.findFirst({
         where: { ownerId: request.account.id },
         select: { id: true },
       }),
+      db.dailyMailSettings.findUnique({
+        where: { id: dailyMailId },
+        select: { address: true, enabled: true },
+      }),
     ]);
-    return { count, ...policy, hasUploads: Boolean(ownUpload) };
+    return {
+      count,
+      ...policy,
+      hasUploads: Boolean(ownUpload),
+      ...(mail?.enabled && { mailAddress: mail.address }),
+    };
+  }
+
+  @Get("mail-settings")
+  async mailSettings(@Req() request: SessionRequest) {
+    const db = this.runtime.database;
+    const access = await readAccess(db, request.account.id, request.sessionId);
+    if (!access.administrator) throw new ForbiddenException();
+    access.require("admin.daily_links.manage");
+    const settings = await db.dailyMailSettings.findUnique({
+      where: { id: dailyMailId },
+      select: {
+        enabled: true,
+        address: true,
+        host: true,
+        port: true,
+        user: true,
+        intervalSeconds: true,
+        lastCheckedAt: true,
+        lastError: true,
+      },
+    });
+    return { settings };
+  }
+
+  @Put("mail-settings")
+  @ApiInput(dailyMailSettingsInput)
+  async updateMailSettings(
+    @Req() request: SessionRequest,
+    @Body() value: unknown,
+  ) {
+    const { password, ...settings } = input(dailyMailSettingsInput, value);
+    return this.manage(request, async (tx) => {
+      const current = await tx.dailyMailSettings.findUnique({
+        where: { id: dailyMailId },
+        select: { host: true, port: true, user: true, secret: true },
+      });
+      const secret = password
+        ? await sealDailyMailPassword(
+            this.runtime.config.DATABASE_URL,
+            password,
+          )
+        : current?.host === settings.host &&
+            current.port === settings.port &&
+            current.user === settings.user
+          ? current.secret
+          : undefined;
+      if (!secret) throw new BadRequestException();
+      await tx.dailyMailSettings.upsert({
+        where: { id: dailyMailId },
+        create: { id: dailyMailId, ...settings, secret },
+        update: {
+          ...settings,
+          secret,
+          revision: { increment: 1 },
+          lastCheckedAt: null,
+          lastError: false,
+        },
+      });
+      await recordAudit(
+        tx,
+        request.account.id,
+        "daily_links.mail_settings_updated",
+        dailyMailId,
+        { enabled: settings.enabled },
+      );
+      return { enabled: settings.enabled };
+    });
   }
 
   @Post("check")
@@ -134,24 +196,10 @@ export class DailyLinksController {
   )
   async upload(
     @Req() request: SessionRequest,
-    @UploadedFiles() uploads: Upload[],
+    @UploadedFiles() uploads: DailyUploadFile[],
   ) {
     if (!uploads?.length) throw new BadRequestException();
-    const files: ParsedFile[] = [];
-    for (const upload of uploads) {
-      const name = fileName(upload.originalname) || "Документ";
-      try {
-        if (!/\.docx$/i.test(name))
-          throw new DocxProblem("Выберите файл с расширением .docx.");
-        files.push({ name, links: await collectDocxLinks(upload.buffer) });
-      } catch (error) {
-        if (!(error instanceof DocxProblem)) throw error;
-        files.push({ name, error: error.message });
-      } finally {
-        upload.buffer.fill(0);
-      }
-    }
-
+    const files = await parseDailyUploads(uploads, true);
     return this.runtime.database.$transaction(
       async (tx) => {
         await identityLock(tx);
@@ -161,78 +209,13 @@ export class DailyLinksController {
           request.sessionId,
         );
         access.require("daily_links.upload");
-        await dailyLinkLock(tx);
-        const keys = [
-          ...new Set(
-            files.flatMap((file) => file.links?.map(({ key }) => key) ?? []),
-          ),
-        ];
-        const known = new Set(
-          (
-            await tx.dailyLink.findMany({
-              where: { key: { in: keys } },
-              select: { key: true },
-            })
-          ).map(({ key }) => key),
-        );
-        const newLinks: DailyLinkInput[] = [];
-        const duplicateLinks = new Map<string, string>();
-        const results = files.map((file) => {
-          if (!file.links) return { name: file.name, error: file.error };
-          const duplicates: string[] = [];
-          let added = 0;
-          for (const link of file.links) {
-            if (known.has(link.key)) {
-              duplicates.push(link.url);
-              duplicateLinks.set(link.key, link.url);
-            } else {
-              known.add(link.key);
-              newLinks.push(link);
-              added++;
-            }
-          }
-          return { name: file.name, added, duplicates };
-        });
-        if (newLinks.length) await tx.dailyLink.createMany({ data: newLinks });
-        for (const file of files) {
-          if (!file.links?.length) continue;
-          await tx.dailyUpload.create({
-            data: {
-              fileName: file.name,
-              ownerId: request.account.id,
-              links: {
-                createMany: {
-                  data: file.links.map(({ key }) => ({ linkKey: key })),
-                },
-              },
-            },
-          });
-        }
-        let duplicateSources: Record<string, string[]> | undefined;
-        if (access.allows("daily_links.view")) {
-          const names = await dailyLinkSources(tx, [...duplicateLinks.keys()]);
-          duplicateSources = Object.fromEntries(
-            [...duplicateLinks].map(([key, url]) => [
-              url,
-              names.get(key) ?? [],
-            ]),
-          );
-        }
-        await recordAudit(
+        return saveDailyUploads(
           tx,
+          files,
           request.account.id,
-          "daily_links.upload",
-          "daily-links",
-          {
-            files: files.length,
-            added: newLinks.length,
-          },
+          "web",
+          access.allows("daily_links.view"),
         );
-        return {
-          files: results,
-          count: await tx.dailyLink.count(),
-          duplicateSources,
-        };
       },
       { timeout: 20_000 },
     );
@@ -258,6 +241,7 @@ export class DailyLinksController {
       select: {
         id: true,
         fileName: true,
+        source: true,
         createdAt: true,
         owner: { select: { displayName: true } },
         _count: { select: { links: true } },

@@ -421,6 +421,7 @@ const auditLabels: Record<string, string> = {
   "notices.edited": "Изменено уведомление",
   "notices.deleted": "Удалено уведомление",
   "daily_links.upload": "Загружены ссылки из DOCX",
+  "daily_links.mail_settings_updated": "Изменены настройки загрузки DOCX по почте",
   "daily_links.policy": "Изменён срок хранения ежедневных ссылок",
   "daily_links.clear": "Очищена история ежедневных ссылок",
   "transfer.export": "Скачана копия настроек и данных",

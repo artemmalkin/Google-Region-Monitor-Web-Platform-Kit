@@ -49,6 +49,7 @@ import {
   statsPendingKey,
 } from "../../../packages/core/src/collection/provider-control";
 import { twoCaptchaProvider } from "../../../packages/core/src/collection/provider";
+import { startDailyMail } from "./daily-mail";
 
 async function main() {
   const config = readWorkerConfig();
@@ -284,6 +285,7 @@ async function main() {
   }
   const gotoTimer = setInterval(tickGoto, 10_000);
   tickGoto();
+  const stopDailyMail = startDailyMail(database, config.DATABASE_URL);
 
   const health = createServer((request, response) => {
     const reply = (status: number, label: string) => {
@@ -321,7 +323,11 @@ async function main() {
     health.close();
     const timeout = setTimeout(() => process.exit(1), 10000);
     timeout.unref();
-    void Promise.all([worker.close(), collectionWorker?.close()])
+    void Promise.all([
+      worker.close(),
+      collectionWorker?.close(),
+      stopDailyMail?.(),
+    ])
       .then(() => Promise.all([queue.close(), working, gotoWork]))
       .then(() => dispatchQueue.close())
       .then(async () => {
@@ -339,7 +345,7 @@ async function main() {
 
 void main().catch(() => {
   console.error(
-    "Worker startup failed. Check DATABASE_URL, REDIS_URL and WORKER_HEALTH_PORT.",
+    "Worker startup failed. Check database, Redis, worker and daily mail settings.",
   );
   process.exit(1);
 });

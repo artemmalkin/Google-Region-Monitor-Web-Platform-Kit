@@ -9,6 +9,7 @@ import {
   pruneDailyLinks,
 } from "../packages/core/src/daily-links";
 import { exportData } from "../packages/core/src/data-transfer";
+import { dailyMailId, processDailyMail } from "../packages/core/src/daily-mail";
 import { randomToken, tokenHash } from "../packages/core/src/identity";
 
 function docx(text: string, relation?: string) {
@@ -647,6 +648,134 @@ export async function testDailyLinks(
       assert.equal(await db.dailyLink.count(), 0);
       assert.equal(await db.dailyLinkSource.count(), 0);
       assert.equal(await db.dailyUpload.count(), 0);
+    },
+  );
+  await t.test(
+    "IMAP configuration is admin-only and mail imports only DOCX once per UID",
+    async () => {
+      const owner = await db.user.findUniqueOrThrow({
+        where: { email: adminEmail },
+      });
+      const member = await db.user.findUniqueOrThrow({
+        where: { email: "daily-docx@example.test" },
+      });
+      async function cookie(id: string) {
+        const session = randomToken();
+        await db.userSession.create({
+          data: {
+            userId: id,
+            tokenHash: tokenHash(session),
+            expiresAt: new Date(Date.now() + 60_000),
+          },
+        });
+        return (
+          (origin.startsWith("https:")
+            ? "__Host-grm_session="
+            : "grm_session=") + session
+        );
+      }
+      const root = await cookie(owner.id);
+      const person = await cookie(member.id);
+      const endpoint = base + "/api/v1/daily-links/mail-settings";
+      const password = "mail-integration-fixture";
+      const settings = {
+        enabled: true,
+        address: "reports@example.test",
+        host: "127.0.0.1",
+        port: 13993,
+        user: "reports@example.test",
+        intervalSeconds: 30,
+      };
+      const write = (session: string, value: unknown) =>
+        fetch(endpoint, {
+          method: "PUT",
+          headers: {
+            Origin: origin,
+            Cookie: session,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(value),
+        });
+      assert.deepEqual(
+        await (await fetch(endpoint, { headers: { Cookie: root } })).json(),
+        { settings: null },
+      );
+      assert.equal(
+        (await write(person, { ...settings, password })).status,
+        403,
+      );
+      assert.equal((await write(root, { ...settings, password })).status, 200);
+      const read = await fetch(endpoint, { headers: { Cookie: root } });
+      assert.equal(read.status, 200);
+      const { settings: stored } = await read.json();
+      assert.deepEqual(stored, {
+        ...settings,
+        lastCheckedAt: null,
+        lastError: false,
+      });
+      const config = await db.dailyMailSettings.findUniqueOrThrow({
+        where: { id: dailyMailId },
+      });
+      assert.equal(
+        Buffer.from(config.secret).includes(Buffer.from(password)),
+        false,
+      );
+      const mailbox = {
+        cursorId: tokenHash("fixture-mailbox-cursor"),
+        revision: config.revision,
+      };
+      await db.dailyMailCursor.create({ data: { id: mailbox.cursorId } });
+
+      const source = Buffer.from(
+        [
+          "From: arbitrary@example.test",
+          "Subject: unrelated subject",
+          "MIME-Version: 1.0",
+          'Content-Type: multipart/mixed; boundary="docx-fixture"',
+          "",
+          "--docx-fixture",
+          "Content-Type: text/plain",
+          "",
+          "https://news.example.org/body-must-not-be-imported",
+          "--docx-fixture",
+          "Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          'Content-Disposition: attachment; filename="Evening.docx"',
+          "Content-Transfer-Encoding: base64",
+          "",
+          docx(
+            "<w:p><w:r><w:t>https://news.example.org/mail-import</w:t></w:r></w:p>",
+          ).toString("base64"),
+          "--docx-fixture--",
+          "",
+        ].join("\r\n"),
+      );
+      await Promise.all([
+        processDailyMail(db, mailbox, 1, source),
+        processDailyMail(db, mailbox, 1, source),
+      ]);
+      const upload = await db.dailyUpload.findMany({
+        where: { source: "email", fileName: "Evening.docx" },
+      });
+      assert.equal(upload.length, 1);
+      assert.equal(upload[0].ownerId, null);
+      assert.deepEqual(
+        (await db.dailyLink.findMany()).map(({ url }) => url),
+        ["https://news.example.org/mail-import"],
+      );
+      assert.equal(
+        (await write(root, { ...settings, enabled: false })).status,
+        200,
+      );
+      await processDailyMail(db, mailbox, 2, source);
+      assert.equal(await db.dailyUpload.count(), 1);
+      assert.equal(
+        (
+          await db.dailyMailCursor.findUniqueOrThrow({
+            where: { id: mailbox.cursorId },
+          })
+        ).lastUid,
+        1n,
+      );
     },
   );
 }

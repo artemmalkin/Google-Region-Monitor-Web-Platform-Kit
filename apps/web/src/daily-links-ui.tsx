@@ -1,10 +1,16 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, ApiError, messageFor, write } from "./api";
+import { DailyMailSettings } from "./daily-mail-settings-ui";
 import { DailyUploads } from "./daily-uploads-ui";
 import { DailyLinkCheck, DailyLinkSources } from "./daily-link-check-ui";
 import { CompanionKey, ErrorNotice, useAction } from "./security-ui";
 
-type Overview = { count: number; days: number | null; hasUploads: boolean };
+type Overview = {
+  count: number;
+  days: number | null;
+  hasUploads: boolean;
+  mailAddress?: string;
+};
 type FileResult =
   | { name: string; error: string }
   | { name: string; added: number; duplicates: string[] };
@@ -201,11 +207,25 @@ export function DailyLinks({
           )}
         </section>
       )}
+      {overview?.mailAddress && (
+        <p>
+          Отправляйте файлы DOCX на <strong>{overview.mailAddress}</strong>.
+          Подойдут письма с любой темой.
+        </p>
+      )}
+      {canManage && (
+        <DailyMailSettings
+          onSaved={(mailAddress) => {
+            setOverview((current) => current && { ...current, mailAddress });
+          }}
+        />
+      )}
       {(permissions.includes(uploadPermission) ||
         canManage ||
         overview?.hasUploads) && (
         <DailyUploads
           admin={canManage}
+          viaMail={Boolean(overview?.mailAddress)}
           revision={uploadRevision}
           onChange={(count) => {
             setOverview((value) => value && { ...value, count });

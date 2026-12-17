@@ -7,16 +7,19 @@ type Upload = {
   id: string;
   fileName: string;
   createdAt: string;
+  source: "web" | "email";
   owner: { displayName: string } | null;
   _count: { links: number };
 };
 
 export function DailyUploads({
   admin,
+  viaMail,
   revision,
   onChange,
 }: {
   admin: boolean;
+  viaMail: boolean;
   revision: number;
   onChange(count: number): void;
 }) {
@@ -67,6 +70,17 @@ export function DailyUploads({
   return (
     <section className="panel stack">
       <h2>Загруженные файлы</h2>
+      {viaMail && (
+        <div className="actions">
+          <button
+            type="button"
+            className="outline"
+            onClick={() => setRefresh((value) => value + 1)}
+          >
+            Обновить список
+          </button>
+        </div>
+      )}
       {admin && (
         <label>
           Чьи загрузки показать
@@ -97,10 +111,14 @@ export function DailyUploads({
                 </strong>
                 <span>
                   {dateLabel(upload.createdAt)} · Ссылок — {upload._count.links}
+                  {upload.source === "email" && " · По почте"}
                 </span>
                 {admin && scope === "all" && (
                   <span>
-                    {upload.owner?.displayName ?? "Старая загрузка без автора"}
+                    {upload.source === "email"
+                      ? "Почтовый ящик"
+                      : (upload.owner?.displayName ??
+                        "Старая загрузка без автора")}
                   </span>
                 )}
               </div>
