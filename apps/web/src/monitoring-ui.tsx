@@ -197,12 +197,16 @@ export function ProfileMonitoring({
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const media = fields.get("mediaRegionality");
     const payload = JSON.stringify({
       mode,
       ...readPeriod(fields),
       maxPages: Number(fields.get("maxPages")),
       searchType: fields.get("searchType") ?? "web",
       withAi: fields.has("withAi"),
+      ...(media === "on" || media === "off"
+        ? { mediaRegionality: media === "on" }
+        : {}),
       profileRevision: profile.revision,
       overrides: {
         region: String(fields.get("region") ?? ""),
@@ -393,6 +397,16 @@ export function ProfileMonitoring({
               </div>
             )}
         </fieldset>
+        {panel.canClassifyMedia && (
+          <label>
+            Региональность СМИ
+            <select name="mediaRegionality">
+              <option value="default">По общей настройке</option>
+              <option value="on">Определять для этого отчёта</option>
+              <option value="off">Выключить для этого отчёта</option>
+            </select>
+          </label>
+        )}
         {!quick && (
           <fieldset className="stack query-launch">
             <legend>Запросы для отчёта</legend>

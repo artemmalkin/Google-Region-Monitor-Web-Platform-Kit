@@ -65,6 +65,10 @@ function NamedChoices({
   );
 }
 
+export function CountryChoices({ current }: { current?: string }) {
+  return <NamedChoices choices={regionChoices} current={current} />;
+}
+
 export function RegionSelect({
   value = "",
   onValue,

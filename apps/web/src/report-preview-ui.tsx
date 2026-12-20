@@ -10,6 +10,7 @@ import { periodLabel } from "./search-period";
 import { Pagination } from "./pagination";
 import { ReportLinks } from "./report-links";
 import { dateLabel, ErrorNotice } from "./security-ui";
+import { CountryChoices, countryName } from "./profile-choices";
 
 type Mark = {
   keys: string[];
@@ -43,6 +44,10 @@ type Preview = {
     hasHtml: boolean;
     canDelete?: boolean;
     generatedAt: string;
+    canClassifyMedia?: boolean;
+    mediaEnabled?: boolean;
+    mediaQueued?: boolean;
+    mediaError?: string | null;
   };
   content?: {
     summary?: { links: number; unresolved: number; pages: number };
@@ -73,6 +78,7 @@ type Preview = {
       display: string;
       url: string | null;
       redirectUrl?: string;
+      media?: { kind: string; country: string | null };
       sources: { source: string; queryIndex: number; page: number }[];
     }[];
   } | null;
@@ -120,6 +126,8 @@ export function ReportPreview({
   const [excludedText, setExcludedText] = useState("");
   const [allowedDomains, setAllowedDomains] = useState("");
   const [excludedDomains, setExcludedDomains] = useState("");
+  const [mediaFilter, setMediaFilter] = useState("all");
+  const [mediaCountry, setMediaCountry] = useState("");
   const include = parseReportDomains(allowedText)?.join(",");
   const exclude = parseReportDomains(excludedText)?.join(",");
   useEffect(() => {
@@ -138,6 +146,11 @@ export function ReportPreview({
   const [pending, setPending] = useState(new Set<string>());
   const [actionError, setActionError] = useState("");
   const [deleting, setDeleting] = useState(false);
+  const [changingMedia, setChangingMedia] = useState(false);
+  const status = report?.version;
+  const country =
+    mediaCountry || report?.content?.options?.region?.toUpperCase() || "";
+  const eligible = /^[A-Z]{2}$/.test(country);
   const viewPath =
     path +
     "?" +
@@ -148,6 +161,12 @@ export function ReportPreview({
       q: keyword,
       ...(allowedDomains && { allowedDomains }),
       ...(excludedDomains && { excludedDomains }),
+      ...(status?.mediaEnabled &&
+        mediaFilter !== "all" &&
+        (eligible || mediaFilter === "pending") && {
+          mediaFilter,
+          ...(eligible && { mediaCountry: country }),
+        }),
       watch: "1",
     });
   const articlesReady =
@@ -206,6 +225,23 @@ export function ReportPreview({
       setActionError(messageFor(failure));
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function changeMedia(id: string, enabled: boolean) {
+    setChangingMedia(true);
+    try {
+      await write("reports/" + id + "/media-regionality", "PUT", { enabled });
+      if (!enabled) {
+        setMediaFilter("all");
+        setPage(1);
+      }
+      setReload((count) => count + 1);
+      setActionError("");
+    } catch (failure) {
+      setActionError(messageFor(failure));
+    } finally {
+      setChangingMedia(false);
     }
   }
 
@@ -289,6 +325,38 @@ export function ReportPreview({
             {...report.version}
             canExport={report.canExport ?? canExport}
           />
+          {status?.canClassifyMedia && (
+            <div className="actions">
+              <button
+                type="button"
+                className="outline"
+                disabled={changingMedia}
+                onClick={() =>
+                  void changeMedia(status.id, !status.mediaEnabled)
+                }
+              >
+                {status.mediaEnabled
+                  ? "Выключить определение страны СМИ"
+                  : "Определить страну СМИ"}
+              </button>
+              {status.mediaEnabled && status.mediaError && (
+                <button
+                  type="button"
+                  className="outline"
+                  disabled={changingMedia}
+                  onClick={() => void changeMedia(status.id, true)}
+                >
+                  Повторить обработку
+                </button>
+              )}
+            </div>
+          )}
+          {status?.mediaEnabled && status.mediaError && (
+            <p role="status">Сбой определения страны · {status.mediaError}</p>
+          )}
+          {status?.mediaEnabled && status.mediaQueued && !status.mediaError && (
+            <p role="status">Определение страны СМИ в очереди</p>
+          )}
           {report.version.canDelete && (
             <button
               type="button"
@@ -314,6 +382,44 @@ export function ReportPreview({
       {science && (
         <div className="stack report-filters">
           <div className="report-filter-fields">
+            {status?.mediaEnabled && (
+              <>
+                <label>
+                  Страна СМИ
+                  <select
+                    value={eligible ? country : ""}
+                    onChange={(event) => {
+                      setMediaCountry(event.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="">Выберите страну</option>
+                    <CountryChoices current={eligible ? country : undefined} />
+                  </select>
+                </label>
+                <label>
+                  Фильтр по стране СМИ
+                  <select
+                    value={mediaFilter}
+                    onChange={(event) => {
+                      setMediaFilter(event.target.value);
+                      setPage(1);
+                    }}
+                  >
+                    <option value="all">Все найденные</option>
+                    <option value="country" disabled={!eligible}>
+                      Только СМИ выбранной страны
+                    </option>
+                    <option value="with_pending" disabled={!eligible}>
+                      СМИ выбранной страны и необработанные ссылки
+                    </option>
+                    <option value="pending">
+                      Только необработанные ссылки
+                    </option>
+                  </select>
+                </label>
+              </>
+            )}
             <label>
               Поиск по заголовкам и аннотациям
               <input
@@ -423,7 +529,11 @@ export function ReportPreview({
             </details>
           )}
           {articlesReady &&
-            (queryFilter || keyword || allowedDomains || excludedDomains) &&
+            (queryFilter ||
+              keyword ||
+              allowedDomains ||
+              excludedDomains ||
+              mediaFilter !== "all") &&
             report?.pageInfo && (
               <p>Совпадений среди статей — {report.pageInfo.total}</p>
             )}
@@ -546,7 +656,26 @@ export function ReportPreview({
                       Google /goto · ожидает раскрытия
                     </small>
                   ) : target ? (
-                    <small>{target.hostname}</small>
+                    <small
+                      title={
+                        entry.media?.kind !== "social" && entry.media?.country
+                          ? countryName(entry.media.country)
+                          : undefined
+                      }
+                    >
+                      {target.hostname}
+                      {entry.media?.kind !== "social" &&
+                        entry.media?.country &&
+                        " · " +
+                          (entry.media.kind === "media"
+                            ? "Страна СМИ: "
+                            : "Страна сайта: ") +
+                          countryName(entry.media.country)}
+                      {status?.mediaEnabled &&
+                        entry.media?.kind !== "social" &&
+                        !entry.media?.country &&
+                        " · Страна не определена"}
+                    </small>
                   ) : null}
                   {entry.snippet && <span>{entry.snippet}</span>}
                   <small>

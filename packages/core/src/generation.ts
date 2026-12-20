@@ -58,6 +58,7 @@ export const generationInput = z.strictObject({
     })
     .optional(),
   forceRefresh: z.boolean().default(false),
+  mediaRegionality: z.boolean().optional(),
 });
 
 export const generationOptions = generationInput.refine(validSearchPeriod, {
@@ -83,6 +84,9 @@ export function normalizedOptions(input: z.infer<typeof generationOptions>) {
       queryIndexes: [...new Set(input.queryIndexes)].sort((a, b) => a - b),
     }),
     ...(input.overrides && { overrides: input.overrides }),
+    ...(input.mediaRegionality !== undefined && {
+      mediaRegionality: input.mediaRegionality,
+    }),
   };
 }
 

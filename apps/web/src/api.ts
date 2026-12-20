@@ -19,6 +19,7 @@ export type Profile = {
     withAi: boolean;
     canGenerate: boolean;
     canForceRefresh: boolean;
+    canClassifyMedia?: boolean;
     modes: string[];
     searchTypes: string[];
   };

@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { load } from "cheerio";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
+import { startMediaRegionality } from "../apps/worker/src/media-regionality";
 import { providerRequestGate } from "../packages/core/src/collection/provider-control";
 import { fetchProviderStats } from "../packages/core/src/collection/provider-stats";
 import {
@@ -2164,6 +2166,222 @@ export async function testCollector(
           response.json(),
         ),
         { allowed: false, owners: [] },
+      );
+    },
+  );
+  await t.test(
+    "old reports infer national zones locally and send only eligible domains to the chat API",
+    async () => {
+      const job = await generate("region-fixture", "google_api", 1);
+      assert.ok(await startTask(db, job.taskId, 1));
+      await finishTask(db, job.taskId, 1, {
+        kind: "success",
+        content: {
+          entries: [
+            "https://www.bolivia.example.org/1",
+            "https://x.com/person/status/1",
+            "https://pinterest.com.br/pin/1",
+            "https://new.example.org/story",
+            "https://news-fixture.com.br/story",
+          ].map((url) => ({ url, sources: [] })),
+        },
+      });
+      const version = await db.reportVersion.findUniqueOrThrow({
+        where: { taskId: job.taskId },
+      });
+      assert.equal(version.mediaEnabled, false);
+      const report = "reports/" + version.id;
+      assert.equal(
+        (
+          await request(report + "/media-regionality", "PUT", cookie, {
+            enabled: true,
+          })
+        ).status,
+        200,
+      );
+      const admin = "admin/media-regionality";
+      assert.equal(
+        (
+          await request(admin + "/cache/bolivia.example.org", "PUT", cookie, {
+            country: "BO",
+            kind: "media",
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await request(admin + "/cache/x.com", "PUT", cookie, {
+            country: "BR",
+            kind: "media",
+          })
+        ).status,
+        400,
+      );
+      async function filtered(mode: string, known?: string) {
+        const response = await request(
+          report +
+            "/preview?items=25&mediaCountry=BO&mediaFilter=" +
+            mode +
+            (known ? "&known=" + encodeURIComponent(known) : ""),
+          "GET",
+          cookie,
+        );
+        assert.equal(response.status, 200);
+        return await response.json();
+      }
+      const media = await filtered("country");
+      assert.equal(media.pageInfo.total, 1);
+      assert.deepEqual(media.content.entries[0].media, {
+        kind: "media",
+        country: "BO",
+      });
+      assert.deepEqual(
+        (await filtered("with_pending")).content.entries.map(
+          (entry: { url: string }) => entry.url,
+        ),
+        [
+          "https://www.bolivia.example.org/1",
+          "https://new.example.org/story",
+          "https://news-fixture.com.br/story",
+        ],
+      );
+      assert.equal((await filtered("all")).pageInfo.total, 5);
+      assert.equal(
+        (
+          await request(admin + "/cache/bolivia.example.org", "PUT", cookie, {
+            country: "BR",
+            kind: "media",
+          })
+        ).status,
+        200,
+      );
+      const changed = await filtered("country", media.cursor);
+      assert.notEqual(changed.cursor, media.cursor);
+      assert.equal(changed.pageInfo.total, 0);
+      assert.ok(changed.content);
+
+      assert.equal(
+        (
+          await request(admin, "PUT", cookie, {
+            enabled: true,
+            automatic: false,
+            batchSize: 20,
+            strategy: "available",
+            proxyHost: "",
+            proxyUser: "",
+            proxyFirst: 10000,
+            proxyLast: 10999,
+          })
+        ).status,
+        200,
+      );
+      const databaseUrl = process.env.DATABASE_URL;
+      assert.ok(databaseUrl);
+      const stopBeforeProvider = startMediaRegionality(db, databaseUrl);
+      try {
+        for (let attempt = 0; attempt < 50; attempt++) {
+          if (
+            await db.mediaDomain.findUnique({
+              where: { domain: "news-fixture.com.br" },
+            })
+          )
+            break;
+          await delay(50);
+        }
+        assert.equal(
+          (
+            await db.mediaDomain.findUniqueOrThrow({
+              where: { domain: "news-fixture.com.br" },
+            })
+          ).country,
+          "BR",
+        );
+        const page = await filtered("all");
+        assert.equal(
+          page.content.entries.find(
+            ({ url }: { url: string }) =>
+              url === "https://pinterest.com.br/pin/1",
+          )?.media?.country ?? null,
+          null,
+        );
+      } finally {
+        await stopBeforeProvider();
+      }
+      await request(report + "/media-regionality", "PUT", cookie, {
+        enabled: true,
+      });
+      const provider = await request(admin + "/providers", "POST", cookie, {
+        name: "Fixture chat API",
+        kind: "compatible",
+        endpoint: "https://chat.example.test/v1/chat/completions",
+        model: "fixture-chat",
+        enabled: true,
+        viaProxy: false,
+        priority: 10,
+        apiKey: "fixture-media-key",
+      });
+      assert.equal(provider.status, 201);
+      assert.doesNotMatch(await provider.text(), /fixture-media-key/);
+      const previousDispatcher = getGlobalDispatcher();
+      const mock = new MockAgent();
+      mock.disableNetConnect();
+      let submitted: unknown;
+      mock
+        .get("https://chat.example.test")
+        .intercept({ path: "/v1/chat/completions", method: "POST" })
+        .reply(200, ({ body }) => {
+          const { messages } = JSON.parse(String(body));
+          assert.equal(messages.length, 1);
+          const { requestId, items } = JSON.parse(
+            messages[0].content.split("\n").at(-1),
+          );
+          submitted = items;
+          return {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    requestId,
+                    items: [{ id: "1", kind: "media", country: "BO" }],
+                  }),
+                },
+              },
+            ],
+          };
+        });
+      setGlobalDispatcher(mock);
+      const stopRegionality = startMediaRegionality(db, databaseUrl);
+      try {
+        for (let attempt = 0; attempt < 50; attempt++) {
+          if (
+            await db.mediaDomain.findUnique({
+              where: { domain: "new.example.org" },
+            })
+          )
+            break;
+          await delay(50);
+        }
+        mock.assertNoPendingInterceptors();
+        assert.deepEqual(submitted, [{ id: "1", domain: "new.example.org" }]);
+        assert.equal(
+          await db.mediaDomain.count({ where: { domain: "x.com" } }),
+          0,
+        );
+      } finally {
+        await stopRegionality();
+        setGlobalDispatcher(previousDispatcher);
+        await mock.close();
+        await db.mediaProvider.deleteMany({
+          where: { name: "Fixture chat API" },
+        });
+      }
+      assert.equal(await db.mediaDomainClaim.count(), 0);
+      assert.deepEqual(
+        (await filtered("country")).content.entries.map(
+          (entry: { url: string }) => entry.url,
+        ),
+        ["https://new.example.org/story"],
       );
     },
   );

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { object } from "../../../packages/core/src/collection/results";
+import { socialMediaDomains } from "../../../packages/core/src/media-regionality";
 import {
   parseReportDomains,
   reportDomainFilterLength,
@@ -23,6 +24,8 @@ export function articleRange(
   watch?: string,
   allowedDomains?: string,
   excludedDomains?: string,
+  mediaCountry?: string,
+  mediaFilter?: string,
 ) {
   if (
     [
@@ -33,6 +36,8 @@ export function articleRange(
       watch,
       allowedDomains,
       excludedDomains,
+      mediaCountry,
+      mediaFilter,
     ].every((value) => value === undefined)
   )
     return undefined;
@@ -58,6 +63,14 @@ export function articleRange(
       .filter(Boolean),
     allowedDomains: input(domains, allowedDomains ?? ""),
     excludedDomains: input(domains, excludedDomains ?? ""),
+    mediaCountry: input(
+      z.string().regex(/^(?:[A-Z]{2})?$/),
+      mediaCountry ?? "",
+    ),
+    mediaFilter: input(
+      z.enum(["all", "country", "with_pending", "pending"]),
+      mediaFilter ?? "all",
+    ),
   };
 }
 export type ArticleRange = NonNullable<ReturnType<typeof articleRange>>;
@@ -79,10 +92,14 @@ export async function reportPage(
 ) {
   const size = range.size === "all" ? 0 : Number(range.size);
   const publisher = source.live
-    ? Prisma.sql`SELECT preview AS content, "taskId"::text || '.' || "liveRevision"::text AS cursor
+    ? Prisma.sql`SELECT preview AS content, "taskId"::text || '.' || "liveRevision"::text AS cursor,
+        false AS "mediaEnabled", NULL::jsonb AS "mediaResults"
         FROM "CollectionRun" WHERE "taskId" = ${source.id}::uuid`
     : Prisma.sql`SELECT content, id::text || CASE WHEN "gotoRevision" = 0 THEN ''
-        ELSE '.' || "gotoRevision"::text END AS cursor
+        ELSE '.' || "gotoRevision"::text END ||
+        CASE WHEN "mediaEnabled" OR "mediaRevision" > 0 THEN '.m' || "mediaRevision"::text || '.' ||
+          COALESCE((SELECT "cacheRevision"::text FROM "MediaSettings" WHERE id = 'media-regionality'), '0')
+          ELSE '' END AS cursor, "mediaEnabled", "mediaResults"
         FROM "ReportVersion" WHERE id = ${source.id}::uuid`;
   const queryFilter = range.queries.length
     ? Prisma.sql`
@@ -116,15 +133,29 @@ export async function reportPage(
   const excludedFilter = range.excludedDomains.length
     ? Prisma.sql`AND NOT ${matchesDomain(range.excludedDomains)}`
     : Prisma.empty;
+  const mediaMatch = Prisma.sql`(item.entry->'media'->>'kind' = 'media' AND
+    item.entry->'media'->>'country' = ${range.mediaCountry})`;
+  const pending = Prisma.sql`(item.entry->'media' IS NULL)`;
+  const mediaFilter =
+    range.mediaFilter === "pending"
+      ? Prisma.sql`AND ${pending}`
+      : range.mediaFilter === "country"
+        ? Prisma.sql`AND ${mediaMatch}`
+        : range.mediaFilter === "with_pending"
+          ? Prisma.sql`AND (${mediaMatch} OR ${pending})`
+          : Prisma.empty;
   const filtered =
-    range.queries.length || range.keywords.length || hasDomains
+    range.queries.length ||
+    range.keywords.length ||
+    hasDomains ||
+    range.mediaFilter !== "all"
       ? Prisma.sql`SELECT content, cursor, COALESCE((
         SELECT jsonb_agg(item.entry ORDER BY item.position)
         FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
         ${hostColumn}
-        WHERE true ${queryFilter} ${keywordFilter} ${allowedFilter} ${excludedFilter}
-      ), '[]'::jsonb) AS entries FROM source_data`
-      : Prisma.sql`SELECT content, cursor, entries FROM source_data`;
+        WHERE true ${queryFilter} ${keywordFilter} ${allowedFilter} ${excludedFilter} ${mediaFilter}
+      ), '[]'::jsonb) AS entries FROM annotated`
+      : Prisma.sql`SELECT content, cursor, entries FROM annotated`;
   const [row] = await runtime.database.$queryRaw<
     {
       content: Prisma.JsonValue | null;
@@ -136,8 +167,26 @@ export async function reportPage(
     }[]
   >`
     WITH doc AS (${publisher}), source_data AS (
-      SELECT content, cursor, CASE WHEN jsonb_typeof(content->'entries') = 'array'
+      SELECT content, cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
         THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
+    ), annotated AS (
+      SELECT content, cursor, CASE WHEN "mediaEnabled" THEN COALESCE((
+        SELECT jsonb_agg(item.entry ||
+          CASE WHEN assessment.media IS NULL THEN '{}'::jsonb
+            ELSE jsonb_build_object('media', assessment.media) END ORDER BY item.position)
+        FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
+        CROSS JOIN LATERAL (VALUES (regexp_replace(lower(rtrim(
+          substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"}), '.')), '^www[.]', ''))) AS site(host)
+        LEFT JOIN "MediaDomain" cache ON cache.domain = site.host
+        CROSS JOIN LATERAL (VALUES (COALESCE(
+          "mediaResults"->(item.entry->>'url'),
+          CASE WHEN EXISTS (
+            SELECT 1 FROM unnest(ARRAY[${Prisma.join(socialMediaDomains)}]::text[]) AS social(domain)
+            WHERE site.host = social.domain OR right(site.host, length(social.domain) + 1) = '.' || social.domain
+          ) THEN '{"kind":"social","country":null}'::jsonb END,
+          CASE WHEN cache.domain IS NOT NULL THEN jsonb_build_object('country', cache.country, 'kind', cache.kind) END
+        ))) AS assessment(media)
+      ), '[]'::jsonb) ELSE entries END AS entries FROM source_data
     ), data AS (${filtered}), totals AS (
       SELECT *, jsonb_array_length(entries) AS total, cursor = ${known}::text AS unchanged FROM data
     ),

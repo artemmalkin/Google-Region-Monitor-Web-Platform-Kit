@@ -356,12 +356,25 @@ async function saveVersion(
     create: { key, profileId: task.profileId, nextVersion: 2 },
     update: { nextVersion: { increment: 1 } },
   });
+  const request = task.requestConfig as { mediaRegionality?: boolean };
+  const mediaEnabled =
+    outcome.kind !== "failure" &&
+    (request.mediaRegionality ??
+      (
+        await tx.mediaSettings.findUnique({
+          where: { id: "media-regionality" },
+          select: { automatic: true },
+        })
+      )?.automatic ??
+      false);
   const version = await tx.reportVersion.create({
     data: {
       reportId: report.id,
       taskId: task.id,
       version: report.nextVersion - 1,
       generatedAt: now,
+      mediaEnabled,
+      mediaDueAt: mediaEnabled ? now : null,
       status:
         outcome.kind === "failure"
           ? "FAILED"

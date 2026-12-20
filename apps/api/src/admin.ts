@@ -488,6 +488,7 @@ export class AdminService {
               "reports.export",
               "reports.delete",
               "reports.force_refresh",
+              "reports.media_regionality",
               "tasks.view_own",
               "tasks.cancel_own",
               ...Object.keys(permissionCatalog).filter((key) =>

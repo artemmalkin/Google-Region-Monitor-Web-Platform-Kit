@@ -50,6 +50,7 @@ import {
 } from "../../../packages/core/src/collection/provider-control";
 import { twoCaptchaProvider } from "../../../packages/core/src/collection/provider";
 import { startDailyMail } from "./daily-mail";
+import { startMediaRegionality } from "./media-regionality";
 
 async function main() {
   const config = readWorkerConfig();
@@ -106,6 +107,9 @@ async function main() {
         }),
         database.companionLog.deleteMany({
           where: { createdAt: { lt: companionLogCutoff() } },
+        }),
+        database.mediaDomainClaim.deleteMany({
+          where: { expiresAt: { lte: new Date() } },
         }),
       ]);
       for (let batch = 0; batch < 20; batch++) {
@@ -286,6 +290,10 @@ async function main() {
   const gotoTimer = setInterval(tickGoto, 10_000);
   tickGoto();
   const stopDailyMail = startDailyMail(database, config.DATABASE_URL);
+  const stopMediaRegionality = startMediaRegionality(
+    database,
+    config.DATABASE_URL,
+  );
 
   const health = createServer((request, response) => {
     const reply = (status: number, label: string) => {
@@ -327,6 +335,7 @@ async function main() {
       worker.close(),
       collectionWorker?.close(),
       stopDailyMail?.(),
+      stopMediaRegionality(),
     ])
       .then(() => Promise.all([queue.close(), working, gotoWork]))
       .then(() => dispatchQueue.close())

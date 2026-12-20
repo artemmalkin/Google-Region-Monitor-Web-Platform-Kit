@@ -38,6 +38,7 @@ export const permissionCatalog = {
   "tasks.view_all": "Просмотр всех доступных заданий",
   "tasks.view_own": "Просмотр своих заданий",
   "reports.force_refresh": "Запрос обновления отчёта",
+  "reports.media_regionality": "Определять региональность СМИ",
   "reports.generate_profile": "Постановка отчёта в очередь",
   "reports.view_all": "Просмотр личных отчётов пользователей",
   "reports.generate_custom_query": "Запуск одноразового поиска",

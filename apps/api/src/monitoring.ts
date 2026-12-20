@@ -293,6 +293,8 @@ export class MonitoringService {
       const scope = "profile:" + id;
       if (request.apiTokenId) access.require("api.reports.generate", scope);
       const options = normalizedOptions(body);
+      if (options.mediaRegionality !== undefined)
+        access.require("reports.media_regionality", scope);
       this.checkProvider(options);
       requireGeneration(access, id, options, quickQuery !== undefined);
       if (
@@ -662,6 +664,8 @@ export class MonitoringService {
       request.sessionId,
       access.allows("reports.delete", "profile:" + id),
       range,
+      undefined,
+      access.allows("reports.media_regionality", "profile:" + id),
     );
   }
 
@@ -685,6 +689,8 @@ export class MonitoringService {
       request.sessionId,
       this.canDeleteVersion(access, request.account.id, task),
       range,
+      undefined,
+      access.allows("reports.media_regionality", "profile:" + task.profileId),
     );
   }
 
@@ -696,6 +702,7 @@ export class MonitoringService {
     canDelete: boolean,
     range?: ArticleRange,
     versionId?: string,
+    canClassifyMedia = false,
   ) {
     const db = this.runtime.database;
     const live =
@@ -743,6 +750,9 @@ export class MonitoringService {
         gotoIndexed: true,
         gotoRevision: true,
         gotoWatchedUntil: true,
+        mediaEnabled: true,
+        mediaDueAt: true,
+        mediaError: true,
       },
     });
     const revision = version
@@ -761,6 +771,10 @@ export class MonitoringService {
       rendererVersion: version.rendererVersion,
       hasHtml: Boolean(version.rendererVersion),
       canDelete,
+      canClassifyMedia,
+      mediaEnabled: version.mediaEnabled,
+      mediaQueued: Boolean(version.mediaDueAt),
+      mediaError: version.mediaError,
     };
     if (range && version) {
       const page = await reportPage(
@@ -1049,6 +1063,7 @@ export class MonitoringService {
       this.canDeleteVersion(access, request.account.id, task),
       range,
       id,
+      access.allows("reports.media_regionality", "profile:" + task.profileId),
     );
     return {
       ...preview,
@@ -1070,6 +1085,33 @@ export class MonitoringService {
         throw new ForbiddenException();
       await deleteReportVersions(tx, [id]);
       await recordAudit(tx, request.account.id, "reports.deleted", id);
+    });
+  }
+
+  setVersionMedia(request: SessionRequest, id: string, enabled: boolean) {
+    return this.mutate(request, async (tx, access) => {
+      const task = await this.visibleVersion(
+        tx,
+        access,
+        request.account.id,
+        id,
+      );
+      access.require("reports.media_regionality", "profile:" + task.profileId);
+      const changed = await tx.reportVersion.updateMany({
+        where: { id, status: { in: ["SUCCESS", "PARTIAL"] } },
+        data: {
+          mediaEnabled: enabled,
+          mediaDueAt: enabled ? new Date() : null,
+          mediaLease: null,
+          mediaError: null,
+          mediaRevision: { increment: 1 },
+        },
+      });
+      if (!changed.count) throw new ConflictException();
+      await recordAudit(tx, request.account.id, "reports.media_updated", id, {
+        enabled,
+      });
+      return { enabled };
     });
   }
 
@@ -1356,6 +1398,8 @@ export class MonitoringController {
     @Query("watch") watch?: string,
     @Query("allowedDomains") allowedDomains?: string,
     @Query("excludedDomains") excludedDomains?: string,
+    @Query("mediaCountry") mediaCountry?: string,
+    @Query("mediaFilter") mediaFilter?: string,
   ) {
     return this.service.reportPreview(
       request,
@@ -1369,6 +1413,8 @@ export class MonitoringController {
         watch,
         allowedDomains,
         excludedDomains,
+        mediaCountry,
+        mediaFilter,
       ),
     );
   }
@@ -1385,6 +1431,8 @@ export class MonitoringController {
     @Query("watch") watch?: string,
     @Query("allowedDomains") allowedDomains?: string,
     @Query("excludedDomains") excludedDomains?: string,
+    @Query("mediaCountry") mediaCountry?: string,
+    @Query("mediaFilter") mediaFilter?: string,
   ) {
     return this.service.taskPreview(
       request,
@@ -1398,6 +1446,8 @@ export class MonitoringController {
         watch,
         allowedDomains,
         excludedDomains,
+        mediaCountry,
+        mediaFilter,
       ),
     );
   }
@@ -1414,6 +1464,8 @@ export class MonitoringController {
     @Query("watch") watch?: string,
     @Query("allowedDomains") allowedDomains?: string,
     @Query("excludedDomains") excludedDomains?: string,
+    @Query("mediaCountry") mediaCountry?: string,
+    @Query("mediaFilter") mediaFilter?: string,
   ) {
     return this.service.versionPreview(
       request,
@@ -1427,7 +1479,22 @@ export class MonitoringController {
         watch,
         allowedDomains,
         excludedDomains,
+        mediaCountry,
+        mediaFilter,
       ),
+    );
+  }
+
+  @Put("reports/:id/media-regionality")
+  versionMedia(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Body() value: unknown,
+  ) {
+    return this.service.setVersionMedia(
+      request,
+      input(uuid, id),
+      input(z.strictObject({ enabled: z.boolean() }), value).enabled,
     );
   }
 

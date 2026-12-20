@@ -419,6 +419,14 @@ model ReportVersion {
   gotoLastServedAt DateTime?    @db.Timestamptz(3)
   gotoEntries      ReportGoto[]
 
+  mediaEnabled Boolean @default(false)
+  mediaDueAt   DateTime? @db.Timestamptz(3)
+  mediaLease   String? @db.Uuid
+  mediaRevision Int @default(0)
+  mediaResults Json?
+  mediaError   String?
+
+  @@index([mediaEnabled, mediaDueAt])
   @@unique([reportId, version])
   @@index([generatedAt, id])
   @@index([gotoWatchedUntil])
@@ -665,4 +673,64 @@ model NoticeRecipient {
 model DailyLinkPolicy {
   id   String @id
   days Int?
+}
+
+
+model MediaSettings {
+  id            String @id
+  enabled       Boolean @default(false)
+  automatic     Boolean @default(false)
+  batchSize     Int @default(20)
+  strategy      String @default("available")
+  proxyHost     String @default("")
+  proxyUser     String @default("")
+  proxyFirst    Int @default(10000)
+  proxyLast     Int @default(10999)
+  proxySecret   Bytes?
+  proxyRevision Int @default(0)
+  cacheRevision BigInt @default(0)
+}
+
+model MediaProvider {
+  id         String   @id @default(uuid()) @db.Uuid
+  name       String
+  kind       String
+  endpoint   String
+  model      String
+  enabled    Boolean  @default(true)
+  viaProxy   Boolean  @default(false)
+  priority   Int      @default(10)
+  secret     Bytes
+  nextAt     DateTime @default(now()) @db.Timestamptz(3)
+  lease      String?  @db.Uuid
+  attempts   Int      @default(0)
+  session    String   @default("")
+  proxyPort  Int?
+  proxyRevision Int   @default(0)
+  advancePort Boolean @default(false)
+  lastError  String?
+
+  @@index([enabled, priority])
+}
+
+model MediaDomain {
+  domain    String    @id
+  country   String?   @db.Char(2)
+  kind      String
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
+  dueAt     DateTime? @db.Timestamptz(3)
+  lease     String?   @db.Uuid
+  revision  Int       @default(0)
+  lastError String?
+
+  @@index([dueAt])
+}
+
+model MediaDomainClaim {
+  domain    String   @id
+  lease     String   @db.Uuid
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([lease])
+  @@index([expiresAt])
 }

@@ -159,6 +159,10 @@ function view(
         access.allows("reports.generate_custom_query", "profile:" + profile.id),
       canExport: access.allows("reports.export", "profile:" + profile.id),
       canReadReports: access.allows("reports.view", "profile:" + profile.id),
+      canClassifyMedia: access.allows(
+        "reports.media_regionality",
+        "profile:" + profile.id,
+      ),
       canGenerate:
         profile.isActive &&
         access.allows("reports.generate_profile", "profile:" + profile.id),

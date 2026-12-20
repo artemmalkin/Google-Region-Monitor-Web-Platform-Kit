@@ -397,3 +397,110 @@ test("provider distinguishes explicit overload, unknown POST outcomes and author
   assert.equal((await provider.poll("async-reference")).kind, "pending");
   assert.equal((await provider.poll("async-reference")).kind, "result");
 });
+
+test("regionality checks the request ID and exact response IDs", async () => {
+  const { mediaPrompt, parseMediaReply, classifyMedia } =
+    await import("../packages/core/src/media-chat.js");
+  const items = [
+    { id: "1", domain: "news.example.bo" },
+    { id: "2", domain: "example.br" },
+  ];
+  const answers = [
+    { id: "2", kind: "media", country: "BR" },
+    { id: "1", kind: "media", country: "BO" },
+  ];
+  assert.match(mediaPrompt("job-1", items), /"requestId":"job-1"/);
+  assert.deepEqual(
+    parseMediaReply(
+      JSON.stringify({ requestId: "job-1", items: answers }),
+      "job-1",
+      items,
+    ),
+    [
+      { kind: "media", country: "BO" },
+      { kind: "media", country: "BR" },
+    ],
+  );
+  assert.throws(
+    () =>
+      parseMediaReply(
+        JSON.stringify({ requestId: "different", items: answers }),
+        "job-1",
+        items,
+      ),
+    /INVALID_REPLY/,
+  );
+  assert.throws(
+    () =>
+      parseMediaReply(
+        JSON.stringify({ requestId: "job-1", items: [answers[0], answers[0]] }),
+        "job-1",
+        items,
+      ),
+    /INVALID_REPLY/,
+  );
+  await assert.rejects(
+    classifyMedia(
+      {
+        kind: "chatinfinity",
+        endpoint: "",
+        session: "test",
+        model: "fixture",
+        apiKey: "fixture",
+      },
+      "job-1",
+      items,
+    ),
+    /PROXY_REQUIRED/,
+  );
+});
+
+test("chat sessions keep a proxy port for three attempts and skip a failed port", async () => {
+  const { nextMediaConnection, mediaAddress } =
+    await import("../packages/core/src/media-regionality.js");
+  const pool = { proxyFirst: 10000, proxyLast: 10002, proxyRevision: 1 };
+  const shared = { proxyPort: 10000, proxyRevision: 1, advancePort: false };
+  assert.deepEqual(
+    nextMediaConnection({ ...shared, attempts: 0, proxyPort: null }, pool),
+    { newSession: true, port: 10000, attempts: 1 },
+  );
+  assert.deepEqual(nextMediaConnection({ ...shared, attempts: 2 }, pool), {
+    newSession: false,
+    port: 10000,
+    attempts: 3,
+  });
+  assert.deepEqual(nextMediaConnection({ ...shared, attempts: 3 }, pool), {
+    newSession: true,
+    port: 10001,
+    attempts: 1,
+  });
+  assert.deepEqual(
+    nextMediaConnection(
+      { ...shared, attempts: 1, advancePort: true, proxyPort: 10002 },
+      pool,
+    ),
+    { newSession: false, port: 10000, attempts: 2 },
+  );
+  assert.equal(mediaAddress("https://m.facebook.com/p/1")?.social, true);
+  assert.equal(
+    mediaAddress("https://newspaper-notfacebook.com/p/1")?.social,
+    false,
+  );
+});
+
+test("national zones assign countries without applying the rule to social or global domains", async () => {
+  const { countryFromMediaDomain, mediaAddress } =
+    await import("../packages/core/src/media-regionality.js");
+  assert.equal(countryFromMediaDomain("noticias.example.br"), "BR");
+  assert.equal(countryFromMediaDomain("example.com.br"), "BR");
+  assert.equal(countryFromMediaDomain("example.co.uk"), "GB");
+  assert.equal(countryFromMediaDomain("example.com.co"), "CO");
+  assert.equal(
+    countryFromMediaDomain(mediaAddress("https://сайт.рф")!.domain),
+    "RU",
+  );
+  assert.equal(countryFromMediaDomain("example.br.com"), null);
+  assert.equal(countryFromMediaDomain("example.io"), null);
+  assert.equal(countryFromMediaDomain("m.pinterest.com.br"), null);
+  assert.equal(countryFromMediaDomain("vk.ru"), null);
+});
