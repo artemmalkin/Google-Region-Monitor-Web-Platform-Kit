@@ -2236,19 +2236,38 @@ export async function testCollector(
       const response = await request(testPath, "POST", cookie);
       assert.equal(response.status, 200);
       assert.equal((await response.json()).error, "PROXY_REQUIRED");
+      const before = new Date(Date.now() + 60_000);
+      await db.mediaProvider.update({
+        where: { id },
+        data: { lastError: "HTTP_401", nextAt: before },
+      });
+      const repeated = await (await request(testPath, "POST", cookie)).json();
+      assert.equal(repeated.error, "PROXY_REQUIRED");
+      assert.equal(repeated.retryAt, undefined);
+      await db.mediaProvider.update({
+        where: { id },
+        data: { lastError: "HTTP_429", nextAt: before },
+      });
+      const limited = await (await request(testPath, "POST", cookie)).json();
+      assert.equal(limited.error, "HTTP_429");
+      assert.equal(limited.retryAt, before.toISOString());
       assert.equal(
-        (await (await request(testPath, "POST", cookie)).json()).error,
-        "PROVIDER_BUSY",
+        (await request(admin + "/providers/" + id, "DELETE")).status,
+        401,
       );
+      assert.equal(
+        (await request(admin + "/providers/" + id, "DELETE", cookie)).status,
+        204,
+      );
+      assert.equal((await request(testPath, "POST", cookie)).status, 404);
       const log = await (
         await request(admin + "/requests?provider=" + id, "GET", cookie)
       ).json();
-      assert.equal(log.items.length, 1);
+      assert.equal(log.items.length, 2);
       assert.equal(log.items[0].origin, "test");
       assert.equal(log.items[0].usingKey, false);
       assert.equal(log.items[0].error, "PROXY_REQUIRED");
       assert.ok(log.items[0].finishedAt);
-      await db.mediaProvider.delete({ where: { id } });
     },
   );
 
@@ -2457,7 +2476,7 @@ export async function testCollector(
         await stopRegionality();
         await db.mediaProvider.update({
           where: { id: providerId },
-          data: { nextAt: new Date(0), enabled: false },
+          data: { enabled: false },
         });
         const test = await request(
           admin + "/providers/" + providerId + "/test",

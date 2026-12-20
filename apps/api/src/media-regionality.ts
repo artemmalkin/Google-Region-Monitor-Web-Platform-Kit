@@ -3,6 +3,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   Get,
   HttpCode,
   NotFoundException,
@@ -265,6 +266,25 @@ export class MediaRegionalityController {
     return this.writeProvider(request, body, input(uuid, id));
   }
 
+  @Delete("providers/:id")
+  @HttpCode(204)
+  async deleteProvider(
+    @Req() request: SessionRequest,
+    @Param("id") raw: string,
+  ) {
+    await this.access(request);
+    const id = input(uuid, raw);
+    await this.runtime.database.$transaction(async (tx) => {
+      await identityLock(tx);
+      (await readAccess(tx, request.account.id, request.sessionId)).require(
+        "admin.settings.manage",
+      );
+      const { count } = await tx.mediaProvider.deleteMany({ where: { id } });
+      if (!count) throw new NotFoundException();
+      await recordAudit(tx, request.account.id, "media.provider_deleted", id);
+    });
+  }
+
   @Post("providers/:id/test")
   @HttpCode(200)
   async testProvider(@Req() request: SessionRequest, @Param("id") raw: string) {
@@ -288,11 +308,20 @@ export class MediaRegionalityController {
       return { ok: true, requestId, domain: mediaTestDomain, answer: items[0] };
     } catch (error) {
       if (!(error instanceof MediaChatError)) throw error;
-      const status = await db.mediaProvider.findUnique({
-        where: { id },
-        select: { nextAt: true },
-      });
-      return { ok: false, error: error.code, nextAt: status?.nextAt };
+      if (error.code === "HTTP_429" || error.code === "PROVIDER_BUSY") {
+        const cooldown = await db.mediaProvider.findFirst({
+          where: {
+            id,
+            lease: null,
+            lastError: "HTTP_429",
+            nextAt: { gt: new Date() },
+          },
+          select: { nextAt: true },
+        });
+        if (cooldown)
+          return { ok: false, error: "HTTP_429", retryAt: cooldown.nextAt };
+      }
+      return { ok: false, error: error.code };
     }
   }
 

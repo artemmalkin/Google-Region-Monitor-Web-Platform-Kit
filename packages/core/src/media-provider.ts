@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { MediaSettings, PrismaClient } from "@prisma/client";
+import type { MediaSettings, Prisma, PrismaClient } from "@prisma/client";
 import { classifyMedia, MediaChatError } from "./media-chat";
 import { nextMediaConnection, openMediaSecret } from "./media-regionality";
 
@@ -31,6 +31,18 @@ export const emptyMediaProxy: ProxySettings = {
 };
 type MediaRequestOrigin = "test" | "report" | "cache";
 
+function manualProviderReadyWhere(): Prisma.MediaProviderWhereInput {
+  return {
+    OR: [
+      { nextAt: { lte: new Date() } },
+      {
+        lease: null,
+        OR: [{ lastError: null }, { lastError: { not: "HTTP_429" } }],
+      },
+    ],
+  };
+}
+
 async function reserveProvider(
   db: PrismaClient,
   settings: ProxySettings,
@@ -40,13 +52,19 @@ async function reserveProvider(
 ) {
   return db.$transaction(async (tx) => {
     const [locked] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM "MediaProvider" WHERE id = ${id}::uuid AND (enabled OR ${origin === "test"})
-        AND "nextAt" <= now() FOR UPDATE SKIP LOCKED
+      SELECT id FROM "MediaProvider" WHERE id = ${id}::uuid
+        FOR UPDATE SKIP LOCKED
     `;
     if (!locked) return;
-    const provider = await tx.mediaProvider.findUniqueOrThrow({
-      where: { id },
+    const provider = await tx.mediaProvider.findFirst({
+      where: {
+        id,
+        ...(origin === "test"
+          ? manualProviderReadyWhere()
+          : { enabled: true, nextAt: { lte: new Date() } }),
+      },
     });
+    if (!provider) return;
     const { newSession, port, attempts } = nextMediaConnection(
       provider,
       settings,
@@ -141,7 +159,11 @@ export async function submitMediaRequest(
         where: { id: provider.id, lease: requestId },
         data: {
           lease: null,
-          nextAt: delay(error?.waitMs ?? 1000),
+          nextAt: delay(
+            error && (origin !== "test" || error.code === "HTTP_429")
+              ? error.waitMs
+              : 0,
+          ),
           lastError: error?.code ?? null,
           advancePort: error?.failedProxy ?? false,
         },

@@ -26,7 +26,6 @@ type Provider = {
   viaProxy: boolean;
   priority: number;
   lastError: string | null;
-  nextAt: string;
   hasApiKey: boolean;
 };
 type Configuration = {
@@ -194,8 +193,8 @@ function ProviderForm({
         </div>
         {provider?.lastError && (
           <p>
-            Последняя ошибка · {provider.lastError}. Следующая попытка после{" "}
-            {dateLabel(provider.nextAt)}.
+            Последняя ошибка ·{" "}
+            {requestErrorLabels[provider.lastError] ?? provider.lastError}
           </p>
         )}
         <ErrorNotice>{action.error}</ErrorNotice>
@@ -203,6 +202,25 @@ function ProviderForm({
           <button type="submit" disabled={action.busy}>
             Сохранить провайдера
           </button>
+          {provider && (
+            <button
+              type="button"
+              className="outline"
+              disabled={action.busy}
+              onClick={() => {
+                if (!window.confirm(`Удалить провайдера «${provider.name}»?`))
+                  return;
+                void action.run(async () => {
+                  await api(base + "/providers/" + provider.id, {
+                    method: "DELETE",
+                  });
+                  onSaved();
+                });
+              }}
+            >
+              Удалить провайдера
+            </button>
+          )}
         </div>
       </form>
       {provider && testDomain && (
@@ -223,10 +241,10 @@ type TestResult =
       domain: string;
       answer: { kind: string; country: string | null };
     }
-  | { ok: false; error: string; nextAt?: string };
+  | { ok: false; error: string; retryAt?: string };
 
 const requestErrorLabels: Record<string, string> = {
-  PROVIDER_BUSY: "Провайдер занят или ждёт окончания паузы",
+  PROVIDER_BUSY: "У провайдера уже выполняется запрос",
   PROXY_REQUIRED: "Укажите и сохраните настройки Proxy Master",
   TRANSPORT_PROXY: "Ошибка соединения через прокси",
   TRANSPORT: "Ошибка соединения с провайдером",
@@ -290,8 +308,11 @@ function ProviderTest({
       {result?.ok === false && (
         <div role="status" className="stack">
           <strong>{requestErrorLabels[result.error] ?? result.error}</strong>
-          {result.nextAt && (
-            <span>Следующая попытка после {dateLabel(result.nextAt)}.</span>
+          {result.retryAt && (
+            <span>
+              Провайдер разрешает повторить запрос после{" "}
+              {dateLabel(result.retryAt)}.
+            </span>
           )}
         </div>
       )}
