@@ -19,7 +19,7 @@ type Provider = {
   endpoint: string;
   model: string;
   session: string;
-  apiKey: string;
+  apiKey?: string;
   proxy?: Proxy;
 };
 
@@ -207,6 +207,8 @@ export async function classifyMedia(
 ) {
   const infinity = provider.kind === "chatinfinity";
   if (infinity && !provider.proxy) throw new MediaChatError("PROXY_REQUIRED");
+  if (!infinity && !provider.apiKey)
+    throw new MediaChatError("API_KEY_REQUIRED");
   const proxy = provider.proxy;
   const dispatcher =
     proxy &&
@@ -234,8 +236,11 @@ export async function classifyMedia(
         method: "POST",
         headers: {
           "content-type": "application/json",
-          authorization: "Bearer " + provider.apiKey,
+          ...(provider.apiKey && {
+            authorization: "Bearer " + provider.apiKey,
+          }),
         },
+        credentials: "omit",
         body: JSON.stringify(payload),
         redirect: "error",
         ...(dispatcher && { dispatcher }),

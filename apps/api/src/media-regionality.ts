@@ -4,6 +4,7 @@ import {
   ConflictException,
   Controller,
   Get,
+  HttpCode,
   NotFoundException,
   Param,
   Post,
@@ -12,8 +13,17 @@ import {
   Req,
   UseGuards,
 } from "@nestjs/common";
+import type { MediaProvider } from "@prisma/client";
 import { z } from "zod";
 import { identityLock, recordAudit } from "../../../packages/core/src/access";
+import { MediaChatError } from "../../../packages/core/src/media-chat";
+import {
+  emptyMediaProxy,
+  mediaRequestLogDays,
+  mediaRequestLogCutoff,
+  mediaTestDomain,
+  submitMediaRequest,
+} from "../../../packages/core/src/media-provider";
 import {
   countryFromMediaDomain,
   infinityEndpoint,
@@ -43,7 +53,15 @@ const providerView = {
   priority: true,
   lastError: true,
   nextAt: true,
+  secret: true,
 } as const;
+
+function publicProvider({
+  secret,
+  ...provider
+}: Pick<MediaProvider, keyof typeof providerView>) {
+  return { ...provider, hasApiKey: secret !== null };
+}
 
 @Controller("admin/media-regionality")
 @UseGuards(SessionGuard)
@@ -88,13 +106,17 @@ export class MediaRegionalityController {
           automatic: false,
           batchSize: 20,
           strategy: "available",
-          proxyHost: "",
-          proxyUser: "",
-          proxyFirst: 10000,
-          proxyLast: 10999,
+          proxyHost: emptyMediaProxy.proxyHost,
+          proxyUser: emptyMediaProxy.proxyUser,
+          proxyFirst: emptyMediaProxy.proxyFirst,
+          proxyLast: emptyMediaProxy.proxyLast,
           hasProxyPassword: false,
         };
-    return { settings, providers };
+    return {
+      settings,
+      providers: providers.map(publicProvider),
+      testDomain: mediaTestDomain,
+    };
   }
 
   @Put()
@@ -189,12 +211,15 @@ export class MediaRegionalityController {
         }))
       )
         throw new ConflictException();
-      const secret =
-        incoming ??
-        (previous?.endpoint === endpoint && previous.kind === fields.kind
+      const savedSecret =
+        previous?.endpoint === endpoint && previous.kind === fields.kind
           ? previous.secret
-          : undefined);
-      if (!secret) throw new BadRequestException();
+          : null;
+      const secret = apiKey === null ? null : (incoming ?? savedSecret);
+      if (!secret && fields.kind !== "chatinfinity")
+        throw new BadRequestException();
+      const keyChanged =
+        incoming !== undefined || (previous?.secret != null && secret === null);
       const data = {
         ...fields,
         endpoint,
@@ -206,7 +231,7 @@ export class MediaRegionalityController {
             where: { id },
             data: {
               ...data,
-              ...(incoming &&
+              ...(keyChanged &&
                 previous?.lastError !== "HTTP_429" &&
                 !previous?.lease && { nextAt: new Date(), lastError: null }),
             },
@@ -220,7 +245,7 @@ export class MediaRegionalityController {
         row.id,
         { kind: row.kind, enabled: row.enabled },
       );
-      return row;
+      return publicProvider(row);
     });
   }
 
@@ -238,6 +263,56 @@ export class MediaRegionalityController {
     @Param("id") id: string,
   ) {
     return this.writeProvider(request, body, input(uuid, id));
+  }
+
+  @Post("providers/:id/test")
+  @HttpCode(200)
+  async testProvider(@Req() request: SessionRequest, @Param("id") raw: string) {
+    await this.access(request);
+    const id = input(uuid, raw);
+    const db = this.runtime.database;
+    const [provider, settings] = await Promise.all([
+      db.mediaProvider.findUnique({ where: { id }, select: { model: true } }),
+      db.mediaSettings.findUnique({ where: { id: mediaSettingsId } }),
+    ]);
+    if (!provider) throw new NotFoundException();
+    try {
+      const { requestId, items } = await submitMediaRequest(
+        db,
+        this.runtime.config.DATABASE_URL,
+        settings ?? emptyMediaProxy,
+        id,
+        "test",
+        [mediaTestDomain],
+      );
+      return { ok: true, requestId, domain: mediaTestDomain, answer: items[0] };
+    } catch (error) {
+      if (!(error instanceof MediaChatError)) throw error;
+      const status = await db.mediaProvider.findUnique({
+        where: { id },
+        select: { nextAt: true },
+      });
+      return { ok: false, error: error.code, nextAt: status?.nextAt };
+    }
+  }
+
+  @Get("requests")
+  async requests(
+    @Req() request: SessionRequest,
+    @Query("offset") offset?: string,
+    @Query("provider") provider?: string,
+  ) {
+    await this.access(request);
+    const start = optionalOffset(offset) ?? 0;
+    const rows = await this.runtime.database.mediaRequestLog.findMany({
+      where: {
+        ...(provider && { providerId: input(uuid, provider) }),
+        startedAt: { gte: mediaRequestLogCutoff() },
+      },
+      orderBy: [{ startedAt: "desc" }, { id: "desc" }],
+      ...paging(start),
+    });
+    return { ...pageResult(rows, start), retentionDays: mediaRequestLogDays };
   }
 
   @Get("cache")

@@ -5,10 +5,8 @@ import {
   type MediaSettings,
   type PrismaClient,
 } from "@prisma/client";
-import {
-  classifyMedia,
-  MediaChatError,
-} from "../../../packages/core/src/media-chat";
+import { MediaChatError } from "../../../packages/core/src/media-chat";
+import { submitMediaRequest } from "../../../packages/core/src/media-provider";
 import { updateReportGoto } from "../../../packages/core/src/goto-queue";
 import { object } from "../../../packages/core/src/collection/results";
 import {
@@ -16,8 +14,6 @@ import {
   mediaAddress,
   mediaSettingsId,
   mediaWriteLock,
-  nextMediaConnection,
-  openMediaSecret,
   type MediaResult,
 } from "../../../packages/core/src/media-regionality";
 
@@ -28,99 +24,6 @@ type Candidate = {
   domain: string;
   urls: string[];
 };
-
-async function reserveProvider(
-  db: PrismaClient,
-  settings: MediaSettings,
-  id: string,
-) {
-  return db.$transaction(async (tx) => {
-    const [locked] = await tx.$queryRaw<{ id: string }[]>`
-      SELECT id FROM "MediaProvider" WHERE id = ${id}::uuid AND enabled
-        AND "nextAt" <= now() FOR UPDATE SKIP LOCKED
-    `;
-    if (!locked) return;
-    const provider = await tx.mediaProvider.findUniqueOrThrow({
-      where: { id },
-    });
-    const { newSession, port, attempts } = nextMediaConnection(
-      provider,
-      settings,
-    );
-    return tx.mediaProvider.update({
-      where: { id },
-      data: {
-        lease: randomUUID(),
-        nextAt: delay(holdMs),
-        attempts,
-        session: newSession
-          ? "session-" + Date.now() + "-" + randomUUID()
-          : provider.session,
-        proxyPort: port,
-        proxyRevision: settings.proxyRevision,
-        advancePort: false,
-      },
-    });
-  });
-}
-
-async function submit(
-  db: PrismaClient,
-  databaseUrl: string,
-  settings: MediaSettings,
-  providerId: string,
-  candidates: Candidate[],
-) {
-  const provider = await reserveProvider(db, settings, providerId);
-  if (!provider) throw new MediaChatError("PROVIDER_BUSY", 5000);
-  let error: MediaChatError | undefined;
-  try {
-    const viaProxy = provider.viaProxy || provider.kind === "chatinfinity";
-    if (
-      viaProxy &&
-      (!settings.proxyHost ||
-        !settings.proxyUser ||
-        !settings.proxySecret ||
-        !provider.proxyPort)
-    )
-      throw new MediaChatError("PROXY_REQUIRED", 60_000);
-    const proxy =
-      viaProxy && settings.proxySecret && provider.proxyPort
-        ? {
-            host: settings.proxyHost,
-            port: provider.proxyPort,
-            username: settings.proxyUser,
-            password: await openMediaSecret(databaseUrl, settings.proxySecret),
-          }
-        : undefined;
-    const apiKey = await openMediaSecret(databaseUrl, provider.secret);
-    const requestId = randomUUID();
-    return await classifyMedia(
-      { ...provider, apiKey, proxy },
-      requestId,
-      candidates.map((item, index) => ({
-        id: String(index + 1),
-        domain: item.domain,
-      })),
-    );
-  } catch (failure) {
-    error =
-      failure instanceof MediaChatError
-        ? failure
-        : new MediaChatError("CREDENTIALS_OR_PROVIDER");
-    throw error;
-  } finally {
-    await db.mediaProvider.updateMany({
-      where: { id: provider.id, lease: provider.lease },
-      data: {
-        lease: null,
-        nextAt: delay(error?.waitMs ?? 1000),
-        lastError: error?.code ?? null,
-        advancePort: error?.failedProxy ?? false,
-      },
-    });
-  }
-}
 
 async function cacheBatch(
   db: PrismaClient,
@@ -153,12 +56,13 @@ async function cacheBatch(
   if (!claimed.length) return false;
 
   try {
-    const results = await submit(
+    const { items: results } = await submitMediaRequest(
       db,
       databaseUrl,
       settings,
       provider.id,
-      claimed.map(({ domain }) => ({ domain, urls: [] })),
+      "cache",
+      claimed.map(({ domain }) => domain),
     );
     await db.$transaction(async (tx) => {
       await mediaWriteLock(tx);
@@ -328,7 +232,14 @@ async function reportBatch(
       });
       return;
     }
-    const results = await submit(db, databaseUrl, settings, provider.id, batch);
+    const { items: results } = await submitMediaRequest(
+      db,
+      databaseUrl,
+      settings,
+      provider.id,
+      "report",
+      batch.map(({ domain }) => domain),
+    );
     await db.$transaction(async (tx) => {
       await mediaWriteLock(tx);
       const local = { ...previous };

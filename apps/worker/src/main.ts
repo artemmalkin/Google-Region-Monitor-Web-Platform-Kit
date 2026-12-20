@@ -37,6 +37,7 @@ import {
 import { pruneVisits } from "../../../packages/core/src/report-visits";
 import { pruneDailyLinks } from "../../../packages/core/src/daily-links";
 import { companionLogCutoff } from "../../../packages/core/src/companion-logs";
+import { mediaRequestLogCutoff } from "../../../packages/core/src/media-provider";
 import {
   processGotoBackground,
   pruneUnusedGoto,
@@ -110,6 +111,9 @@ async function main() {
         }),
         database.mediaDomainClaim.deleteMany({
           where: { expiresAt: { lte: new Date() } },
+        }),
+        database.mediaRequestLog.deleteMany({
+          where: { startedAt: { lt: mediaRequestLogCutoff() } },
         }),
       ]);
       for (let batch = 0; batch < 20; batch++) {

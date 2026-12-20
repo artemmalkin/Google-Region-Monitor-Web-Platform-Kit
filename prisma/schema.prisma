@@ -700,7 +700,7 @@ model MediaProvider {
   enabled    Boolean  @default(true)
   viaProxy   Boolean  @default(false)
   priority   Int      @default(10)
-  secret     Bytes
+  secret     Bytes?
   nextAt     DateTime @default(now()) @db.Timestamptz(3)
   lease      String?  @db.Uuid
   attempts   Int      @default(0)
@@ -711,6 +711,23 @@ model MediaProvider {
   lastError  String?
 
   @@index([enabled, priority])
+}
+
+model MediaRequestLog {
+  id           String    @id @db.Uuid
+  providerId   String    @db.Uuid
+  providerName String
+  model        String
+  origin       String
+  domainCount  Int
+  proxyPort    Int?
+  usingKey     Boolean
+  startedAt    DateTime  @default(now()) @db.Timestamptz(3)
+  finishedAt   DateTime? @db.Timestamptz(3)
+  error        String?
+
+  @@index([startedAt, id])
+  @@index([providerId, startedAt, id])
 }
 
 model MediaDomain {

@@ -95,6 +95,7 @@ export const mediaProviderInput = z
       .trim()
       .max(4096)
       .regex(/^[^\r\n]*$/)
+      .nullable()
       .optional(),
   })
   .refine(

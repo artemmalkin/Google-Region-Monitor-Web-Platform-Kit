@@ -27,8 +27,13 @@ type Provider = {
   priority: number;
   lastError: string | null;
   nextAt: string;
+  hasApiKey: boolean;
 };
-type Configuration = { settings: Settings; providers: Provider[] };
+type Configuration = {
+  settings: Settings;
+  providers: Provider[];
+  testDomain: string;
+};
 type Domain = {
   domain: string;
   kind: string;
@@ -40,12 +45,17 @@ type Domain = {
 
 function ProviderForm({
   provider,
+  testDomain,
   onSaved,
 }: {
   provider?: Provider;
+  testDomain?: string;
   onSaved(): void;
 }) {
   const [kind, setKind] = useState(provider?.kind ?? "chatinfinity");
+  const [clearApiKey, setClearApiKey] = useState(false);
+  const infinity = kind === "chatinfinity";
+  const hasSavedKey = provider?.kind === kind && provider.hasApiKey;
   const action = useAction();
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -63,11 +73,12 @@ function ProviderForm({
           enabled: fields.has("enabled"),
           viaProxy: fields.has("viaProxy"),
           priority: Number(fields.get("priority")),
-          apiKey: String(fields.get("apiKey") ?? ""),
+          apiKey: clearApiKey ? null : String(fields.get("apiKey") ?? ""),
         },
       );
       const key = form.elements.namedItem("apiKey");
       if (key instanceof HTMLInputElement) key.value = "";
+      setClearApiKey(false);
       onSaved();
     });
   }
@@ -89,7 +100,10 @@ function ProviderForm({
             Тип API
             <select
               value={kind}
-              onChange={(event) => setKind(event.target.value)}
+              onChange={(event) => {
+                setKind(event.target.value);
+                setClearApiKey(false);
+              }}
             >
               <option value="chatinfinity">
                 ChatInfinity через Proxy Master
@@ -120,14 +134,19 @@ function ProviderForm({
             />
           </label>
           <label>
-            API-ключ
+            {infinity ? "API-ключ (необязательно)" : "API-ключ"}
             <input
               name="apiKey"
               type="password"
               autoComplete="new-password"
-              required={!provider}
+              required={!infinity && !hasSavedKey}
+              disabled={clearApiKey}
               placeholder={
-                provider ? "Использовать сохранённый ключ" : undefined
+                hasSavedKey
+                  ? "Использовать сохранённый ключ"
+                  : infinity
+                    ? "Пусто для гостевого режима"
+                    : undefined
               }
             />
           </label>
@@ -144,6 +163,16 @@ function ProviderForm({
           </label>
         </div>
         <div className="check-list">
+          {infinity && hasSavedKey && (
+            <label>
+              <input
+                type="checkbox"
+                checked={clearApiKey}
+                onChange={(event) => setClearApiKey(event.target.checked)}
+              />{" "}
+              Удалить сохранённый ключ и перейти в гостевой режим
+            </label>
+          )}
           <label>
             <input
               name="enabled"
@@ -176,7 +205,236 @@ function ProviderForm({
           </button>
         </div>
       </form>
+      {provider && testDomain && (
+        <ProviderTest
+          provider={provider}
+          domain={testDomain}
+          onFinished={onSaved}
+        />
+      )}
     </details>
+  );
+}
+
+type TestResult =
+  | {
+      ok: true;
+      requestId: string;
+      domain: string;
+      answer: { kind: string; country: string | null };
+    }
+  | { ok: false; error: string; nextAt?: string };
+
+const requestErrorLabels: Record<string, string> = {
+  PROVIDER_BUSY: "Провайдер занят или ждёт окончания паузы",
+  PROXY_REQUIRED: "Укажите и сохраните настройки Proxy Master",
+  TRANSPORT_PROXY: "Ошибка соединения через прокси",
+  TRANSPORT: "Ошибка соединения с провайдером",
+  INVALID_REPLY: "Модель вернула ответ в неверном формате",
+  INCOMPLETE_REPLY: "Ответ модели оборвался",
+  HTTP_401: "Провайдер запросил авторизацию (HTTP 401)",
+  HTTP_403: "Провайдер запретил запрос (HTTP 403)",
+  HTTP_429: "Провайдер ограничил частоту запросов (HTTP 429)",
+};
+
+function ProviderTest({
+  provider,
+  domain,
+  onFinished,
+}: {
+  provider: Provider;
+  domain: string;
+  onFinished(): void;
+}) {
+  const action = useAction();
+  const [result, setResult] = useState<TestResult>();
+  return (
+    <section className="stack">
+      <p className="muted">
+        Проверка отправит один запрос для {domain} с сохранёнными настройками.
+      </p>
+      <div className="actions">
+        <button
+          type="button"
+          className="outline"
+          disabled={action.busy}
+          onClick={() => {
+            setResult(undefined);
+            void action.run(async () => {
+              try {
+                setResult(
+                  await write<TestResult>(
+                    base + "/providers/" + provider.id + "/test",
+                    "POST",
+                  ),
+                );
+              } finally {
+                onFinished();
+              }
+            });
+          }}
+        >
+          {action.busy ? "Ждём ответ модели…" : "Проверить подключение"}
+        </button>
+      </div>
+      <ErrorNotice>{action.error}</ErrorNotice>
+      {result?.ok && (
+        <div role="status" className="stack">
+          <strong>Модель ответила</strong>
+          <code>
+            {JSON.stringify({ domain: result.domain, ...result.answer })}
+          </code>
+          <small className="muted">ID запроса {result.requestId}</small>
+        </div>
+      )}
+      {result?.ok === false && (
+        <div role="status" className="stack">
+          <strong>{requestErrorLabels[result.error] ?? result.error}</strong>
+          {result.nextAt && (
+            <span>Следующая попытка после {dateLabel(result.nextAt)}.</span>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+type RequestLog = {
+  id: string;
+  providerName: string;
+  model: string;
+  origin: "test" | "report" | "cache";
+  domainCount: number;
+  proxyPort: number | null;
+  usingKey: boolean;
+  startedAt: string;
+  finishedAt: string | null;
+  error: string | null;
+};
+
+const requestOrigins = {
+  test: "Проверка",
+  report: "Отчёт",
+  cache: "Повторная обработка",
+};
+
+function MediaRequestLogs({
+  providers,
+  revision,
+}: {
+  providers: Provider[];
+  revision: number;
+}) {
+  const [provider, setProvider] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [reload, setReload] = useState(0);
+  const [data, setData] = useState<
+    Page<RequestLog> & { retentionDays: number }
+  >();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<Page<RequestLog> & { retentionDays: number }>(
+      base +
+        "/requests?" +
+        new URLSearchParams({ provider, offset: String(offset) }),
+      { signal: controller.signal },
+    )
+      .then((value) => {
+        if (!controller.signal.aborted) {
+          setData(value);
+          setError("");
+        }
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) setError(messageFor(failure));
+      });
+    return () => controller.abort();
+  }, [provider, offset, revision, reload]);
+  return (
+    <section className="stack">
+      <div className="actions">
+        <label>
+          Провайдер
+          <select
+            value={provider}
+            onChange={(event) => {
+              setProvider(event.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="">Все провайдеры</option>
+            {providers.map((value) => (
+              <option key={value.id} value={value.id}>
+                {value.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className="outline"
+          onClick={() => {
+            setOffset(0);
+            setReload(reload + 1);
+          }}
+        >
+          Обновить журнал
+        </button>
+      </div>
+      <ErrorNotice>{error}</ErrorNotice>
+      {data && (
+        <small className="muted">
+          Срок хранения записей · {data.retentionDays} дней
+        </small>
+      )}
+      {!data && !error && <p role="status">Загружаем журнал…</p>}
+      {data?.items.length === 0 && <p>Запросов пока нет.</p>}
+      <ul className="record-list">
+        {data?.items.map((row) => {
+          const startedAt = Date.parse(row.startedAt);
+          const status = row.error
+            ? (requestErrorLabels[row.error] ?? row.error)
+            : row.finishedAt
+              ? "Ответ получен"
+              : Date.now() - startedAt > 120_000
+                ? "Завершение не подтверждено"
+                : "Выполняется";
+          const seconds = row.finishedAt
+            ? ((Date.parse(row.finishedAt) - startedAt) / 1000).toLocaleString(
+                "ru",
+                { maximumFractionDigits: 1 },
+              )
+            : null;
+          return (
+            <li className="stack compact" key={row.id}>
+              <strong>
+                {row.providerName} · {requestOrigins[row.origin]} · {status}
+              </strong>
+              <span>
+                {dateLabel(row.startedAt)} · {row.model} · Доменов:{" "}
+                {row.domainCount}
+                {seconds && ` · ${seconds} с`}
+              </span>
+              <small className="muted">
+                {row.proxyPort
+                  ? `Порт прокси ${row.proxyPort}`
+                  : "Прямое соединение"}{" "}
+                · {row.usingKey ? "С API-ключом" : "Без API-ключа"} · ID{" "}
+                {row.id}
+              </small>
+            </li>
+          );
+        })}
+      </ul>
+      {data && (
+        <Pagination
+          offset={offset}
+          nextOffset={data.nextOffset}
+          onChange={setOffset}
+        />
+      )}
+    </section>
   );
 }
 
@@ -333,6 +591,7 @@ function MediaCache() {
 export function MediaRegionalitySettings() {
   const [open, setOpen] = useState(false);
   const [cache, setCache] = useState(false);
+  const [logs, setLogs] = useState(false);
   const [data, setData] = useState<Configuration>();
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
@@ -498,6 +757,7 @@ export function MediaRegionalitySettings() {
                 <ProviderForm
                   key={provider.id}
                   provider={provider}
+                  testDomain={data?.testDomain}
                   onSaved={refresh}
                 />
               ))}
@@ -505,6 +765,18 @@ export function MediaRegionalitySettings() {
                 key={"new-" + data?.providers.length}
                 onSaved={refresh}
               />
+              <details
+                className="panel stack"
+                onToggle={(event) => setLogs(event.currentTarget.open)}
+              >
+                <summary>Журнал запросов чат-провайдеров</summary>
+                {logs && (
+                  <MediaRequestLogs
+                    providers={data?.providers ?? []}
+                    revision={revision}
+                  />
+                )}
+              </details>
               <details
                 className="panel stack"
                 onToggle={(event) => setCache(event.currentTarget.open)}

@@ -2170,6 +2170,89 @@ export async function testCollector(
     },
   );
   await t.test(
+    "ChatInfinity can be configured without an API key",
+    async () => {
+      const admin = "admin/media-regionality";
+      const input = {
+        name: "Guest ChatInfinity fixture",
+        kind: "chatinfinity",
+        endpoint: "",
+        model: "fixture-chat",
+        enabled: false,
+        viaProxy: false,
+        priority: 10,
+      };
+      const created = await request(
+        admin + "/providers",
+        "POST",
+        cookie,
+        input,
+      );
+      assert.equal(created.status, 201);
+      const provider = await created.json();
+      assert.equal(provider.hasApiKey, false);
+      assert.equal(provider.viaProxy, true);
+      assert.equal(
+        provider.endpoint,
+        "https://api.chatinfinity.com.au/chat/reliable",
+      );
+      const id = provider.id;
+      async function edit(apiKey: string | null, hasApiKey: boolean) {
+        const response = await request(
+          admin + "/providers/" + id,
+          "PUT",
+          cookie,
+          {
+            ...input,
+            apiKey,
+          },
+        );
+        assert.equal(response.status, 200);
+        const saved = await response.json();
+        assert.equal(saved.hasApiKey, hasApiKey);
+        assert.equal(Object.hasOwn(saved, "secret"), false);
+      }
+      await edit("test-optional-key", true);
+      await edit("", true);
+      await edit(null, false);
+      assert.equal(
+        (await db.mediaProvider.findUniqueOrThrow({ where: { id } })).secret,
+        null,
+      );
+      const settings = await (await request(admin, "GET", cookie)).json();
+      assert.equal(
+        settings.providers.find((row: { id: string }) => row.id === id)
+          ?.hasApiKey,
+        false,
+      );
+      const compatible = await request(admin + "/providers", "POST", cookie, {
+        ...input,
+        kind: "compatible",
+        endpoint: "https://chat.example.test/v1/chat/completions",
+      });
+      assert.equal(compatible.status, 400);
+      assert.equal((await request(admin + "/requests", "GET")).status, 401);
+      const testPath = admin + "/providers/" + id + "/test";
+      const response = await request(testPath, "POST", cookie);
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).error, "PROXY_REQUIRED");
+      assert.equal(
+        (await (await request(testPath, "POST", cookie)).json()).error,
+        "PROVIDER_BUSY",
+      );
+      const log = await (
+        await request(admin + "/requests?provider=" + id, "GET", cookie)
+      ).json();
+      assert.equal(log.items.length, 1);
+      assert.equal(log.items[0].origin, "test");
+      assert.equal(log.items[0].usingKey, false);
+      assert.equal(log.items[0].error, "PROXY_REQUIRED");
+      assert.ok(log.items[0].finishedAt);
+      await db.mediaProvider.delete({ where: { id } });
+    },
+  );
+
+  await t.test(
     "old reports infer national zones locally and send only eligible domains to the chat API",
     async () => {
       const job = await generate("region-fixture", "google_api", 1);
@@ -2322,12 +2405,15 @@ export async function testCollector(
         apiKey: "fixture-media-key",
       });
       assert.equal(provider.status, 201);
-      assert.doesNotMatch(await provider.text(), /fixture-media-key/);
+      const providerJson = await provider.text();
+      assert.doesNotMatch(providerJson, /fixture-media-key/);
+      const { id: providerId } = JSON.parse(providerJson);
       const previousDispatcher = getGlobalDispatcher();
       const mock = new MockAgent();
       mock.disableNetConnect();
+      mock.enableNetConnect(new URL(base).host);
       let submitted: unknown;
-      mock
+      const simulatedReply = mock
         .get("https://chat.example.test")
         .intercept({ path: "/v1/chat/completions", method: "POST" })
         .reply(200, ({ body }) => {
@@ -2350,6 +2436,7 @@ export async function testCollector(
             ],
           };
         });
+      simulatedReply.times(2);
       setGlobalDispatcher(mock);
       const stopRegionality = startMediaRegionality(db, databaseUrl);
       try {
@@ -2362,12 +2449,42 @@ export async function testCollector(
             break;
           await delay(50);
         }
-        mock.assertNoPendingInterceptors();
         assert.deepEqual(submitted, [{ id: "1", domain: "new.example.org" }]);
         assert.equal(
           await db.mediaDomain.count({ where: { domain: "x.com" } }),
           0,
         );
+        await stopRegionality();
+        await db.mediaProvider.update({
+          where: { id: providerId },
+          data: { nextAt: new Date(0), enabled: false },
+        });
+        const test = await request(
+          admin + "/providers/" + providerId + "/test",
+          "POST",
+          cookie,
+        );
+        assert.equal(test.status, 200);
+        const result = await test.json();
+        assert.equal(result.ok, true);
+        assert.deepEqual(result.answer, { kind: "media", country: "BO" });
+        assert.deepEqual(submitted, [{ id: "1", domain: result.domain }]);
+        mock.assertNoPendingInterceptors();
+        const logs = await request(
+          admin + "/requests?provider=" + providerId,
+          "GET",
+          cookie,
+        );
+        assert.equal(logs.status, 200);
+        const body = await logs.text();
+        assert.doesNotMatch(body, /fixture-media-key|new\.example\.org/);
+        const { items } = JSON.parse(body);
+        assert.deepEqual(
+          items.map((row: { origin: string }) => row.origin),
+          ["test", "report"],
+        );
+        assert.equal(items[0].id, result.requestId);
+        assert.equal(items[0].error, null);
       } finally {
         await stopRegionality();
         setGlobalDispatcher(previousDispatcher);
