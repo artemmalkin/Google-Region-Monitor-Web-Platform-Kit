@@ -385,7 +385,7 @@ export function ReportPreview({
             {status?.mediaEnabled && (
               <>
                 <label>
-                  Страна СМИ
+                  Страна источника
                   <select
                     value={eligible ? country : ""}
                     onChange={(event) => {
@@ -398,7 +398,7 @@ export function ReportPreview({
                   </select>
                 </label>
                 <label>
-                  Фильтр по стране СМИ
+                  Фильтр по стране
                   <select
                     value={mediaFilter}
                     onChange={(event) => {
@@ -408,10 +408,10 @@ export function ReportPreview({
                   >
                     <option value="all">Все найденные</option>
                     <option value="country" disabled={!eligible}>
-                      Только СМИ выбранной страны
+                      Только ссылки выбранной страны
                     </option>
                     <option value="with_pending" disabled={!eligible}>
-                      СМИ выбранной страны и необработанные ссылки
+                      Ссылки выбранной страны и необработанные
                     </option>
                     <option value="pending">
                       Только необработанные ссылки

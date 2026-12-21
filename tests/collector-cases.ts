@@ -2285,6 +2285,9 @@ export async function testCollector(
             "https://pinterest.com.br/pin/1",
             "https://new.example.org/story",
             "https://news-fixture.com.br/story",
+            "https://municipality.example.org/story",
+            "https://association.example.org/story",
+            "https://news-fixture.example.net/story",
           ].map((url) => ({ url, sources: [] })),
         },
       });
@@ -2320,10 +2323,27 @@ export async function testCollector(
         ).status,
         400,
       );
-      async function filtered(mode: string, known?: string) {
+      for (const [domain, country, kind] of [
+        ["municipality.example.org", "BO", "other"],
+        ["association.example.org", "BO", "unknown"],
+        ["news-fixture.example.net", "UK", "media"],
+      ]) {
+        assert.equal(
+          (
+            await request(admin + "/cache/" + domain, "PUT", cookie, {
+              country,
+              kind,
+            })
+          ).status,
+          200,
+        );
+      }
+      async function filtered(mode: string, known?: string, country = "BO") {
         const response = await request(
           report +
-            "/preview?items=25&mediaCountry=BO&mediaFilter=" +
+            "/preview?items=25&mediaCountry=" +
+            country +
+            "&mediaFilter=" +
             mode +
             (known ? "&known=" + encodeURIComponent(known) : ""),
           "GET",
@@ -2333,11 +2353,21 @@ export async function testCollector(
         return await response.json();
       }
       const media = await filtered("country");
-      assert.equal(media.pageInfo.total, 1);
-      assert.deepEqual(media.content.entries[0].media, {
-        kind: "media",
-        country: "BO",
-      });
+      assert.equal(media.pageInfo.total, 3);
+      assert.deepEqual(
+        media.content.entries.map((entry: { media: unknown }) => entry.media),
+        [
+          { kind: "media", country: "BO" },
+          { kind: "other", country: "BO" },
+          { kind: "unknown", country: "BO" },
+        ],
+      );
+      assert.deepEqual(
+        (await filtered("country", undefined, "GB")).content.entries.map(
+          (entry: { url: string }) => entry.url,
+        ),
+        ["https://news-fixture.example.net/story"],
+      );
       assert.deepEqual(
         (await filtered("with_pending")).content.entries.map(
           (entry: { url: string }) => entry.url,
@@ -2346,9 +2376,11 @@ export async function testCollector(
           "https://www.bolivia.example.org/1",
           "https://new.example.org/story",
           "https://news-fixture.com.br/story",
+          "https://municipality.example.org/story",
+          "https://association.example.org/story",
         ],
       );
-      assert.equal((await filtered("all")).pageInfo.total, 5);
+      assert.equal((await filtered("all")).pageInfo.total, 8);
       assert.equal(
         (
           await request(admin + "/cache/bolivia.example.org", "PUT", cookie, {
@@ -2360,7 +2392,7 @@ export async function testCollector(
       );
       const changed = await filtered("country", media.cursor);
       assert.notEqual(changed.cursor, media.cursor);
-      assert.equal(changed.pageInfo.total, 0);
+      assert.equal(changed.pageInfo.total, 2);
       assert.ok(changed.content);
 
       assert.equal(
@@ -2517,7 +2549,11 @@ export async function testCollector(
         (await filtered("country")).content.entries.map(
           (entry: { url: string }) => entry.url,
         ),
-        ["https://new.example.org/story"],
+        [
+          "https://new.example.org/story",
+          "https://municipality.example.org/story",
+          "https://association.example.org/story",
+        ],
       );
     },
   );

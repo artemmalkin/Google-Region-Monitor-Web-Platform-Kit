@@ -75,6 +75,29 @@ export function articleRange(
 }
 export type ArticleRange = NonNullable<ReturnType<typeof articleRange>>;
 
+const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+const regionNames = new Intl.DisplayNames("ru", { type: "region" });
+const countryAliases = letters
+  .flatMap((first) => letters.map((second) => first + second))
+  .map((code) => ({ code, canonical: new Intl.Locale("und-" + code).region }))
+  .filter(
+    ({ code, canonical }) =>
+      canonical &&
+      code !== canonical &&
+      regionNames.of(code) === regionNames.of(canonical),
+  );
+
+function countryCodes(country: string) {
+  const canonical =
+    countryAliases.find(({ code }) => code === country)?.canonical ?? country;
+  return [
+    canonical,
+    ...countryAliases
+      .filter((alias) => alias.canonical === canonical)
+      .map(({ code }) => code),
+  ];
+}
+
 function matchesDomain(rules: string[]) {
   return Prisma.sql`EXISTS (
     SELECT 1 FROM unnest(ARRAY[${Prisma.join(rules)}]::text[]) AS listed(domain)
@@ -133,8 +156,10 @@ export async function reportPage(
   const excludedFilter = range.excludedDomains.length
     ? Prisma.sql`AND NOT ${matchesDomain(range.excludedDomains)}`
     : Prisma.empty;
-  const mediaMatch = Prisma.sql`(item.entry->'media'->>'kind' = 'media' AND
-    item.entry->'media'->>'country' = ${range.mediaCountry})`;
+  const mediaMatch = range.mediaCountry
+    ? Prisma.sql`(item.entry->'media'->>'kind' IS DISTINCT FROM 'social' AND
+      item.entry->'media'->>'country' IN (${Prisma.join(countryCodes(range.mediaCountry))}))`
+    : Prisma.sql`false`;
   const pending = Prisma.sql`(item.entry->'media' IS NULL)`;
   const mediaFilter =
     range.mediaFilter === "pending"
