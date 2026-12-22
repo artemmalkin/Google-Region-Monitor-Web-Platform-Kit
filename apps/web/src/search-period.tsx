@@ -1,5 +1,9 @@
 import { useState } from "react";
-import type { SearchDateRange } from "../../../packages/core/src/search-url";
+import {
+  yesterdayTodayPeriod,
+  yesterdayTodayRange,
+  type SearchDateRange,
+} from "../../../packages/core/src/search-url";
 
 const periods = {
   hour: "За час",
@@ -35,13 +39,41 @@ export function readPeriod(fields: FormData) {
 export function SearchPeriod({
   value = "day",
   dates,
+  scheduled = false,
+  timeZone,
+  onValue,
 }: {
   value?: string;
   dates?: SearchDateRange;
+  scheduled?: boolean;
+  timeZone?: string;
+  onValue?(value: { period: string; dateRange?: SearchDateRange }): void;
 }) {
   const [period, setPeriod] = useState(value);
-  const [from, setFrom] = useState(dates?.from ?? "");
-  const [to, setTo] = useState(dates?.to ?? "");
+  const [range, setRange] = useState(
+    () =>
+      dates ??
+      (value === "custom"
+        ? yesterdayTodayRange(new Date(), timeZone)
+        : undefined),
+  );
+
+  function choosePeriod(next: string) {
+    const dateRange =
+      next === "custom"
+        ? (range ?? yesterdayTodayRange(new Date(), timeZone))
+        : undefined;
+    setPeriod(next);
+    if (dateRange) setRange(dateRange);
+    onValue?.({ period: next, dateRange });
+  }
+
+  function changeDate(field: keyof SearchDateRange, date: string) {
+    if (!range) return;
+    const dateRange = { ...range, [field]: date };
+    setRange(dateRange);
+    onValue?.({ period, dateRange });
+  }
   return (
     <div className="search-period stack compact">
       <label>
@@ -50,16 +82,26 @@ export function SearchPeriod({
           name="period"
           aria-label="Период поиска"
           value={period}
-          onChange={(event) => setPeriod(event.target.value)}
+          onChange={(event) => choosePeriod(event.target.value)}
         >
           {Object.entries(periods).map(([key, label]) => (
             <option key={key} value={key}>
               {label}
             </option>
           ))}
+          {scheduled && (
+            <option value={yesterdayTodayPeriod}>
+              Вчера — сегодня (при каждом запуске)
+            </option>
+          )}
         </select>
       </label>
-      {period === "custom" && (
+      {scheduled && period === yesterdayTodayPeriod && (
+        <small className="muted">
+          Даты вычисляются при запуске по часовому поясу расписания.
+        </small>
+      )}
+      {period === "custom" && range && (
         <div className="field-grid search-dates">
           <label>
             Дата начала
@@ -67,9 +109,9 @@ export function SearchPeriod({
               name="dateFrom"
               type="date"
               required
-              value={from}
-              max={to || undefined}
-              onChange={(event) => setFrom(event.target.value)}
+              value={range.from}
+              max={range.to || undefined}
+              onChange={(event) => changeDate("from", event.target.value)}
             />
           </label>
           <label>
@@ -78,9 +120,9 @@ export function SearchPeriod({
               name="dateTo"
               type="date"
               required
-              value={to}
-              min={from || undefined}
-              onChange={(event) => setTo(event.target.value)}
+              value={range.to}
+              min={range.from || undefined}
+              onChange={(event) => changeDate("to", event.target.value)}
             />
           </label>
         </div>

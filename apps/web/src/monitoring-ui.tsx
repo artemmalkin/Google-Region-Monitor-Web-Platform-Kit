@@ -4,6 +4,7 @@ import {
   ResultLanguages,
 } from "./profile-choices";
 import {
+  yesterdayTodayRange,
   type GoogleSearchSettings,
   type SearchDateRange,
 } from "../../../packages/core/src/search-url";
@@ -75,8 +76,11 @@ export function launchForProfile(
   initial: LaunchDefaults | undefined,
   revision: number,
 ): LaunchDefaults | undefined {
-  if (!initial || initial.profileRevision === revision) return initial;
-  const { mode, period, dateRange, options } = initial;
+  if (!initial) return undefined;
+  const { mode, period, options } = initial;
+  const dateRange =
+    period === "custom" ? yesterdayTodayRange(new Date()) : undefined;
+  if (initial.profileRevision === revision) return { ...initial, dateRange };
   // Keep the search shape while picking profile settings from the published revision.
   return {
     mode,
@@ -153,7 +157,7 @@ export function ProfileMonitoring({
   function showLinks(event: FormEvent<HTMLFormElement>) {
     if (
       (event.target as HTMLElement).closest(
-        ".language-picker, .interface-language-picker",
+        ".language-picker, .interface-language-picker, .search-period",
       )
     )
       return;
@@ -297,7 +301,17 @@ export function ProfileMonitoring({
             : "Задание останется в очереди до включения сбора."}
         </p>
         <div className="field-grid">
-          <SearchPeriod value={initial?.period} dates={initial?.dateRange} />
+          <SearchPeriod
+            value={initial?.period}
+            dates={initial?.dateRange}
+            onValue={({ period, dateRange }) =>
+              setPreviewFields((previous) => ({
+                ...previous,
+                period,
+                dateRange,
+              }))
+            }
+          />
           <ResultLanguages
             value={start?.resultLanguageFilter ?? config.resultLangs}
             onValue={(resultLangs) =>

@@ -10,6 +10,10 @@ import {
   startTask,
 } from "../packages/core/src/tasks";
 import { scheduleDueProfiles } from "../packages/core/src/scheduler";
+import {
+  yesterdayTodayPeriod,
+  yesterdayTodayRange,
+} from "../packages/core/src/search-url";
 
 type Login = { email: string; password: string };
 type Submission = { taskId: string; deduplicated: boolean };
@@ -392,23 +396,29 @@ export async function testMonitoring(
         kind: "INTERVAL",
         intervalMins: 60,
         policy: "CUSTOM",
-        options: { mode: "combined" },
+        timezone: "Pacific/Kiritimati",
+        options: { mode: "combined", period: yesterdayTodayPeriod },
       };
+      const fixedDates = { from: "2026-12-01", to: "2026-12-04" };
       assert.equal(
         (await request("admin/schedules/global", "PUT", viewerCookie, body))
           .status,
         403,
       );
-      assert.equal(
-        (await request("admin/schedules/global", "PUT", rootCookie, body))
-          .status,
-        200,
-      );
+      const global = await response<{
+        settings: { period: string; dateRange?: unknown };
+      }>(await request("admin/schedules/global", "PUT", rootCookie, body), 200);
+      assert.equal(global.settings.period, yesterdayTodayPeriod);
+      assert.equal(global.settings.dateRange, undefined);
       assert.equal(
         (
           await request("admin/schedules/profiles/japan", "PUT", rootCookie, {
             ...body,
-            options: { mode: "2captcha_scrape" },
+            options: {
+              mode: "2captcha_scrape",
+              period: "custom",
+              dateRange: fixedDates,
+            },
           })
         ).status,
         200,
@@ -449,11 +459,19 @@ export async function testMonitoring(
         }),
         0,
       );
-      assert.equal(
-        await db.scheduleRun.count({
-          where: { scheduleId: "global", profileId: "india" },
-        }),
-        1,
+      const inherited = await db.scheduleRun.findFirstOrThrow({
+        where: { scheduleId: "global", profileId: "india" },
+        include: { task: true },
+      });
+      assert.equal(inherited.task?.type, "SCHEDULED_REPORT");
+      const requested = inherited.task?.requestConfig as {
+        period: string;
+        dateRange: unknown;
+      };
+      assert.equal(requested.period, "custom");
+      assert.deepEqual(
+        requested.dateRange,
+        yesterdayTodayRange(now, body.timezone),
       );
       assert.equal(
         await db.scheduleRun.count({ where: { profileId: "mexico" } }),
@@ -467,6 +485,10 @@ export async function testMonitoring(
       assert.equal(
         (run.task?.requestConfig as { mode: string }).mode,
         "2captcha_scrape",
+      );
+      assert.deepEqual(
+        (run.task?.requestConfig as { dateRange: unknown }).dateRange,
+        fixedDates,
       );
       const schedule = await db.profileSchedule.findUniqueOrThrow({
         where: { id: "profile:japan" },

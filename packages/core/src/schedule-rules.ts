@@ -1,17 +1,47 @@
 import { CronExpressionParser } from "cron-parser";
 import { z } from "zod";
-import { defaultGeneration, generationOptions } from "./generation";
+import {
+  defaultGeneration,
+  generationInput,
+  normalizedOptions,
+  searchPeriods,
+  validSearchPeriod,
+} from "./generation";
+import { yesterdayTodayPeriod, yesterdayTodayRange } from "./search-url";
 
 const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
 const date = z.iso.datetime({ offset: true });
 const windows = z.object({ start: clock, end: clock });
+export const scheduleOptions = generationInput
+  .extend({
+    period: z.enum([...searchPeriods, yesterdayTodayPeriod]).default("day"),
+  })
+  .refine(validSearchPeriod, { path: ["dateRange"] });
+
+export function scheduledGenerationOptions(
+  options: z.infer<typeof scheduleOptions>,
+  now: Date,
+  timeZone: string,
+) {
+  const { period, ...rest } = options;
+  return normalizedOptions(
+    period === yesterdayTodayPeriod
+      ? {
+          ...rest,
+          period: "custom",
+          dateRange: yesterdayTodayRange(now, timeZone),
+        }
+      : { ...rest, period },
+  );
+}
+
 const scheduleFields = {
   policy: z.enum(["CUSTOM", "DISABLED", "INHERIT"]),
   timezone: z.string().min(1).max(100).default("Europe/Amsterdam"),
   window: windows.nullable().default(null),
   activeFrom: date.nullable().default(null),
   activeUntil: date.nullable().default(null),
-  options: generationOptions.default(defaultGeneration),
+  options: scheduleOptions.default(defaultGeneration),
 };
 
 function cronValid(value: string) {

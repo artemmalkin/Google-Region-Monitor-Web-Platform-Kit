@@ -490,6 +490,8 @@ function ScheduleForm({
             <SearchPeriod
               value={schedule?.settings.period}
               dates={schedule?.settings.dateRange}
+              scheduled
+              timeZone={zone}
             />
             <div className="field-grid">
               <label>

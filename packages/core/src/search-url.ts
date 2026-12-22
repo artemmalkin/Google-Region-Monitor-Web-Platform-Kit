@@ -1,5 +1,28 @@
 export type SearchDateRange = { from: string; to: string };
 
+export const yesterdayTodayPeriod = "yesterday_today";
+
+export function yesterdayTodayRange(
+  now: Date,
+  timeZone?: string,
+): SearchDateRange {
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone,
+    calendar: "gregory",
+    numberingSystem: "latn",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const { year, month, day } = Object.fromEntries(
+    parts.map(({ type, value }) => [type, value]),
+  );
+  const today = `${year.padStart(4, "0")}-${month}-${day}`;
+  const yesterday = new Date(today + "T00:00:00Z");
+  yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+  return { from: yesterday.toISOString().slice(0, 10), to: today };
+}
+
 export const google = "https://www.google.com";
 const periods = {
   hour: "h",

@@ -192,6 +192,36 @@ test("schedule choices round-trip common rules and preserve advanced cron", asyn
   );
 });
 
+test("relative schedule dates follow the local calendar across daylight saving and year boundaries", async () => {
+  const { scheduleOptions, scheduledGenerationOptions } =
+    await import("../packages/core/src/schedule-rules.js");
+  const { yesterdayTodayPeriod, yesterdayTodayRange } =
+    await import("../packages/core/src/search-url.js");
+  const options = scheduleOptions.parse({ period: yesterdayTodayPeriod });
+  const first = scheduledGenerationOptions(
+    options,
+    new Date("2026-03-09T04:10:00Z"),
+    "America/New_York",
+  );
+  const second = scheduledGenerationOptions(
+    options,
+    new Date("2026-03-10T04:10:00Z"),
+    "America/New_York",
+  );
+  assert.equal(first.period, "custom");
+  assert.deepEqual(first.dateRange, { from: "2026-03-08", to: "2026-03-09" });
+  assert.deepEqual(second.dateRange, { from: "2026-03-09", to: "2026-03-10" });
+  assert.deepEqual(
+    yesterdayTodayRange(new Date("2026-12-31T15:10:00Z"), "Asia/Tokyo"),
+    { from: "2026-12-31", to: "2027-01-01" },
+  );
+  assert.equal(
+    scheduleOptions.safeParse({ ...options, dateRange: first.dateRange })
+      .success,
+    false,
+  );
+});
+
 test("generation options normalize equivalent selections and preserve profile filters", async () => {
   const { generationOptions, normalizedOptions, prepareGeneration } =
     await import("../packages/core/src/generation.js");

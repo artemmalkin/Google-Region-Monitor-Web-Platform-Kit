@@ -1,11 +1,12 @@
 import type { PrismaClient } from "@prisma/client";
 import { profileLock } from "./access";
+import { GenerationError } from "./generation";
 import {
-  generationOptions,
-  GenerationError,
-  normalizedOptions,
-} from "./generation";
-import { nextSchedule, scheduleWindow } from "./schedule-rules";
+  nextSchedule,
+  scheduledGenerationOptions,
+  scheduleOptions,
+  scheduleWindow,
+} from "./schedule-rules";
 import { enqueueProfile, taskLock } from "./tasks";
 
 export const globalScheduleId = "global";
@@ -37,7 +38,7 @@ export async function scheduleDueProfiles(db: PrismaClient, now = new Date()) {
         const scheduledAt = schedule.nextRunAt;
         if (!scheduledAt) continue;
         const nextRunAt = nextSchedule(schedule, now, scheduledAt);
-        const options = generationOptions.safeParse(schedule.settings);
+        const options = scheduleOptions.safeParse(schedule.settings);
         const profiles = await tx.profile.findMany({
           where: schedule.profileId
             ? { id: schedule.profileId, isActive: true }
@@ -62,7 +63,11 @@ export async function scheduleDueProfiles(db: PrismaClient, now = new Date()) {
           inWindow &&
           (!schedule.activeUntil || now < schedule.activeUntil)
         ) {
-          const requested = normalizedOptions(options.data);
+          const requested = scheduledGenerationOptions(
+            options.data,
+            now,
+            schedule.timezone,
+          );
           for (const profile of profiles) {
             const slot = {
               scheduleId: schedule.id,

@@ -7,6 +7,15 @@ export const collectionModes = [
   "combined",
 ] as const;
 export const apiTypes = ["web", "news", "web_news", "ai_mode"] as const;
+export const searchPeriods = [
+  "hour",
+  "day",
+  "week",
+  "month",
+  "year",
+  "all",
+  "custom",
+] as const;
 
 const language = z
   .string()
@@ -32,9 +41,7 @@ export const generationInput = z.strictObject({
   mode: z.enum(collectionModes).default("google_api"),
   searchType: z.enum(apiTypes).default("web"),
   withAi: z.boolean().default(false),
-  period: z
-    .enum(["hour", "day", "week", "month", "year", "all", "custom"])
-    .default("day"),
+  period: z.enum(searchPeriods).default("day"),
   dateRange: searchDatesSchema.optional(),
   maxPages: z.number().int().min(1).max(10).default(1),
   groupIds: z.array(z.string().min(1).max(100)).max(100).default([]),

@@ -42,6 +42,7 @@ import {
 import {
   nextSchedule,
   scheduleBody,
+  scheduledGenerationOptions,
 } from "../../../packages/core/src/schedule-rules";
 import {
   globalScheduleId,
@@ -1258,9 +1259,11 @@ export class MonitoringService {
         activeFrom: body.activeFrom ? new Date(body.activeFrom) : null,
         activeUntil: body.activeUntil ? new Date(body.activeUntil) : null,
       };
-      if (body.policy === "CUSTOM")
-        this.checkProvider(normalizedOptions(body.options));
       const now = new Date();
+      if (body.policy === "CUSTOM")
+        this.checkProvider(
+          scheduledGenerationOptions(body.options, now, body.timezone),
+        );
       const nextRunAt =
         body.policy === "CUSTOM" ? nextSchedule(rule, now) : null;
       if (body.policy === "CUSTOM" && !nextRunAt)
