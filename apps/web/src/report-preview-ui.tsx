@@ -50,7 +50,12 @@ type Preview = {
     mediaError?: string | null;
   };
   content?: {
-    summary?: { links: number; unresolved: number; pages: number };
+    summary?: {
+      links: number;
+      unresolved: number;
+      pages: number;
+      rssLinks?: number;
+    };
     queries?: { text: string; url?: string; groupId?: string | null }[];
     period?: string;
     dateRange?: SearchDateRange;
@@ -78,6 +83,7 @@ type Preview = {
       display: string;
       url: string | null;
       redirectUrl?: string;
+      publishedAt?: string;
       media?: { kind: string; country: string | null };
       sources: { source: string; queryIndex: number; page: number }[];
     }[];
@@ -89,6 +95,7 @@ const labels: Record<string, string> = {
   news: "Новости",
   ai_mode: "AI Mode",
   scrape: "Scrape",
+  rss: "RSS",
 };
 
 function articleUrl(value?: string | null) {
@@ -375,8 +382,11 @@ export function ReportPreview({
       {report?.content?.summary && (
         <p>
           Страниц {report.content.summary.pages} · Ссылок{" "}
-          {report.content.summary.links} · Без конечного адреса{" "}
-          {report.content.summary.unresolved}
+          {report.content.summary.links}
+          {report.content.summary.rssLinks
+            ? ` · Из RSS ${report.content.summary.rssLinks}`
+            : ""}{" "}
+          · Без конечного адреса {report.content.summary.unresolved}
         </p>
       )}
       {science && (
@@ -677,13 +687,16 @@ export function ReportPreview({
                         " · Страна не определена"}
                     </small>
                   ) : null}
+                  {entry.publishedAt && (
+                    <small>Публикация · {dateLabel(entry.publishedAt)}</small>
+                  )}
                   {entry.snippet && <span>{entry.snippet}</span>}
                   <small>
                     {entry.sources
                       .map((row) =>
                         [
                           labels[row.source] ?? row.source,
-                          "стр. " + row.page,
+                          row.source === "rss" ? "" : "стр. " + row.page,
                           report.content?.queries?.[row.queryIndex]?.text,
                         ]
                           .filter(Boolean)

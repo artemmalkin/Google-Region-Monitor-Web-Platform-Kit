@@ -47,6 +47,7 @@ import { AccountSecurity, AccountSecurityController } from "./account";
 import { SessionGuard, Sessions } from "./session";
 import { MonitoringController, MonitoringService } from "./monitoring";
 import { MediaRegionalityController } from "./media-regionality";
+import { RssController } from "./rss";
 import {
   ApiTokensController,
   ExternalController,
@@ -69,6 +70,7 @@ import {
     AccountSecurityController,
     MonitoringController,
     MediaRegionalityController,
+    RssController,
     ApiTokensController,
     ExternalController,
     UsageController,

@@ -732,6 +732,7 @@ model MediaRequestLog {
 
 model MediaDomain {
   domain    String    @id
+  rss       RssFeed?
   country   String?   @db.Char(2)
   kind      String
   updatedAt DateTime  @updatedAt @db.Timestamptz(3)
@@ -750,4 +751,51 @@ model MediaDomainClaim {
 
   @@index([lease])
   @@index([expiresAt])
+}
+
+model RssSettings {
+  id            String  @id
+  enabled       Boolean @default(true)
+  intervalMins  Int     @default(60)
+  retentionDays Int     @default(3)
+  timezone      String  @default("UTC")
+}
+
+model RssFeed {
+  domain           String       @id
+  source           MediaDomain  @relation(fields: [domain], references: [domain], onDelete: Cascade)
+  url              String?
+  manual           Boolean      @default(false)
+  enabled          Boolean      @default(true)
+  nextAt           DateTime     @default(now()) @db.Timestamptz(3)
+  checkedAt        DateTime?    @db.Timestamptz(3)
+  successAt        DateTime?    @db.Timestamptz(3)
+  lastError        String?
+  failures         Int          @default(0)
+  lease            String?      @db.Uuid
+  etag             String?
+  lastModified     String?
+  undatedFirstSeen Json         @default("{}")
+  articles         RssArticle[]
+
+  @@index([enabled, nextAt])
+}
+
+model RssArticle {
+  domain        String
+  key           String   @db.Char(64)
+  feed          RssFeed  @relation(fields: [domain], references: [domain], onDelete: Cascade)
+  url           String
+  title         String
+  description   String
+  publishedAt   DateTime @db.Timestamptz(3)
+
+  @@id([domain, key])
+  @@index([publishedAt])
+  @@index([domain, publishedAt])
+}
+
+model RssCountry {
+  country String  @id @db.Char(2)
+  enabled Boolean
 }

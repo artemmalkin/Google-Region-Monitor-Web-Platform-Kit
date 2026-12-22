@@ -19,6 +19,7 @@
 - [Редактирование профиля, расписания и даты поиска](deployment/11_PROFILE_AND_SCHEDULE_RU.md)
 - [Удаление профилей, ручная проверка и уведомления](deployment/12_REPORT_CONTROLS_RU.md)
 - [Определение страны СМИ, Proxy Master и чат-провайдеры](deployment/13_MEDIA_REGIONALITY_RU.md)
+- [RSS-ленты СМИ и статьи в отчётах](deployment/14_RSS_RU.md)
 
 ## Запуск на Windows и Linux
 

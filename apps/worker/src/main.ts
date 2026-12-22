@@ -52,6 +52,7 @@ import {
 import { twoCaptchaProvider } from "../../../packages/core/src/collection/provider";
 import { startDailyMail } from "./daily-mail";
 import { startMediaRegionality } from "./media-regionality";
+import { startRss } from "./rss";
 
 async function main() {
   const config = readWorkerConfig();
@@ -294,6 +295,7 @@ async function main() {
   const gotoTimer = setInterval(tickGoto, 10_000);
   tickGoto();
   const stopDailyMail = startDailyMail(database, config.DATABASE_URL);
+  const stopRss = startRss(database);
   const stopMediaRegionality = startMediaRegionality(
     database,
     config.DATABASE_URL,
@@ -340,6 +342,7 @@ async function main() {
       collectionWorker?.close(),
       stopDailyMail?.(),
       stopMediaRegionality(),
+      stopRss(),
     ])
       .then(() => Promise.all([queue.close(), working, gotoWork]))
       .then(() => dispatchQueue.close())

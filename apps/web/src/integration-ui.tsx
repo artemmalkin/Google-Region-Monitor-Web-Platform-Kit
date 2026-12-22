@@ -1,6 +1,7 @@
 import { Pagination, type Page } from "./pagination";
 import { ProviderPanel } from "./provider-ui";
 import { MediaRegionalitySettings } from "./media-regionality-ui";
+import { RssPanel } from "./rss-ui";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
 import { ErrorNotice, useAction } from "./security-ui";
@@ -138,7 +139,10 @@ export function Integration({ permissions }: { permissions: string[] }) {
         canEdit={permissions.includes("admin.settings.manage")}
       />
       {permissions.includes("admin.settings.manage") && (
-        <MediaRegionalitySettings />
+        <>
+          <MediaRegionalitySettings />
+          <RssPanel />
+        </>
       )}
       <ErrorNotice>{loadError || action.error}</ErrorNotice>
       <section className="panel stack">

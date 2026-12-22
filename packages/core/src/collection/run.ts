@@ -4,6 +4,7 @@ import type { CollectionProvider } from "./provider";
 import { collectionPlan, collectionRequest, operationSchema } from "./plan";
 import { collectionResultSchema, object, parseProviderResult } from "./results";
 import { compileReport, renderReport } from "./report";
+import { collectRssReportItems } from "../rss/search";
 import {
   claimCollection,
   collectionTransaction,
@@ -244,6 +245,15 @@ export function createCollectionProcessor(
               select: { spec: true, result: true, errorCode: true },
             });
             const profileName = object(task.revision.configJson).name;
+            const generatedAt = new Date();
+            const rss = await collectRssReportItems(
+              db,
+              config,
+              generatedAt,
+            ).catch(() => {
+              console.error("Could not read the RSS cache for the report.");
+              return [];
+            });
             const compiled = compileReport(
               typeof profileName === "string" ? profileName : task.profileId,
               config,
@@ -254,12 +264,17 @@ export function createCollectionProcessor(
                   : null,
                 errorCode: row.errorCode,
               })),
-              new Date(),
+              generatedAt,
               settings.secret,
+              rss,
             );
-            if (unknown && !compiled.summary.pages) {
+            if (
+              unknown &&
+              !compiled.summary.pages &&
+              !compiled.summary.rssLinks
+            ) {
               await finishCollection(db, claim, { kind: "unknown" });
-            } else if (!compiled.summary.pages) {
+            } else if (!compiled.summary.pages && !compiled.summary.rssLinks) {
               await finishCollection(db, claim, {
                 kind: "failure",
                 error: authFailure
@@ -271,7 +286,9 @@ export function createCollectionProcessor(
             } else {
               await finishCollection(db, claim, {
                 kind:
-                  unknown || compiled.summary.diagnostics
+                  unknown ||
+                  !compiled.summary.pages ||
+                  compiled.summary.diagnostics
                     ? "partial"
                     : "success",
                 content: compiled.content,

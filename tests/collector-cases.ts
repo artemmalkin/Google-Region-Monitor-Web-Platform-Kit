@@ -1,3 +1,4 @@
+import { refreshRss } from "../packages/core/src/rss/refresh";
 import { randomToken, tokenHash } from "../packages/core/src/identity";
 import { finishTask, startTask } from "../packages/core/src/tasks";
 import assert from "node:assert/strict";
@@ -850,6 +851,221 @@ export async function testCollector(
           200,
         );
       }
+    },
+  );
+
+  await t.test(
+    "RSS respects country controls, discovers a public feed and merges its matching articles into reports",
+    async () => {
+      const feedDomain = "rss-case.example.org";
+      const address = "https://rss-case.example.org/feed.xml";
+      const articleUrl = "https://rss-case.example.org/saved";
+      const undatedUrl = "https://rss-case.example.org/undated";
+      const route = "admin/rss";
+      await db.mediaDomain.create({
+        data: { domain: feedDomain, country: "BO", kind: "media" },
+      });
+      const state = await (await request(route, "GET", cookie)).json();
+      assert.equal(state.settings.intervalMins, 60);
+      assert.equal(state.settings.retentionDays, 3);
+      assert.equal(
+        state.countries.find((row: { country: string }) => row.country === "BO")
+          ?.enabled,
+        true,
+      );
+      assert.equal((await request(route, "GET")).status, 401);
+      assert.equal(
+        (
+          await request(route + "/countries/BO", "PUT", cookie, {
+            enabled: false,
+          })
+        ).status,
+        200,
+      );
+      let lookedUp = false;
+      const recent = new Date(Date.now() - 10 * 60_000).toISOString();
+      const old = new Date(Date.now() - 10 * 86_400_000).toISOString();
+      let undatedDate = "";
+      let notModified = false;
+      const fetchFixture = async (url: string) => {
+        if (url.startsWith("https://" + feedDomain)) lookedUp = true;
+        const body =
+          url === address
+            ? `<rss><channel><item><title>Rosatom · artículo</title><link>${articleUrl}</link><description>Anotación RSS</description><pubDate>${recent}</pubDate></item><item><title>Rosatom · sin fecha</title><link>${undatedUrl}</link><pubDate>${undatedDate}</pubDate></item><item><title>Rosatom · anterior</title><link>https://${feedDomain}/old</link><pubDate>${old}</pubDate></item><item><title>Otro artículo</title><link>https://${feedDomain}/other</link><pubDate>${recent}</pubDate></item></channel></rss>`
+            : `<!doctype html><link rel="alternate" type="application/rss+xml" href="${address}">`;
+        return {
+          url,
+          body,
+          status: notModified ? 304 : 200,
+          links: "",
+          etag: null,
+          lastModified: null,
+          retryAt: null,
+        };
+      };
+      await refreshRss(db, new AbortController().signal, fetchFixture);
+      assert.equal(lookedUp, false);
+      assert.equal(
+        (
+          await request(route + "/countries/BO", "PUT", cookie, {
+            enabled: null,
+          })
+        ).status,
+        200,
+      );
+      const scan = () =>
+        refreshRss(db, new AbortController().signal, fetchFixture);
+      await scan();
+      const storedFeed = await db.rssFeed.findUniqueOrThrow({
+        where: { domain: feedDomain },
+      });
+      assert.equal(storedFeed.url, address);
+      assert.equal(
+        await db.rssArticle.count({ where: { domain: feedDomain } }),
+        3,
+      );
+      const undated = await db.rssArticle.findFirstOrThrow({
+        where: { domain: feedDomain, url: undatedUrl },
+      });
+      assert.deepEqual(undated.publishedAt, storedFeed.successAt);
+      assert.equal(
+        (
+          await request(route + "/feeds/" + feedDomain, "PUT", cookie, {
+            enabled: true,
+            url: address,
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        (await db.rssFeed.findUniqueOrThrow({ where: { domain: feedDomain } }))
+          .manual,
+        true,
+      );
+      await scan();
+      const undatedId = { domain: feedDomain, key: undated.key };
+      assert.deepEqual(
+        (
+          await db.rssArticle.findUniqueOrThrow({
+            where: { domain_key: undatedId },
+          })
+        ).publishedAt,
+        undated.publishedAt,
+      );
+
+      const submitted = await request(
+        path + "/search",
+        "POST",
+        cookie,
+        {
+          query: 'Rosatom OR "energía nuclear"',
+          overrides: { region: "BO" },
+        },
+        "rss-report-fixture",
+      );
+      assert.equal(submitted.status, 202);
+      const { taskId } = (await submitted.json()) as { taskId: string };
+      await createCollectionProcessor(
+        db,
+        {
+          submit: async () => ({
+            kind: "accepted",
+            reference: "rss-provider-fixture",
+            result: searchPages(1),
+          }),
+          poll: async () => {
+            throw new Error("unexpected poll");
+          },
+        },
+        settings,
+      )({ taskId, attempt: 1 });
+      const report = await db.reportVersion.findUniqueOrThrow({
+        where: { taskId },
+      });
+      const saved = report.content as {
+        entries: {
+          url: string;
+          snippet: string;
+          sources: { source: string }[];
+        }[];
+      };
+      assert.equal(saved.entries.length, 3);
+      assert.deepEqual(
+        saved.entries.find(({ url }) => url === articleUrl)?.sources,
+        [{ source: "rss", page: 0, queryIndex: 0 }],
+      );
+      assert.equal(
+        saved.entries.find(({ url }) => url === articleUrl)?.snippet,
+        "Anotación RSS",
+      );
+      assert.deepEqual(
+        saved.entries.find(({ url }) => url === undatedUrl)?.sources,
+        [{ source: "rss", page: 0, queryIndex: 0 }],
+      );
+      assert.match(report.html ?? "", /Из RSS 2/);
+
+      const forceScan = async () => {
+        await db.rssFeed.update({
+          where: { domain: feedDomain },
+          data: { nextAt: new Date(0) },
+        });
+        await scan();
+      };
+      await db.rssFeed.update({
+        where: { domain: feedDomain },
+        data: { undatedFirstSeen: { [undated.key]: Date.parse(old) } },
+      });
+      await db.rssArticle.update({
+        where: { domain_key: undatedId },
+        data: { publishedAt: new Date(old) },
+      });
+      notModified = true;
+      await forceScan();
+      notModified = false;
+      await forceScan();
+      assert.equal(
+        await db.rssArticle.findUnique({ where: { domain_key: undatedId } }),
+        null,
+      );
+      undatedDate = recent;
+      await forceScan();
+      assert.deepEqual(
+        (
+          await db.rssArticle.findUniqueOrThrow({
+            where: { domain_key: undatedId },
+          })
+        ).publishedAt,
+        new Date(recent),
+      );
+      undatedDate = old;
+      await forceScan();
+      assert.equal(
+        await db.rssArticle.findUnique({ where: { domain_key: undatedId } }),
+        null,
+      );
+      await db.rssArticle.create({
+        data: {
+          domain: feedDomain,
+          key: "0".repeat(64),
+          title: "old",
+          url: `https://${feedDomain}/expired`,
+          description: "",
+          publishedAt: new Date(old),
+        },
+      });
+      await db.rssSettings.upsert({
+        where: { id: "rss" },
+        create: { id: "rss", enabled: false },
+        update: { enabled: false },
+      });
+      await refreshRss(db, new AbortController().signal, async () => {
+        throw new Error("RSS disabled");
+      });
+      assert.equal(
+        await db.rssArticle.count({ where: { domain: feedDomain } }),
+        2,
+      );
+      await db.mediaDomain.delete({ where: { domain: feedDomain } });
     },
   );
 

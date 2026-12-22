@@ -1,0 +1,105 @@
+import { z } from "zod";
+import { publicLink } from "../collection/links";
+
+export const rssSettingsId = "rss";
+export const defaultRssSettings = {
+  enabled: true,
+  intervalMins: 60,
+  retentionDays: 3,
+  timezone: "UTC",
+};
+
+export const rssSettingsInput = z.strictObject({
+  enabled: z.boolean(),
+  intervalMins: z.int().min(5).max(10080),
+  retentionDays: z.int().min(1).max(365),
+  timezone: z
+    .string()
+    .min(1)
+    .max(100)
+    .refine((value) => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: value });
+        return !/^[+-]/.test(value);
+      } catch {
+        return false;
+      }
+    }),
+});
+export const rssFeedInput = z.strictObject({
+  enabled: z.boolean(),
+  url: z
+    .string()
+    .trim()
+    .max(4096)
+    .refine((url) => !url || Boolean(publicLink(url))),
+});
+
+const dayMs = 86_400_000;
+
+function localFormatter(timeZone: string) {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone,
+    calendar: "gregory",
+    numberingSystem: "latn",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+}
+
+function calendarOffset(day: string, days: number) {
+  return new Date(Date.parse(day + "T00:00:00Z") + days * dayMs)
+    .toISOString()
+    .slice(0, 10);
+}
+
+// Find the first instant of the local date, including zones that skip midnight.
+function localStart(formatter: Intl.DateTimeFormat, day: string) {
+  const utc = Date.parse(day + "T00:00:00Z");
+  let lo = utc - 2 * dayMs;
+  let hi = utc + 2 * dayMs;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (formatter.format(mid) < day) lo = mid + 1;
+    else hi = mid;
+  }
+  return new Date(lo);
+}
+
+export function rssRetentionStart(now: Date, days: number, timeZone: string) {
+  const local = localFormatter(timeZone);
+  return localStart(local, calendarOffset(local.format(now), 1 - days));
+}
+
+export function rssSearchWindow(
+  period: string,
+  dateRange: { from: string; to: string } | undefined,
+  now: Date,
+  timeZone: string,
+) {
+  if (period === "custom" && dateRange) {
+    const local = localFormatter(timeZone);
+    return {
+      gte: localStart(local, dateRange.from),
+      lt: localStart(local, calendarOffset(dateRange.to, 1)),
+      lte: now,
+    };
+  }
+  const hours: Record<string, number> = {
+    hour: 1,
+    day: 24,
+    week: 168,
+    month: 720,
+    year: 8760,
+  };
+  const age = hours[period];
+  return {
+    ...(age && { gte: new Date(now.getTime() - age * 3_600_000) }),
+    lte: now,
+  };
+}
+
+export const rssCountryInput = z.strictObject({
+  enabled: z.boolean().nullable(),
+});
