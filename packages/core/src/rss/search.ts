@@ -1,97 +1,13 @@
 import type { PrismaClient } from "@prisma/client";
-import type { CollectionRequest } from "../collection/plan";
+import type { ReportCollectionRequest } from "../collection/plan";
+import { articleSearchText } from "./keywords";
+import { compileRssQuery } from "./query";
 import {
   defaultRssSettings,
   rssRetentionStart,
   rssSearchWindow,
   rssSettingsId,
 } from "./settings";
-
-const segmenter = new Intl.Segmenter("und", { granularity: "word" });
-function words(value: string) {
-  const normalized = value.normalize("NFC").toLowerCase();
-  return [...segmenter.segment(normalized)]
-    .filter(({ isWordLike }) => isWordLike)
-    .map(({ segment }) => segment);
-}
-
-type SearchText = { title: string; all: string; host: string };
-type Rule = (text: SearchText) => boolean;
-
-function term(value: string): Rule | undefined {
-  const excluded = value.startsWith("-");
-  const raw = excluded ? value.slice(1) : value;
-  const operator = raw.match(/^([a-z]+):(.+)$/is);
-  let check: Rule;
-  if (operator?.[1].toLowerCase() === "site") {
-    const host = operator[2]
-      .replace(/^"|"$/g, "")
-      .replace(/^https?:\/\//i, "")
-      .replace(/^\*?\./, "")
-      .split(/[/:?#]/)[0]
-      .toLowerCase();
-    if (!host) return undefined;
-    check = (text) => text.host === host || text.host.endsWith("." + host);
-  } else {
-    const scope = operator?.[1].toLowerCase();
-    if (
-      scope &&
-      !["intitle", "allintitle", "intext", "allintext"].includes(scope)
-    )
-      return undefined;
-    const keywords = words(operator?.[2] ?? raw);
-    if (!keywords.length) return undefined;
-    const column = scope?.endsWith("title") ? "title" : "all";
-    const phrases = raw.includes('"') ? [keywords.join(" ")] : keywords;
-    check = (text) =>
-      phrases.every((phrase) => text[column].includes(" " + phrase + " "));
-  }
-  return excluded ? (text) => !check(text) : check;
-}
-
-export function rssQuery(query: string) {
-  const tokens = query.match(/-?(?:[a-z]+:)?"[^"]*"|[^\s()"|]+|[()|]/giu) ?? [];
-  let offset = 0;
-  let keywords = 0;
-  function alternatives(depth: number): Rule | undefined {
-    const groups: Rule[][] = [[]];
-    while (offset < tokens.length) {
-      const token = tokens[offset++];
-      if (token === ")" && depth) break;
-      if (token === "OR" || token === "|") {
-        groups.push([]);
-        continue;
-      }
-      if (token === "AND" || token === ")") continue;
-      if (token === "(" && depth >= 20) continue;
-      const rule = token === "(" ? alternatives(depth + 1) : term(token);
-      if (rule) {
-        if (token !== "(" && !token.startsWith("-") && !/^site:/i.test(token))
-          keywords++;
-        groups.at(-1)?.push(rule);
-      }
-    }
-    const valid = groups.filter((group) => group.length > 0);
-    return valid.length
-      ? (text) => valid.some((group) => group.every((rule) => rule(text)))
-      : undefined;
-  }
-  const match = alternatives(0);
-  return match && keywords ? match : () => false;
-}
-
-export function articleSearchText(article: {
-  title: string;
-  description: string;
-  url: string;
-}): SearchText {
-  const title = " " + words(article.title).join(" ") + " ";
-  return {
-    title,
-    all: title + "| " + words(article.description).join(" ") + " ",
-    host: new URL(article.url).hostname.replace(/\.$/, ""),
-  };
-}
 
 export type RssReportItem = {
   title: string;
@@ -104,7 +20,7 @@ export type RssReportItem = {
 
 export async function collectRssReportItems(
   db: PrismaClient,
-  config: CollectionRequest,
+  config: ReportCollectionRequest,
   now: Date,
 ): Promise<RssReportItem[]> {
   const country = config.region.trim().toUpperCase();
@@ -131,8 +47,11 @@ export async function collectRssReportItems(
       gte: window.gte && window.gte > retained ? window.gte : retained,
     },
   };
-  const queries = config.queries.map(({ text }) => rssQuery(text));
-  const results: RssReportItem[] = [];
+  const queries = [
+    ...config.queries.map(({ text }) => text),
+    ...(config.rssKeywords ?? []),
+  ].map((text) => compileRssQuery(text, config));
+  const results: { item: RssReportItem; score: number }[] = [];
   let cursor: { domain: string; key: string } | undefined;
   for (;;) {
     const page = await db.rssArticle.findMany({
@@ -151,15 +70,22 @@ export async function collectRssReportItems(
     });
     for (const { title, description, url, publishedAt } of page) {
       const article = { title, description, url, publishedAt };
-      const searchable = articleSearchText(article);
-      const queryIndexes = queries.flatMap((match, index) =>
-        match(searchable) ? [index] : [],
-      );
+      const searchable = articleSearchText(article, config);
+      const queryIndexes: number[] = [];
+      let score = 0;
+      for (const [index, match] of queries.entries()) {
+        const relevance = match(searchable);
+        if (relevance > 0) {
+          queryIndexes.push(index);
+          score = Math.max(score, relevance);
+        }
+      }
       if (queryIndexes.length)
-        results.push({ ...article, country, queryIndexes });
+        results.push({ item: { ...article, country, queryIndexes }, score });
     }
     const last = page.at(-1);
-    if (!last || page.length < 500) return results;
+    if (!last || page.length < 500)
+      return results.sort((a, b) => b.score - a.score).map(({ item }) => item);
     cursor = { domain: last.domain, key: last.key };
   }
 }

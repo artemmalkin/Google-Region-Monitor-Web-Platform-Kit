@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { publicLink } from "../collection/links";
 
+export const rssKeywordsInput = z
+  .array(z.string().trim().min(1).max(2048))
+  .max(100);
+
 export const rssSettingsId = "rss";
 export const defaultRssSettings = {
   enabled: true,

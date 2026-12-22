@@ -105,8 +105,10 @@ test("calendar dates reach each provider request and the report search link", ()
   const report = compileReport("Профиль", request, [], new Date());
   assert.deepEqual(report.content.dateRange, dateRange);
   assert.match(renderReport(report.content), /2024-02-29 — 2024-03-03/);
+  const savedQuery = report.content.queries[0];
+  assert.ok("url" in savedQuery);
   assert.equal(
-    new URL(report.content.queries[0].url).searchParams.get("tbs"),
+    new URL(savedQuery.url).searchParams.get("tbs"),
     "cdr:1,cd_min:2/29/2024,cd_max:3/3/2024",
   );
   assert.equal(

@@ -5,6 +5,8 @@ import { collectionPlan, collectionRequest, operationSchema } from "./plan";
 import { collectionResultSchema, object, parseProviderResult } from "./results";
 import { compileReport, renderReport } from "./report";
 import { collectRssReportItems } from "../rss/search";
+import { rssKeywordsInput } from "../rss/settings";
+import { personalReportTypes } from "../tasks";
 import {
   claimCollection,
   collectionTransaction,
@@ -244,19 +246,29 @@ export function createCollectionProcessor(
               orderBy: { position: "asc" },
               select: { spec: true, result: true, errorCode: true },
             });
-            const profileName = object(task.revision.configJson).name;
+            const profile = object(task.revision.configJson);
             const generatedAt = new Date();
+            const addedKeywords = personalReportTypes.includes(task.type)
+              ? []
+              : (rssKeywordsInput.safeParse(profile.rssKeywords).data ?? []);
+            const originals = new Set(
+              config.queries.map(({ text }) => text.trim()),
+            );
+            const rssKeywords = [...new Set(addedKeywords)].filter(
+              (text) => !originals.has(text),
+            );
+            const reportConfig = { ...config, rssKeywords };
             const rss = await collectRssReportItems(
               db,
-              config,
+              reportConfig,
               generatedAt,
             ).catch(() => {
               console.error("Could not read the RSS cache for the report.");
               return [];
             });
             const compiled = compileReport(
-              typeof profileName === "string" ? profileName : task.profileId,
-              config,
+              typeof profile.name === "string" ? profile.name : task.profileId,
+              reportConfig,
               collected.map((row) => ({
                 operation: operationSchema.parse(row.spec),
                 result: row.result

@@ -160,6 +160,7 @@ function ConfigForm({
           : directQueries,
       queryGroups:
         config?.queryGroups || nextGroups.length ? nextGroups : undefined,
+      rssKeywords: [...new Set(split(fields.get("rssKeywords")))],
       allowedDomains: split(fields.get("allowedDomains")),
       excludedDomains: split(fields.get("excludedDomains")),
     };
@@ -301,6 +302,19 @@ function ConfigForm({
           initial={config?.queries?.join("\n") ?? ""}
         />
       </details>
+      <label>
+        Ключевые слова для RSS-лент
+        <textarea
+          name="rssKeywords"
+          rows={4}
+          defaultValue={config?.rssKeywords?.join("\n")}
+          aria-describedby="profile-rss-keywords-help"
+        />
+        <small id="profile-rss-keywords-help" className="muted">
+          До 100 строк, одна тема или запрос на строку. Используются при сборе
+          RSS для общего отчёта.
+        </small>
+      </label>
       <ErrorNotice>{action.error}</ErrorNotice>
       <div className="actions profile-save">
         <button disabled={action.busy}>{label}</button>

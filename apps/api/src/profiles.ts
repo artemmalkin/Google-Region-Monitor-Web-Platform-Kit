@@ -38,6 +38,7 @@ import {
 import { ProfileSummary, ProfileView } from "./dto";
 import { ApiInput, input, profileId } from "./inputs";
 import { Runtime } from "./runtime";
+import { rssKeywordsInput } from "../../../packages/core/src/rss/settings";
 import { activeStatuses, taskLock } from "../../../packages/core/src/tasks";
 import { SessionGuard, type SessionRequest } from "./session";
 
@@ -52,6 +53,7 @@ const settings = z.looseObject({
     .optional(),
   profileGroup: z.string().max(80).optional(),
   queries: z.array(query).max(500).optional(),
+  rssKeywords: rssKeywordsInput.optional(),
   queryGroups: z
     .array(
       z.looseObject({

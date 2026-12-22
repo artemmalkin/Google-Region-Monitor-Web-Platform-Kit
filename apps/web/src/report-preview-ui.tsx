@@ -56,7 +56,12 @@ type Preview = {
       pages: number;
       rssLinks?: number;
     };
-    queries?: { text: string; url?: string; groupId?: string | null }[];
+    queries?: {
+      text: string;
+      url?: string;
+      groupId?: string | null;
+      rssOnly?: boolean;
+    }[];
     period?: string;
     dateRange?: SearchDateRange;
     mode?: string;
@@ -524,15 +529,22 @@ export function ReportPreview({
                         Фильтровать по запросу {query.text}
                       </span>
                     </label>
-                    <SearchQueryLink
-                      query={query.text}
-                      settings={{
-                        ...science.options,
-                        period: science.period,
-                        dateRange: science.dateRange,
-                        mode: science.mode,
-                      }}
-                    />
+                    {query.rssOnly ? (
+                      <span>
+                        {query.text}{" "}
+                        <small className="muted">· Только RSS</small>
+                      </span>
+                    ) : (
+                      <SearchQueryLink
+                        query={query.text}
+                        settings={{
+                          ...science.options,
+                          period: science.period,
+                          dateRange: science.dateRange,
+                          mode: science.mode,
+                        }}
+                      />
+                    )}
                   </div>
                 ))}
               </div>

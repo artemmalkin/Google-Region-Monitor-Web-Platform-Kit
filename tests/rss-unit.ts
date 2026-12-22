@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { linkedFeeds, parseFeed } from "../packages/core/src/rss/parse";
-import { articleSearchText, rssQuery } from "../packages/core/src/rss/search";
+import { articleSearchText } from "../packages/core/src/rss/keywords";
+import { compileRssQuery, rssQuery } from "../packages/core/src/rss/query";
 import {
   rssRetentionStart,
   rssSearchWindow,
@@ -98,4 +99,158 @@ test("RSS keywords respect words, alternatives, phrases and exclusions; days use
   );
   assert.equal(bounds.gte?.toISOString(), "2026-03-08T05:00:00.000Z");
   assert.equal(bounds.lt?.toISOString(), "2026-03-09T04:00:00.000Z");
+});
+
+test("RSS finds inflections, spelling variants, and catalog names across languages", () => {
+  const examples = [
+    {
+      language: "pt-BR",
+      query: "eleição",
+      title: "Eleições municipais em São Paulo",
+    },
+    {
+      language: "pt",
+      query: "São Paulo",
+      title: "Sao Paulo abre novo centro de pesquisa",
+    },
+    {
+      language: "es",
+      query: "nuclear elección",
+      title: "Elecciones y centrales nucleares",
+    },
+    {
+      language: "ru",
+      query: "выборы Росатом",
+      title: "Об итогах выборов и проектах Росатома",
+    },
+    {
+      language: "en",
+      query: "Rosatom",
+      title: "Дочерняя компания Росатома подписала соглашение",
+    },
+    {
+      language: "es",
+      query: "SMR",
+      title: "Avanza proyecto de reactores modulares pequeños",
+    },
+    { language: "en", query: "SMR", title: "S.M.R. project announced" },
+    {
+      language: "en",
+      query: "nuclear energy",
+      title: "Investimentos em energia nuclear",
+    },
+    {
+      language: "vi",
+      query: "điện hạt nhân",
+      title: "Trien vong dien hat nhan Viet Nam",
+    },
+    { language: "zh-CN", query: "中国 核电", title: "中國核電產業迎來新政策" },
+    {
+      language: "ko",
+      query: "원자력",
+      title: "정부가 원자력발전소 계획을 발표했다",
+    },
+  ];
+  for (const { language, query, title } of examples) {
+    const options = { resultLangs: [language] };
+    const article = articleSearchText(
+      { title, description: "", url: "https://editorial.example.org/article" },
+      options,
+    );
+    assert.equal(
+      rssQuery(query, options)(article),
+      true,
+      `${query} → ${title}`,
+    );
+  }
+});
+
+test("RSS prefers full headline matches and widens ordinary queries while honoring strict terms", () => {
+  const options = { resultLangs: "pt, en", region: "BR" };
+  const article = (
+    title: string,
+    description = "",
+    url = "https://news.example.org/article",
+  ) => articleSearchText({ title, description, url }, options);
+  const score = compileRssQuery("Rosatom Brasil", options);
+  assert.ok(score(article("Rosatom Brasil")) > score(article("Rosatom")));
+  assert.ok(score(article("Rosatom")) > 0);
+  assert.equal(score(article("Brasil abre nova fábrica")), 0);
+  assert.ok(score(article("Rosaotm Brasil")) > 0);
+  assert.ok(
+    score(article("Rosatom Brasil")) >
+      score(article("Reportagem", "Rosatom Brasil")),
+  );
+
+  const partial = rssQuery("contrato instalação pesquisa");
+  assert.equal(partial(article("Contrato e pesquisa")), true);
+  assert.equal(partial(article("Contrato")), false);
+  assert.equal(
+    rssQuery("the of pesquisa instalação")(article("the of")),
+    false,
+  );
+  assert.equal(
+    rssQuery("contrato AND instalação pesquisa")(
+      article("Contrato e pesquisa"),
+    ),
+    false,
+  );
+  assert.equal(
+    rssQuery("contrato +instalação pesquisa")(article("Contrato e pesquisa")),
+    false,
+  );
+  assert.equal(rssQuery("SMR")(article("SMA")), false);
+  assert.equal(
+    rssQuery(
+      "«energia nuclear»",
+      options,
+    )(article("Novas políticas de energia", "nuclear")),
+    false,
+  );
+  assert.equal(
+    rssQuery(
+      "«energia nuclear»",
+      options,
+    )(article("Novas políticas de energia-nuclear")),
+    true,
+  );
+  assert.equal(
+    rssQuery("intitle:Rosatom")(article("Comunicado", "Rosatom")),
+    false,
+  );
+  assert.equal(
+    rssQuery(
+      "allintitle:Rosatom Brasil",
+      options,
+    )(article("Rosatom", "Brasil")),
+    false,
+  );
+  assert.equal(
+    rssQuery("Rosatom -(rumor OR deporte)")(article("Rosatom", "rumor")),
+    false,
+  );
+  assert.equal(
+    rssQuery("Rosatom OR EDF -site:example.org")(article("Rosatom")),
+    false,
+  );
+  assert.equal(
+    rssQuery("Rosatom (site:br OR site:org)")(article("Rosatom")),
+    true,
+  );
+  assert.equal(
+    rssQuery("Rosatom (site:br OR site:org)")(
+      article("Rosatom", "", "https://news.example.net/"),
+    ),
+    false,
+  );
+  assert.equal(
+    rssQuery("Rosatom OR site:example.org")(article("Otro tema")),
+    false,
+  );
+  assert.equal(
+    rssQuery("Rosatom site:пример.рф")(
+      article("Rosatom", "", "https://пример.рф/"),
+    ),
+    true,
+  );
 });

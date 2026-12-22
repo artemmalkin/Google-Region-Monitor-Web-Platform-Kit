@@ -5,6 +5,7 @@ import {
   resultLanguageFilter,
   type CollectionRequest,
   type Operation,
+  type ReportCollectionRequest,
 } from "./plan";
 import { visitKey } from "../report-visits";
 import type { CollectionResult } from "./results";
@@ -135,7 +136,7 @@ function addEntry(entries: Map<string, Entry>, entry: Entry, fallback: string) {
 
 export function compileReport(
   profileName: string,
-  config: CollectionRequest,
+  config: ReportCollectionRequest,
   operations: Collected[],
   generatedAt: Date,
   secret = "",
@@ -331,7 +332,14 @@ export function compileReport(
       excludedDomains: config.excludedDomains.map(clean),
     },
     summary,
-    queries: cleanQueries,
+    queries: [
+      ...cleanQueries,
+      ...(config.rssKeywords ?? []).map((text) => ({
+        text: clean(text),
+        groupId: null,
+        rssOnly: true as const,
+      })),
+    ],
     pages,
     diagnostics,
     answers,
@@ -430,13 +438,14 @@ export function renderReport(report: Compilation) {
   const queryLabel = (index: number) =>
     escape(report.queries[index]?.text ?? "");
   const queryLinks = report.queries
-    .map(
-      (query) =>
-        '<li><a href="' +
-        escape(query.url) +
-        '" rel="noopener noreferrer">' +
-        escape(query.text) +
-        "</a></li>",
+    .map((query) =>
+      "rssOnly" in query
+        ? "<li>" + escape(query.text) + " · Только RSS</li>"
+        : '<li><a href="' +
+          escape(query.url) +
+          '" rel="noopener noreferrer">' +
+          escape(query.text) +
+          "</a></li>",
     )
     .join("");
   const entries = report.entries

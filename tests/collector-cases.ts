@@ -958,7 +958,7 @@ export async function testCollector(
         "POST",
         cookie,
         {
-          query: 'Rosatom OR "energía nuclear"',
+          query: 'Росатом OR "energía nuclear"',
           overrides: { region: "BO" },
         },
         "rss-report-fixture",
@@ -1003,6 +1003,111 @@ export async function testCollector(
         [{ source: "rss", page: 0, queryIndex: 0 }],
       );
       assert.match(report.html ?? "", /Из RSS 2/);
+
+      const profileConfig = {
+        name: "RSS query fallback",
+        region: "BO",
+        queries: ["Rosatom"],
+      };
+      const created = await request("profiles", "POST", cookie, {
+        config: profileConfig,
+      });
+      assert.equal(created.status, 201);
+      const profile = await created.json();
+      const profilePath = "profiles/" + profile.id;
+      assert.equal(
+        (await request(profilePath, "PATCH", cookie, { visibility: "SHARED" }))
+          .status,
+        200,
+      );
+      const keywords = ["Otro artículo"];
+      const draft = await request(profilePath + "/revisions", "POST", cookie, {
+        baseRevision: profile.revision,
+        config: { ...profileConfig, rssKeywords: keywords },
+      });
+      assert.equal(draft.status, 201);
+      const { revision } = await draft.json();
+      assert.equal(
+        (
+          await request(
+            profilePath + "/revisions/" + revision + "/publish",
+            "POST",
+            cookie,
+          )
+        ).status,
+        201,
+      );
+      const published = await (
+        await request(profilePath, "GET", cookie)
+      ).json();
+      assert.deepEqual(published.config.rssKeywords, keywords);
+
+      const paid: string[] = [];
+      const collect = createCollectionProcessor(
+        db,
+        {
+          submit: async (operation) => {
+            paid.push(new URL(operation.url).searchParams.get("q")!);
+            return {
+              kind: "accepted",
+              reference: "rss-keyword-fixture-" + paid.length,
+              result: searchPages(1),
+            };
+          },
+          poll: async () => {
+            throw new Error("unexpected poll");
+          },
+        },
+        settings,
+      );
+      const extraUrl = "https://" + feedDomain + "/other";
+      for (const forceRefresh of [true, false]) {
+        const queued = await request(
+          profilePath + "/generate",
+          "POST",
+          cookie,
+          { forceRefresh },
+          "rss-extra-keywords-" + forceRefresh,
+        );
+        assert.equal(queued.status, 202);
+        const { taskId } = await queued.json();
+        await collect({ taskId, attempt: 1 });
+        const version = await db.reportVersion.findUniqueOrThrow({
+          where: { taskId },
+        });
+        const content = version.content as {
+          queries: { text: string; rssOnly?: boolean }[];
+          entries: {
+            url: string;
+            sources: { source: string; queryIndex: number }[];
+          }[];
+        };
+        const extra = content.entries.find(({ url }) => url === extraUrl);
+        if (forceRefresh) {
+          assert.deepEqual(content.queries[1], {
+            text: keywords[0],
+            rssOnly: true,
+            groupId: null,
+          });
+          assert.equal(extra?.sources[0].queryIndex, 1);
+          assert.match(version.html ?? "", /Otro artículo · Только RSS/);
+          const preview = await request(
+            "reports/" + version.id + "/preview?queries=1",
+            "GET",
+            cookie,
+          );
+          assert.equal(preview.status, 200);
+          const filtered = await preview.json();
+          assert.deepEqual(
+            filtered.content.entries.map(({ url }: { url: string }) => url),
+            [extraUrl],
+          );
+        } else {
+          assert.equal(content.queries.length, 1);
+          assert.equal(extra, undefined);
+        }
+      }
+      assert.deepEqual(paid, ["Rosatom", "Rosatom"]);
 
       const forceScan = async () => {
         await db.rssFeed.update({

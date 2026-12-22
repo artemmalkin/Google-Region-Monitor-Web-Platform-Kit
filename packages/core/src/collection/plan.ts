@@ -24,6 +24,9 @@ export const collectionRequest = z
   })
   .refine(validSearchPeriod, { path: ["dateRange"] });
 export type CollectionRequest = z.infer<typeof collectionRequest>;
+export type ReportCollectionRequest = CollectionRequest & {
+  rssKeywords?: string[];
+};
 
 export const operationSchema = z.object({
   source: z.enum(collectionSources),
