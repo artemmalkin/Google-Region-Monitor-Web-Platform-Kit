@@ -54,6 +54,16 @@ test("history batches normalized hashes and attaches the filenames to the corres
       await checkPageHistory({ tab: { url }, frameId: 1 }, [url]),
       null,
     );
+    const reportUrl = website + "/?report=fixture";
+    const report = {
+      tab: { url: reportUrl },
+      frameId: 0,
+      origin: website,
+    };
+    assert.deepEqual(
+      await checkPageHistory(report, [reportUrl, url, other, canonical]),
+      { fileNames: [null, fileNames, null, fileNames] },
+    );
     const sender = { tab: { url }, frameId: 0, origin: new URL(url).origin };
     assert.deepEqual(await checkPageHistory(sender, [url, other, canonical]), {
       fileNames: [fileNames, null, fileNames],

@@ -77,7 +77,7 @@ export async function checkPageHistory(sender, addresses) {
   const settings = connectionSettings(
     await chrome.storage.local.get(connectionKeys),
   );
-  if (!settings || settings.website === sender.origin) return null;
+  if (!settings) return null;
   if (!(await chrome.permissions.contains(pageAccess))) {
     void recordDiagnostic(settings, "history", { reason: "no_permission" });
     return null;
