@@ -1,3 +1,4 @@
+import { SystemJobs, SystemProcesses, SystemResources } from "./system-panels";
 import { DataTransfer } from "./data-transfer-ui";
 import { Pagination, pageSize } from "./pagination";
 import { ReportPolicy } from "./report-policy-ui";
@@ -116,6 +117,7 @@ type System = {
   backup: {
     attempt: { status: "ok" | "failed"; at: string } | null;
     success: string | null;
+    started: string | null;
   } | null;
 };
 
@@ -219,6 +221,106 @@ export function Operations({
   return (
     <main className="catalog stack">
       <h1>Состояние системы</h1>
+      {canSystem && (
+        <section className="panel stack">
+          <h2>Сервисы и резервные копии</h2>
+          <ErrorNotice>{systemError}</ErrorNotice>
+          {!system && !systemError && <p role="status">Загружаем состояние…</p>}
+          {system && (
+            <>
+              <dl className="field-grid">
+                <div>
+                  <dt>PostgreSQL</dt>
+                  <dd>{system.database ? "Работает" : "Недоступен"}</dd>
+                </div>
+                <div>
+                  <dt>Redis</dt>
+                  <dd>{system.redis ? "Работает" : "Недоступен"}</dd>
+                </div>
+                <div>
+                  <dt>Последний сигнал Worker</dt>
+                  <dd>
+                    {system.workerHeartbeat
+                      ? "На связи · " + dateLabel(system.workerHeartbeat)
+                      : "Нет свежего сигнала"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Проверка расписаний</dt>
+                  <dd>{dateLabel(system.schedulerTick)}</dd>
+                </div>
+                <div>
+                  <dt>Последнее задание Worker</dt>
+                  <dd>{dateLabel(system.lastJob)}</dd>
+                </div>
+                <div>
+                  <dt>Самое старое задание в очереди</dt>
+                  <dd>{dateLabel(system.oldestQueuedAt)}</dd>
+                </div>
+                <div>
+                  <dt>Сбор через 2Captcha</dt>
+                  <dd>{system.provider.enabled ? "Включён" : "Выключен"}</dd>
+                </div>
+                {system.provider.lastIssue && (
+                  <div>
+                    <dt>Последняя ошибка провайдера</dt>
+                    <dd>
+                      {issues[system.provider.lastIssue.errorCode]} ·{" "}
+                      {dateLabel(system.provider.lastIssue.nextActionAt)}
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt>Свободное место в среде Docker</dt>
+                  <dd>
+                    {system.diskFreeBytes === null
+                      ? "—"
+                      : (system.diskFreeBytes / 1024 ** 3).toLocaleString(
+                          "ru-RU",
+                          { maximumFractionDigits: 2 },
+                        ) + " ГиБ"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Успешная копия базы</dt>
+                  <dd>{dateLabel(system.backup?.success)}</dd>
+                </div>
+                {system.backup?.started &&
+                  (!system.backup.attempt ||
+                    Date.parse(system.backup.started) >
+                      Date.parse(system.backup.attempt.at)) && (
+                    <div>
+                      <dt>Копирование начато, завершение пока не записано</dt>
+                      <dd>{dateLabel(system.backup.started)}</dd>
+                    </div>
+                  )}
+                {system.backup?.attempt?.status === "failed" && (
+                  <div>
+                    <dt>Последняя попытка копирования не удалась</dt>
+                    <dd>{dateLabel(system.backup.attempt.at)}</dd>
+                  </div>
+                )}
+              </dl>
+              {system.counts && (
+                <details className="system-detail">
+                  <summary>Сводка по статусам заданий</summary>
+                  <ul className="record-list">
+                    {Object.entries(taskStatus).map(([key, title]) => (
+                      <li key={key}>
+                        <span>{title}</span>
+                        <strong>{system.counts?.[key] ?? 0}</strong>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
+        </section>
+      )}
+      {canSystem && <SystemJobs />}
+      {canSystem && <SystemProcesses />}
+      {canSystem && <SystemResources />}
       {canPresence && (
         <section className="panel stack">
           <h2>Пользователи на сайте и расширение</h2>
@@ -305,87 +407,6 @@ export function Operations({
             onImported(signInAgain);
           }}
         />
-      )}
-      {canSystem && (
-        <section className="panel stack">
-          <h2>Сервисы и резервные копии</h2>
-          <ErrorNotice>{systemError}</ErrorNotice>
-          {!system && !systemError && <p role="status">Загружаем состояние…</p>}
-          {system && (
-            <>
-              <dl className="field-grid">
-                <div>
-                  <dt>PostgreSQL</dt>
-                  <dd>{system.database ? "Работает" : "Недоступен"}</dd>
-                </div>
-                <div>
-                  <dt>Redis</dt>
-                  <dd>{system.redis ? "Работает" : "Недоступен"}</dd>
-                </div>
-                <div>
-                  <dt>Последний сигнал Worker</dt>
-                  <dd>{dateLabel(system.workerHeartbeat)}</dd>
-                </div>
-                <div>
-                  <dt>Проверка расписаний</dt>
-                  <dd>{dateLabel(system.schedulerTick)}</dd>
-                </div>
-                <div>
-                  <dt>Последнее задание Worker</dt>
-                  <dd>{dateLabel(system.lastJob)}</dd>
-                </div>
-                <div>
-                  <dt>Самое старое задание в очереди</dt>
-                  <dd>{dateLabel(system.oldestQueuedAt)}</dd>
-                </div>
-                <div>
-                  <dt>Сбор через 2Captcha</dt>
-                  <dd>{system.provider.enabled ? "Включён" : "Выключен"}</dd>
-                </div>
-                {system.provider.lastIssue && (
-                  <div>
-                    <dt>Последняя ошибка провайдера</dt>
-                    <dd>
-                      {issues[system.provider.lastIssue.errorCode]} ·{" "}
-                      {dateLabel(system.provider.lastIssue.nextActionAt)}
-                    </dd>
-                  </div>
-                )}
-                <div>
-                  <dt>Свободное место в среде Docker</dt>
-                  <dd>
-                    {system.diskFreeBytes === null
-                      ? "—"
-                      : (system.diskFreeBytes / 1024 ** 3).toLocaleString(
-                          "ru-RU",
-                          { maximumFractionDigits: 2 },
-                        ) + " ГиБ"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Успешная копия базы</dt>
-                  <dd>{dateLabel(system.backup?.success)}</dd>
-                </div>
-                {system.backup?.attempt?.status === "failed" && (
-                  <div>
-                    <dt>Последняя попытка копирования не удалась</dt>
-                    <dd>{dateLabel(system.backup.attempt.at)}</dd>
-                  </div>
-                )}
-              </dl>
-              {system.counts && (
-                <ul className="record-list">
-                  {Object.entries(taskStatus).map(([key, title]) => (
-                    <li key={key}>
-                      <span>{title}</span>
-                      <strong>{system.counts?.[key] ?? 0}</strong>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
-        </section>
       )}
       {permissions.includes("admin.report_retention.manage") && (
         <ReportPolicy key={policyRevision} />

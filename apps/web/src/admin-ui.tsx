@@ -1,3 +1,4 @@
+import { useSessionSelection } from "./session-selection";
 import { Pagination, pageSize, type Page } from "./pagination";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
@@ -421,7 +422,8 @@ const auditLabels: Record<string, string> = {
   "notices.edited": "Изменено уведомление",
   "notices.deleted": "Удалено уведомление",
   "daily_links.upload": "Загружены ссылки из DOCX",
-  "daily_links.mail_settings_updated": "Изменены настройки загрузки DOCX по почте",
+  "daily_links.mail_settings_updated":
+    "Изменены настройки загрузки DOCX по почте",
   "daily_links.policy": "Изменён срок хранения ежедневных ссылок",
   "daily_links.clear": "Очищена история ежедневных ссылок",
   "transfer.export": "Скачана копия настроек и данных",
@@ -448,7 +450,13 @@ const auditLabels: Record<string, string> = {
   "schedule.updated": "Расписание изменено",
 };
 
-export function Admin({ access }: { access: Access }) {
+export function Admin({
+  access,
+  accountId,
+}: {
+  access: Access;
+  accountId: string;
+}) {
   const can = (key: string) => access.permissions.includes("admin." + key);
   const allowUsers =
     can("users.manage") ||
@@ -456,9 +464,17 @@ export function Admin({ access }: { access: Access }) {
     (access.administrator && can("logs.view"));
   const allowGroups = can("groups.manage");
   const allowAudit = can("logs.view");
-  const [section, setSection] = useState(
-    allowUsers ? "users" : allowGroups ? "groups" : "audit",
+  const sections = [
+    ...(allowUsers ? ["users"] : []),
+    ...(allowGroups ? ["groups"] : []),
+    ...(allowAudit ? ["audit"] : []),
+  ];
+  const [savedSection, setSection] = useSessionSelection(
+    accountId + ".admin",
+    sections[0] ?? "",
+    sections,
   );
+  const section = sections.includes(savedSection) ? savedSection : sections[0];
   const [data, setData] = useState<Groups>();
   const [users, setUsers] = useState<User[]>();
   const [audit, setAudit] = useState<Page<Audit>>();

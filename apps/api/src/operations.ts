@@ -1,4 +1,12 @@
-import { Controller, Get, Query, Req, UseGuards } from "@nestjs/common";
+import {
+  Controller,
+  Get,
+  NotFoundException,
+  Param,
+  Query,
+  Req,
+  UseGuards,
+} from "@nestjs/common";
 import { ApiCookieAuth } from "@nestjs/swagger";
 import { readFile, statfs } from "node:fs/promises";
 import { z } from "zod";
@@ -8,12 +16,19 @@ import {
   workerJobKey,
 } from "../../../packages/core/src/operations";
 import { readAccess } from "./access";
-import { input } from "./inputs";
+import { input, uuid } from "./inputs";
+import { optionalOffset } from "./pagination";
+import {
+  systemActivity,
+  systemTaskDetails,
+  systemTasks,
+} from "./system-activity";
+import { systemResources } from "./system-resources";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
 
 const backupMarker = z.strictObject({
-  status: z.enum(["ok", "failed"]),
+  status: z.enum(["ok", "failed", "running"]),
   at: z.iso.datetime(),
 });
 
@@ -22,16 +37,18 @@ async function lastBackup() {
     const path = "/var/lib/grm-operations/";
     const readMarker = async (name: string) =>
       backupMarker.parse(JSON.parse(await readFile(path + name, "utf8")));
-    const [attempt, success] = await Promise.allSettled([
+    const [attempt, success, started] = await Promise.allSettled([
       readMarker("backup.json"),
       readMarker("backup-success.json"),
+      readMarker("backup-started.json"),
     ]);
     return {
       attempt: attempt.status === "fulfilled" ? attempt.value : null,
       success: success.status === "fulfilled" ? success.value.at : null,
+      started: started.status === "fulfilled" ? started.value.at : null,
     };
   } catch {
-    return { attempt: null, success: null };
+    return { attempt: null, success: null, started: null };
   }
 }
 
@@ -44,6 +61,57 @@ function time(value: string | null) {
 @ApiCookieAuth("session")
 export class OperationsController {
   constructor(private readonly runtime: Runtime) {}
+
+  private async authorize(request: SessionRequest) {
+    const access = await readAccess(
+      this.runtime.database,
+      request.account.id,
+      request.sessionId,
+    );
+    access.require("admin.system_monitor.view");
+  }
+
+  @Get("resources")
+  async resources(@Req() request: SessionRequest) {
+    await this.authorize(request);
+    return systemResources(this.runtime);
+  }
+
+  @Get("activity")
+  async activity(@Req() request: SessionRequest) {
+    await this.authorize(request);
+    return systemActivity(this.runtime);
+  }
+
+  @Get("tasks")
+  async tasks(
+    @Req() request: SessionRequest,
+    @Query("mode") mode?: string,
+    @Query("offset") offset?: string,
+  ) {
+    await this.authorize(request);
+    return systemTasks(
+      this.runtime.database,
+      input(z.enum(["active", "recent", "errors"]), mode ?? "active"),
+      optionalOffset(offset) ?? 0,
+    );
+  }
+
+  @Get("tasks/:id")
+  async task(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Query("offset") offset?: string,
+  ) {
+    await this.authorize(request);
+    const task = await systemTaskDetails(
+      this.runtime.database,
+      input(uuid, id),
+      optionalOffset(offset) ?? 0,
+    );
+    if (!task) throw new NotFoundException();
+    return task;
+  }
 
   @Get("load")
   async load(

@@ -775,6 +775,11 @@ model RssFeed {
   lease            String?      @db.Uuid
   etag             String?
   lastModified     String?
+  phase            String?
+  scanStartedAt    DateTime?    @db.Timestamptz(3)
+  lastDurationMs   Int?
+  lastHttpStatus   Int?
+  lastItemCount    Int?
   undatedFirstSeen Json         @default("{}")
   articles         RssArticle[]
 

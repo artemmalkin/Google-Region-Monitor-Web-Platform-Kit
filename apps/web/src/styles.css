@@ -1410,3 +1410,42 @@ button.outline[aria-pressed="true"] {
 .report-provider legend {
   font-weight: 650;
 }
+
+.system-panel > summary {
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+.system-detail {
+  overflow-wrap: anywhere;
+  padding: .6rem .75rem;
+  border: 1px solid var(--border, #d6deea);
+  border-radius: .6rem;
+}
+.system-detail > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.system-detail[open] > summary {
+  margin-bottom: .65rem;
+}
+.system-detail > .system-detail + .system-detail {
+  margin-top: .5rem;
+}
+.system-metrics dd {
+  margin-inline-start: 0;
+  overflow-wrap: anywhere;
+}
+.system-rows div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: .25rem .75rem;
+  padding: .2rem 0;
+}
+.system-rows dd {
+  margin-inline-start: 0;
+}
+.system-jobs > li > details {
+  flex: 1;
+  min-width: 0;
+}

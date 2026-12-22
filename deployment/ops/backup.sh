@@ -28,18 +28,30 @@ record() {
   done
 }
 
+storage() (
+  summary_tmp=$(mktemp "$status/.marker.XXXXXX")
+  trap 'rm -f -- "$summary_tmp"' EXIT
+  find "$backups" -maxdepth 1 -type f -name 'grm-????????T??????Z-??????.dump' -exec stat -c %s {} + |
+    awk -v at="$(utc)" '{total += $1} END {printf "{\"count\":%d,\"bytes\":%.0f,\"at\":\"%s\"}\n", NR, total, at}' > "$summary_tmp"
+  chmod 0644 "$summary_tmp"
+  mv "$summary_tmp" "$status/backup-storage.json"
+)
+
 snapshot() (
   stamp=$(date -u '+%Y%m%dT%H%M%SZ')
   staging=$(mktemp "$backups/.grm-$stamp-XXXXXX")
   trap 'rm -f -- "$staging"' EXIT
   trap 'exit 1' INT TERM
   archive="$backups/${staging##*/.}.dump"
+  outcome=running
+  record backup-started.json
   if pg_dump --no-password --format=custom --no-owner --no-acl --file="$staging" &&
      pg_restore --list "$staging" >/dev/null &&
      mv "$staging" "$archive"; then
     outcome=ok
     record backup-success.json backup.json
     find "$backups" -maxdepth 1 -type f -name 'grm-????????T??????Z-??????.dump' -mtime "+$retention" -exec rm -f -- {} +
+    storage || echo 'Could not update backup size.' >&2
     printf '%s\n' "$archive"
   else
     outcome=failed
@@ -53,6 +65,7 @@ case "${1:-}" in
   once) snapshot ;;
   loop)
     trap 'exit 0' INT TERM
+    storage || echo 'Could not update backup size.' >&2
     if [ -f "$status/backup-success.json" ]; then
       last_modified=$(stat -c %Y "$status/backup-success.json")
       remaining=$((last_modified + interval - $(date +%s)))

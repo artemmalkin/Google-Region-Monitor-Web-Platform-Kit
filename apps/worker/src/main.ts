@@ -15,7 +15,10 @@ import {
 
 import {
   schedulerTickKey,
+  maintenanceTickKey,
+  processMemory,
   workerHeartbeatKey,
+  workerMemoryKey,
   workerJobKey,
 } from "../../../packages/core/src/operations";
 import { scheduleDueProfiles } from "../../../packages/core/src/scheduler";
@@ -123,6 +126,9 @@ async function main() {
       await pruneVisits(probe, (await readReportPolicy(database)).visitDays);
       await pruneUnusedGoto(database);
       await pruneDailyLinks(database);
+      await probe
+        .set(maintenanceTickKey, new Date().toISOString())
+        .catch(() => undefined);
       return { removed: result.count };
     },
     { connection },
@@ -270,7 +276,11 @@ async function main() {
             worker.isRunning() &&
             (!collectionWorker || collectionWorker.isRunning())
           ) {
-            await probe.set(workerHeartbeatKey, now.toISOString(), "EX", 45);
+            await probe
+              .multi()
+              .set(workerHeartbeatKey, now.toISOString(), "EX", 45)
+              .set(workerMemoryKey, JSON.stringify(processMemory()), "EX", 45)
+              .exec();
             lastHeartbeat = now.getTime();
           }
         }

@@ -256,13 +256,19 @@ export async function refreshRss(
       WHERE f.enabled AND f."nextAt" <= now() AND d.kind = 'media' AND d.country IN (${Prisma.join(countries)})
       ORDER BY f."nextAt", f.domain LIMIT 4 FOR UPDATE OF f SKIP LOCKED
     )
-    UPDATE "RssFeed" f SET lease = ${lease}::uuid, "nextAt" = now() + interval '2 minutes'
+    UPDATE "RssFeed" f SET lease = ${lease}::uuid, "nextAt" = now() + interval '2 minutes',
+      "scanStartedAt" = now(), phase = CASE WHEN f.url IS NULL THEN 'discovering' ELSE 'fetching' END
     FROM due WHERE f.domain = due.domain RETURNING f.*
   `;
   const interval = settings.intervalMins * 60_000;
   for (const result of await Promise.allSettled(
     selected.map(async (source) => {
       const where = { domain: source.domain, lease };
+      const elapsed = () =>
+        Math.max(
+          0,
+          Date.now() - (source.scanStartedAt?.getTime() ?? Date.now()),
+        );
       try {
         if (socialMediaHost(source.domain))
           throw new FeedError("FEED_NOT_FOUND");
@@ -273,6 +279,11 @@ export async function refreshRss(
           deadline,
         );
         if (signal.aborted) return;
+        const phase = await db.rssFeed.updateMany({
+          where,
+          data: { phase: "saving" },
+        });
+        if (!phase.count) return;
         const now = new Date();
         await db.$transaction(async (tx) => {
           const saved = await tx.rssFeed.updateMany({
@@ -280,6 +291,10 @@ export async function refreshRss(
             data: {
               url: source.manual ? source.url : response.url,
               lease: null,
+              phase: null,
+              lastDurationMs: elapsed(),
+              lastHttpStatus: response.status,
+              ...(response.status !== 304 && { lastItemCount: items.length }),
               checkedAt: now,
               successAt: now,
               lastError: null,
@@ -316,6 +331,11 @@ export async function refreshRss(
           where,
           data: {
             lease: null,
+            phase: null,
+            lastDurationMs: elapsed(),
+            lastHttpStatus: failure.code.startsWith("HTTP_")
+              ? Number(failure.code.slice(5))
+              : null,
             checkedAt: now,
             failures: { increment: 1 },
             lastError: failure.code,
@@ -335,6 +355,6 @@ export async function refreshRss(
   if (signal.aborted)
     await db.rssFeed.updateMany({
       where: { lease },
-      data: { lease: null, nextAt: new Date() },
+      data: { lease: null, phase: null, nextAt: new Date() },
     });
 }

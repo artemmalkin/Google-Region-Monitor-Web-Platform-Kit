@@ -19,6 +19,11 @@ import {
 import { rssCountries } from "../../../packages/core/src/rss/countries";
 import { rssSettings } from "../../../packages/core/src/rss/refresh";
 import {
+  rssActivity,
+  rssFeedArticles,
+  rssFeedTelemetry,
+} from "../../../packages/core/src/rss/status";
+import {
   rssCountryInput,
   rssFeedInput,
   rssSettingsId,
@@ -43,6 +48,21 @@ export class RssController {
         request.sessionId,
       )
     ).require("admin.settings.manage");
+  }
+
+  @Get("status")
+  async status(@Req() request: SessionRequest) {
+    const db = this.runtime.database;
+    const access = await readAccess(db, request.account.id, request.sessionId);
+    if (!access.allows("admin.settings.manage"))
+      access.require("admin.system_monitor.view");
+    return rssActivity(db);
+  }
+
+  @Get("feeds/:domain/articles")
+  async articles(@Req() request: SessionRequest, @Param("domain") raw: string) {
+    await this.access(request);
+    return rssFeedArticles(this.runtime.database, input(mediaDomain, raw));
   }
 
   @Get()
@@ -161,10 +181,7 @@ export class RssController {
             url: true,
             enabled: true,
             manual: true,
-            nextAt: true,
-            checkedAt: true,
-            successAt: true,
-            lastError: true,
+            ...rssFeedTelemetry,
             _count: { select: { articles: true } },
           },
         },
@@ -203,6 +220,8 @@ export class RssController {
         lastError: null,
         failures: 0,
         lease: null,
+        phase: null,
+        scanStartedAt: null,
         etag: null,
         lastModified: null,
       };

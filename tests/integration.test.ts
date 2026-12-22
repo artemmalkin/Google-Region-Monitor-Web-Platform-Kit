@@ -365,6 +365,39 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
       });
       assert.equal(system.status, 200);
       assert.equal((await system.json()).redis, true);
+      for (const endpoint of [
+        "admin/system/resources",
+        "admin/system/activity",
+        "admin/system/tasks",
+        "admin/rss/status",
+      ]) {
+        const denied = await fetch(url(endpoint), {
+          headers: { Cookie: user.cookie },
+        });
+        assert.equal(denied.status, 403, endpoint);
+      }
+      const resourceResponse = await fetch(url("admin/system/resources"), {
+        headers: { Cookie: admin.cookie },
+      });
+      assert.equal(resourceResponse.status, 200);
+      const resources = await resourceResponse.json();
+      assert.ok(resources.api.rss > 0);
+      assert.ok(resources.disk.total > 0);
+      assert.ok(resources.postgres.total > 0);
+      assert.ok(
+        resources.postgres.groups.some(
+          ({ name }: { name: string }) => name === "rss",
+        ),
+      );
+      assert.ok(resources.redis.used > 0);
+      const processResponse = await fetch(url("admin/system/activity"), {
+        headers: { Cookie: admin.cookie },
+      });
+      assert.equal(processResponse.status, 200);
+      assert.equal(
+        typeof (await processResponse.json()).goto.resolved,
+        "number",
+      );
       const visible = await (await overview()).json();
       assert.equal(visible.onlineCount, 1);
       const active = visible.accounts.find(

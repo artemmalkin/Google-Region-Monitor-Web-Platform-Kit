@@ -12,6 +12,7 @@ import { groupProfiles } from "./profile-groups";
 import { ProfileSheet } from "./profile-sheet";
 import { ReportPreview } from "./report-preview-ui";
 import { dateLabel, ErrorNotice } from "./security-ui";
+import { useSessionSelection } from "./session-selection";
 
 export type ReportsSection =
   "profile" | "daily" | "tasks" | "history" | "people";
@@ -26,6 +27,8 @@ type Latest = {
 
 export function ReportsWorkspace({
   initialVersion,
+  accountId,
+  onCloseReport,
   canProfiles,
   canCreate,
   selected,
@@ -36,6 +39,8 @@ export function ReportsWorkspace({
   onDaily,
 }: {
   initialVersion?: string;
+  accountId: string;
+  onCloseReport(): void;
   canProfiles: boolean;
   canCreate: boolean;
   selected: string;
@@ -50,7 +55,7 @@ export function ReportsWorkspace({
   const [closedGroups, setClosedGroups] = useState(new Set<string>());
   const [mobileOpen, setMobileOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-  const [version, setVersion] = useState(initialVersion);
+  const version = initialVersion;
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -67,7 +72,7 @@ export function ReportsWorkspace({
   }, [canProfiles]);
 
   function clearVersion() {
-    setVersion(undefined);
+    onCloseReport();
     const url = new URL(location.href);
     if (url.searchParams.has("report")) {
       url.searchParams.delete("report");
@@ -265,6 +270,7 @@ export function ReportsWorkspace({
               />
             ) : profile ? (
               <ProfileWorkspace
+                accountId={accountId}
                 key={profile.id}
                 profile={profile}
                 onChanged={updateProfile}
@@ -281,11 +287,13 @@ export function ReportsWorkspace({
 }
 
 function ProfileWorkspace({
+  accountId,
   profile,
   onChanged,
   onDeleted,
 }: {
   profile: Profile;
+  accountId: string;
   onChanged(profile: Profile): void;
   onDeleted(): void;
 }) {
@@ -298,7 +306,12 @@ function ProfileWorkspace({
       : undefined;
   const [latest, setLatest] = useState<Latest | null>();
   const [version, setVersion] = useState<{ id: string; personal: boolean }>();
-  const [view, setView] = useState<"overview" | "requests">("overview");
+  const [savedView, setView] = useSessionSelection<"overview" | "requests">(
+    accountId + ".profileView." + profile.id,
+    "overview",
+    ["overview", "requests"],
+  );
+  const view = profile.monitoring.canReadReports ? savedView : "overview";
   const [editing, setEditing] = useState(false);
   const [personalSearch, setPersonalSearch] = useState<GoogleSearchSettings>();
   const [sharedSearch, setSharedSearch] = useState<GoogleSearchSettings>();

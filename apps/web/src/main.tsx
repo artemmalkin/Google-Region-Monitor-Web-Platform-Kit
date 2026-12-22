@@ -22,6 +22,7 @@ import { Operations, presenceNotice, usePresence } from "./operations-ui";
 import { ReportsWorkspace, type ReportsSection } from "./reports-ui";
 import { Integration } from "./integration-ui";
 import { Schedules } from "./schedules-ui";
+import { useSessionSelection } from "./session-selection";
 import "./styles.css";
 
 function Brand() {
@@ -136,10 +137,32 @@ function Workspace({
 }) {
   const initialVersion =
     new URLSearchParams(location.search).get("report") ?? undefined;
-  const [page, setPage] = useState("reports");
-  const [reportsSection, setReportsSection] =
-    useState<ReportsSection>("profile");
-  const [reportProfile, setReportProfile] = useState("");
+  const [savedPage, selectPage] = useSessionSelection<string>(
+    account.id + ".page",
+    "reports",
+  );
+  const [savedSection, setReportsSection] = useSessionSelection<ReportsSection>(
+    account.id + ".reports",
+    "profile",
+    ["profile", "daily", "tasks", "history", "people"],
+  );
+  const [reportProfile, setReportProfile] = useSessionSelection<string>(
+    account.id + ".profile",
+    "",
+  );
+  // A shared report URL takes precedence at entry, until the visitor navigates elsewhere.
+  const [reportLink, setReportLink] = useState(initialVersion);
+  const page = reportLink ? "reports" : savedPage;
+  const reportsSection = reportLink ? "profile" : savedSection;
+  function setPage(value: string) {
+    setReportLink(undefined);
+    selectPage(value);
+    const url = new URL(location.href);
+    if (url.searchParams.has("report")) {
+      url.searchParams.delete("report");
+      history.replaceState(history.state, "", url);
+    }
+  }
   const [menuOpen, setMenuOpen] = useState(false);
   const [access, setAccess] = useState<Access>();
   const [loadError, setLoadError] = useState("");
@@ -453,7 +476,9 @@ function Workspace({
       )}
       {access && current === "reports" && (
         <ReportsWorkspace
-          initialVersion={initialVersion}
+          initialVersion={reportLink}
+          accountId={account.id}
+          onCloseReport={() => openReports("profile")}
           section={visibleReportSection}
           canCreate={has("profiles.create_custom")}
           canProfiles={canProfiles}
@@ -503,7 +528,9 @@ function Workspace({
           }}
         />
       )}
-      {current === "admin" && access && <Admin access={access} />}
+      {current === "admin" && access && (
+        <Admin access={access} accountId={account.id} />
+      )}
     </div>
   );
 }

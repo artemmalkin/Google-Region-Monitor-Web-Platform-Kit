@@ -883,12 +883,18 @@ export async function testCollector(
         200,
       );
       let lookedUp = false;
+      let observedPhase: string | null | undefined;
       const recent = new Date(Date.now() - 10 * 60_000).toISOString();
       const old = new Date(Date.now() - 10 * 86_400_000).toISOString();
       let undatedDate = "";
       let notModified = false;
       const fetchFixture = async (url: string) => {
-        if (url.startsWith("https://" + feedDomain)) lookedUp = true;
+        if (url.startsWith("https://" + feedDomain)) {
+          lookedUp = true;
+          observedPhase ??= (
+            await db.rssFeed.findUnique({ where: { domain: feedDomain } })
+          )?.phase;
+        }
         const body =
           url === address
             ? `<rss><channel><item><title>Rosatom · artículo</title><link>${articleUrl}</link><description>Anotación RSS</description><pubDate>${recent}</pubDate></item><item><title>Rosatom · sin fecha</title><link>${undatedUrl}</link><pubDate>${undatedDate}</pubDate></item><item><title>Rosatom · anterior</title><link>https://${feedDomain}/old</link><pubDate>${old}</pubDate></item><item><title>Otro artículo</title><link>https://${feedDomain}/other</link><pubDate>${recent}</pubDate></item></channel></rss>`
@@ -920,6 +926,25 @@ export async function testCollector(
         where: { domain: feedDomain },
       });
       assert.equal(storedFeed.url, address);
+      assert.equal(observedPhase, "discovering");
+      assert.equal(storedFeed.phase, null);
+      assert.equal(storedFeed.lastHttpStatus, 200);
+      assert.equal(storedFeed.lastItemCount, 4);
+      assert.equal(typeof storedFeed.lastDurationMs, "number");
+      const diagnostics = await request(route + "/status", "GET", cookie);
+      assert.equal(diagnostics.status, 200);
+      assert.ok((await diagnostics.json()).stages.scheduled >= 1);
+      const cached = await request(
+        route + "/feeds/" + feedDomain + "/articles",
+        "GET",
+        cookie,
+      );
+      assert.equal(cached.status, 200);
+      assert.ok(
+        (await cached.json()).some(
+          ({ url }: { url: string }) => url === undatedUrl,
+        ),
+      );
       assert.equal(
         await db.rssArticle.count({ where: { domain: feedDomain } }),
         3,
@@ -1097,6 +1122,26 @@ export async function testCollector(
             cookie,
           );
           assert.equal(preview.status, 200);
+          const jobs = await request(
+            "admin/system/tasks?mode=recent",
+            "GET",
+            cookie,
+          );
+          assert.equal(jobs.status, 200);
+          assert.ok(
+            (await jobs.json()).items.some(
+              ({ id }: { id: string }) => id === taskId,
+            ),
+          );
+          const inspect = await request(
+            "admin/system/tasks/" + taskId,
+            "GET",
+            cookie,
+          );
+          assert.equal(inspect.status, 200);
+          const trace = await inspect.json();
+          assert.equal(trace.operations.items[0].status, "DONE");
+          assert.ok(trace.events.length);
           const filtered = await preview.json();
           assert.deepEqual(
             filtered.content.entries.map(({ url }: { url: string }) => url),

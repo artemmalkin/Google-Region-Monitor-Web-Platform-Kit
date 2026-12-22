@@ -2,7 +2,15 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
 import { Pagination, type Page } from "./pagination";
 import { CountryChoices, countryName } from "./profile-choices";
-import { dateLabel, ErrorNotice, useAction } from "./security-ui";
+import { ErrorNotice, useAction } from "./security-ui";
+import { useSessionSelection } from "./session-selection";
+import {
+  RssActivityContents,
+  rssErrors,
+  rssPhase,
+  systemDate,
+  useSnapshot,
+} from "./system-panels";
 
 const path = "admin/rss";
 const zones = [
@@ -36,20 +44,54 @@ type Feed = {
     checkedAt: string | null;
     successAt: string | null;
     lastError: string | null;
+    failures?: number;
+    phase?: string | null;
+    scanStartedAt?: string | null;
+    lastDurationMs?: number | null;
+    lastHttpStatus?: number | null;
+    lastItemCount?: number | null;
     _count: { articles: number };
   } | null;
 };
-const errors: Record<string, string> = {
-  FEED_NOT_FOUND: "В доступных местах лента не найдена",
-  INVALID_FEED: "Адрес не вернул RSS, Atom или JSON Feed",
-  RSS_NETWORK: "Не удалось подключиться к источнику",
-  RSS_TIMEOUT: "Источник не успел ответить",
-  RSS_REFRESH_FAILED: "Ленту не удалось обновить",
+type FeedArticle = {
+  key: string;
+  url: string | null;
+  title: string;
+  publishedAt: string;
 };
 
-function FeedEditor({ row, onSaved }: { row: Feed; onSaved(): void }) {
+function FeedEditor({
+  row,
+  eligible,
+  onSaved,
+}: {
+  row: Feed;
+  eligible: boolean;
+  onSaved(): void;
+}) {
   const action = useAction();
-  const [manual, setManual] = useState(row.rss?.manual ?? false);
+  const rss = row.rss;
+  const [manual, setManual] = useState(rss?.manual ?? false);
+  const [expanded, setExpanded] = useState(false);
+  const [showArticles, setShowArticles] = useState(false);
+  const articles = useSnapshot<FeedArticle[]>(
+    expanded && showArticles
+      ? path + "/feeds/" + encodeURIComponent(row.domain) + "/articles"
+      : null,
+    30_000,
+  );
+  const phase =
+    rss?.phase && Date.parse(rss.nextAt) > Date.now() ? rss.phase : null;
+  const paused = !eligible || rss?.enabled === false;
+  const status = phase
+    ? rssPhase[phase]
+    : paused
+      ? rssPhase.paused
+      : rss?.lastError
+        ? (rssErrors[rss.lastError] ?? rss.lastError)
+        : rss?.nextAt && Date.parse(rss.nextAt) > Date.now()
+          ? rssPhase.scheduled
+          : rssPhase.queued;
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -63,23 +105,102 @@ function FeedEditor({ row, onSaved }: { row: Feed; onSaved(): void }) {
   }
   return (
     <li className="stack">
-      <details className="stack compact">
+      <details
+        className="stack compact"
+        onToggle={(event) => setExpanded(event.currentTarget.open)}
+      >
         <summary>
           {row.domain} · {countryName(row.country)}
+          <small className="muted"> · {status}</small>
         </summary>
         {row.rss?.url && (
           <a href={row.rss.url} target="_blank" rel="noreferrer">
             {row.rss.url}
           </a>
         )}
-        <p className="muted">
-          {row.rss?.lastError
-            ? (errors[row.rss.lastError] ?? row.rss.lastError)
-            : row.rss?.successAt
-              ? "Обновлено " + dateLabel(row.rss.successAt)
-              : "Ожидает проверки"}
-          {row.rss && ` · Статей в кэше: ${row.rss._count.articles}`}
-        </p>
+        {rss && (
+          <>
+            <dl className="field-grid system-metrics">
+              <div>
+                <dt>Начало проверки</dt>
+                <dd>{systemDate(rss.scanStartedAt)}</dd>
+              </div>
+              <div>
+                <dt>Последняя проверка</dt>
+                <dd>{systemDate(rss.checkedAt)}</dd>
+              </div>
+              <div>
+                <dt>Последнее успешное обновление</dt>
+                <dd>{systemDate(rss.successAt)}</dd>
+              </div>
+              <div>
+                <dt>Следующая проверка</dt>
+                <dd>{phase || paused ? "—" : systemDate(rss.nextAt)}</dd>
+              </div>
+              <div>
+                <dt>Длительность проверки</dt>
+                <dd>
+                  {rss.lastDurationMs == null
+                    ? "—"
+                    : Math.round(rss.lastDurationMs / 100) / 10 + " сек."}
+                </dd>
+              </div>
+              <div>
+                <dt>Ответ источника</dt>
+                <dd>
+                  {rss.lastHttpStatus === 304
+                    ? "HTTP 304 · без изменений"
+                    : rss.lastHttpStatus
+                      ? "HTTP " + rss.lastHttpStatus
+                      : "—"}
+                </dd>
+              </div>
+              <div>
+                <dt>Записей в последнем содержимом ленты</dt>
+                <dd>{rss.lastItemCount ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Статей в кэше</dt>
+                <dd>{rss._count.articles}</dd>
+              </div>
+              <div>
+                <dt>Ошибок подряд</dt>
+                <dd>{rss.failures ?? "—"}</dd>
+              </div>
+              {rss.lastError && (
+                <div>
+                  <dt>Последняя ошибка</dt>
+                  <dd>{rssErrors[rss.lastError] ?? rss.lastError}</dd>
+                </div>
+              )}
+            </dl>
+            <details
+              className="system-detail"
+              onToggle={(event) => setShowArticles(event.currentTarget.open)}
+            >
+              <summary>Последние статьи в кэше</summary>
+              <ErrorNotice>{articles?.error}</ErrorNotice>
+              {!articles && showArticles && (
+                <p role="status">Загружаем статьи…</p>
+              )}
+              {articles?.data?.length === 0 && <p>В кэше пока нет статей.</p>}
+              <ul className="record-list">
+                {articles?.data?.map((article) => (
+                  <li key={article.key}>
+                    {article.url ? (
+                      <a href={article.url} target="_blank" rel="noreferrer">
+                        {article.title}
+                      </a>
+                    ) : (
+                      <span>{article.title}</span>
+                    )}
+                    <small>{systemDate(article.publishedAt)}</small>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </>
+        )}
         <form className="stack" onSubmit={save}>
           <label>
             Адрес ленты
@@ -128,7 +249,11 @@ function FeedEditor({ row, onSaved }: { row: Feed; onSaved(): void }) {
 }
 
 export function RssPanel() {
-  const [open, setOpen] = useState(false);
+  const [opened, selectOpen] = useSessionSelection("rss.settings", "closed", [
+    "open",
+    "closed",
+  ]);
+  const open = opened === "open";
   const [data, setData] = useState<{
     settings: Settings;
     countries: Country[];
@@ -141,6 +266,15 @@ export function RssPanel() {
   const [error, setError] = useState("");
   const action = useAction();
   const refresh = () => setRevision((value) => value + 1);
+  const [poll, setPoll] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible")
+        setPoll((previous) => previous + 1);
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -182,7 +316,7 @@ export function RssPanel() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [open, country, query, offset, revision]);
+  }, [open, country, query, offset, revision, poll]);
 
   function updateSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -202,12 +336,16 @@ export function RssPanel() {
   return (
     <details
       className="panel stack"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
+      open={open}
+      onToggle={(event) =>
+        selectOpen(event.currentTarget.open ? "open" : "closed")
+      }
     >
       <summary>RSS-ленты СМИ</summary>
       {open && (
         <>
           <ErrorNotice>{error || action.error}</ErrorNotice>
+          <RssActivityContents />
           {settings && (
             <form className="stack" onSubmit={updateSettings}>
               <div className="check-list">
@@ -329,8 +467,14 @@ export function RssPanel() {
             <ul className="record-list">
               {feeds?.items.map((row) => (
                 <FeedEditor
-                  key={row.domain + ":" + row.rss?.nextAt}
+                  key={row.domain}
                   row={row}
+                  eligible={Boolean(
+                    settings?.enabled &&
+                    data?.countries.some(
+                      (item) => item.country === row.country && item.enabled,
+                    ),
+                  )}
                   onSaved={refresh}
                 />
               ))}
