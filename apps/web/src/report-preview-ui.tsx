@@ -187,7 +187,7 @@ export function ReportPreview({
           mediaFilter,
           ...(eligible && { mediaCountry: country }),
         }),
-      watch: "1",
+      watch: "background",
     });
   const articlesReady =
     report?.viewPath === viewPath &&

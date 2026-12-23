@@ -57,6 +57,7 @@ export function articleRange(
     .pipe(z.array(z.string()));
   return {
     watch: watch === "1",
+    deferGoto: watch === "background",
     page: input(z.coerce.number().int().min(1).max(100_000), page ?? "1"),
     size: input(z.enum(["25", "50", "100", "all"]), items ?? "25"),
     batch:
@@ -148,6 +149,7 @@ function withQueryGroups(content: unknown, rawGroups: unknown) {
 }
 
 function mediaJoin(when: Prisma.Sql) {
+  // Keep the hostname calculation outside the per-domain comparison.
   return Prisma.sql`LEFT JOIN LATERAL (
     SELECT COALESCE(
       "mediaResults"->(item.entry->>'url'),
@@ -157,8 +159,11 @@ function mediaJoin(when: Prisma.Sql) {
       ) THEN '{"kind":"social","country":null}'::jsonb END,
       CASE WHEN cache.domain IS NOT NULL THEN jsonb_build_object('country', cache.country, 'kind', cache.kind) END
     ) AS media
-    FROM (VALUES (regexp_replace(lower(rtrim(
-      substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"}), '.')), '^www[.]', ''))) AS site(host)
+    FROM (
+      SELECT regexp_replace(lower(rtrim(
+        substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"}), '.')), '^www[.]', '') AS host
+      OFFSET 0
+    ) AS site
     LEFT JOIN "MediaDomain" cache ON cache.domain = site.host
     WHERE ${when}
   ) AS assessment ON true`;
@@ -205,6 +210,11 @@ export async function reportPage(
     : Prisma.empty;
   const hasDomains =
     range.allowedDomains.length > 0 || range.excludedDomains.length > 0;
+  const hasFilters =
+    range.queries.length > 0 ||
+    range.keywords.length > 0 ||
+    hasDomains ||
+    byMedia;
   const hostColumn = hasDomains
     ? Prisma.sql`CROSS JOIN LATERAL (
         VALUES (lower(rtrim(COALESCE(
@@ -232,18 +242,14 @@ export async function reportPage(
         : range.mediaFilter === "with_pending"
           ? Prisma.sql`AND (${mediaMatch} OR ${pending})`
           : Prisma.empty;
-  const filtered =
-    range.queries.length ||
-    range.keywords.length ||
-    hasDomains ||
-    range.mediaFilter !== "all"
-      ? Prisma.sql`SELECT content, cursor, "mediaEnabled", "mediaResults", COALESCE((
+  const filtered = hasFilters
+    ? Prisma.sql`SELECT content, cursor, "mediaEnabled", "mediaResults", COALESCE((
         SELECT jsonb_agg(item.entry ORDER BY item.position)
         FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
         ${hostColumn}
         WHERE true ${queryFilter} ${keywordFilter} ${allowedFilter} ${excludedFilter} ${mediaFilter}
       ), '[]'::jsonb) AS entries FROM annotated`
-      : Prisma.sql`SELECT * FROM annotated`;
+    : Prisma.sql`SELECT * FROM annotated`;
   const annotated = byMedia
     ? Prisma.sql`SELECT content, cursor, "mediaEnabled", "mediaResults",
         CASE WHEN "mediaEnabled" THEN COALESCE((
@@ -262,6 +268,13 @@ export async function reportPage(
     : size
       ? Prisma.sql`LEAST(total, page * ${size}::int)`
       : Prisma.sql`total`;
+  const bounded = Boolean(size || range.batch);
+  // Materialize the JSON array once, then read the requested positions for bounded pages.
+  const pageItems = bounded
+    ? Prisma.sql`FROM generate_series(${start}, (${stop}) - 1) AS slot(entry_offset)
+        CROSS JOIN LATERAL (VALUES (entries->slot.entry_offset, slot.entry_offset + 1)) AS item(entry, position)`
+    : Prisma.sql`FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)`;
+  // Keep the filtered array for both counting matches and extracting the page.
   const [policy, session, [row]] = await Promise.all([
     readReportPolicy(runtime.database),
     runtime.database.userSession.findUnique({
@@ -280,13 +293,14 @@ export async function reportPage(
         page: number;
       }[]
     >`
-      WITH doc AS (${publisher}), source_data AS (
+      WITH doc AS (${publisher}), source_data AS ${byMedia ? Prisma.sql`MATERIALIZED` : Prisma.empty} (
         SELECT content, cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
           THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
-      ), annotated AS (${annotated}), data AS (${filtered}), totals AS (
+      ), annotated AS (${annotated}),
+      data AS ${hasFilters ? Prisma.sql`MATERIALIZED` : Prisma.empty} (${filtered}), totals AS (
         SELECT *, jsonb_array_length(entries) AS total, cursor = ${known}::text AS unchanged FROM data
       ),
-      bounds AS (
+      bounds AS ${bounded ? Prisma.sql`MATERIALIZED` : Prisma.empty} (
         SELECT *, unchanged AND ${following > 0}::boolean AS append,
           CASE WHEN ${size}::int = 0 THEN 1 ELSE
           LEAST(GREATEST(1, ceil(total::numeric / NULLIF(${size}::int, 0)))::int, ${range.page}::int) END AS page
@@ -306,9 +320,8 @@ export async function reportPage(
             CASE WHEN unchanged AND NOT append
               THEN jsonb_build_array(item.entry->>'url', item.entry->>'redirectUrl', item.entry->>'visitAlias')
               ELSE ${byMedia ? Prisma.sql`item.entry` : annotatedArticle} END ORDER BY item.position)
-          FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
+          ${pageItems}
           ${byMedia ? Prisma.empty : mediaJoin(Prisma.sql`"mediaEnabled" AND (NOT unchanged OR append)`)}
-          WHERE item.position > (${start}) AND item.position <= (${stop})
         ), '[]'::jsonb) AS articles
       FROM bounds
     `,

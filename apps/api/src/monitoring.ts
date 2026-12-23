@@ -1,4 +1,7 @@
-import { updateReportGoto } from "../../../packages/core/src/goto-queue";
+import {
+  updateReportGoto,
+  watchReportGoto,
+} from "../../../packages/core/src/goto-queue";
 import { optionalOffset, pageResult, paging } from "./pagination";
 import {
   Body,
@@ -763,7 +766,7 @@ export class MonitoringService {
       },
     });
     const revision = version
-      ? range?.batch?.after
+      ? range?.deferGoto || range?.batch?.after
         ? version.gotoRevision
         : await updateReportGoto(db, version, Boolean(range?.watch))
       : 0;
@@ -786,13 +789,18 @@ export class MonitoringService {
       mediaError: version.mediaError,
     };
     if (range && version) {
-      const page = await reportPage(
-        this.runtime,
-        sessionId,
-        { live: false, id: version.id },
-        range,
-        known,
-      );
+      const [page] = await Promise.all([
+        reportPage(
+          this.runtime,
+          sessionId,
+          { live: false, id: version.id },
+          range,
+          known,
+        ),
+        range.deferGoto && !range.batch?.after
+          ? watchReportGoto(db, version)
+          : undefined,
+      ]);
       if (page)
         return {
           live: false,

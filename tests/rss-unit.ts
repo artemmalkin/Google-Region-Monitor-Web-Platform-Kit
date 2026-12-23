@@ -261,7 +261,7 @@ test("RSS prefers full headline matches and widens ordinary queries while honori
   );
 });
 
-test("report highlights match source queries and rank priority matches before pagination", () => {
+test("report highlights only important phrases and ranks matches before pagination", () => {
   const ordinary = {
     title: "Notícias de eleições",
     snippet: "Porto e futebol",
@@ -289,49 +289,35 @@ test("report highlights match source queries and rank priority matches before pa
     ),
     [inTitle, inSnippet, ordinary, alsoOrdinary],
   );
-  const marks = reportKeywordMarks({
-    options,
-    queries: [
-      { text: "eleição Porto -futebol site:example.org" },
-      { text: "Jornal" },
-    ],
-    importantKeywords,
-  });
+  const marks = reportKeywordMarks({ options, importantKeywords });
   const result = marks(inTitle);
   assert.deepEqual(
     markedParts(inTitle.title, result?.title)
       .filter(({ kind }) => kind !== "normal")
       .map(({ kind, text }) => [kind, text]),
-    [
-      ["important", "Acordo nuclear"],
-      ["keyword", "eleições"],
-    ],
+    [["important", "Acordo nuclear"]],
   );
   assert.deepEqual(
     markedParts(inTitle.snippet, result?.snippet)
       .filter(({ kind }) => kind !== "normal")
       .map(({ kind, text }) => [kind, text]),
-    [
-      ["keyword", "Porto"],
-      ["important", "acordo nuclear"],
-    ],
+    [["important", "acordo nuclear"]],
   );
   assert.equal(marks({ ...inSnippet, snippet: "Nada importante" }), undefined);
 });
 
-test("an important word overrides a source query highlight even when the rest of its line is absent", () => {
+test("an important word is highlighted even when the rest of its line is absent", () => {
   const title = "Rosatom boosts nuclear capacity";
   const snippet =
     "The nuclear plant is expanding. The regulator announced a review.";
   const marks = reportKeywordMarks({
-    queries: [{ text: "Rosatom nuclear capacity expanding regulator" }],
     importantKeywords: [
       "Rosatom agreement",
       "nuclear construction",
       '"regulator approval"',
       "-capacity",
     ],
-  })({ title, snippet, sources: [{ queryIndex: 0 }] });
+  })({ title, snippet });
   assert.deepEqual(
     markedParts(title, marks?.title)
       .filter(({ kind }) => kind !== "normal")
@@ -339,36 +325,25 @@ test("an important word overrides a source query highlight even when the rest of
     [
       ["important", "Rosatom"],
       ["important", "nuclear"],
-      ["keyword", "capacity"],
     ],
   );
   assert.deepEqual(
     markedParts(snippet, marks?.snippet)
       .filter(({ kind }) => kind !== "normal")
       .map(({ kind, text }) => [kind, text]),
-    [
-      ["important", "nuclear"],
-      ["keyword", "expanding"],
-      ["keyword", "regulator"],
-    ],
+    [["important", "nuclear"]],
   );
 });
 
-test("translated report keywords match Russian inflections and keep priority", () => {
+test("translated important keywords match Russian inflections", () => {
   const highlights = prepareReportKeywordMarks({
-    queries: [{ text: 'agreement urgent -"bad news"' }, { text: "unrelated" }],
     importantKeywords: ["urgent", "headline", '"clean energy"'],
   });
-  assert.deepEqual(highlights.glossary([0]), [
-    "urgent",
-    "headline",
-    "clean energy",
-    "agreement",
-  ]);
+  assert.deepEqual(highlights.glossary, ["urgent", "headline", "clean energy"]);
   const title = "Срочного соглашения ждут журналисты. Смысл заголовка";
   const snippet = "О чистой энергии, новой энергии и чистой воде";
   const marks = highlights.match(
-    { title, snippet, sources: [{ queryIndex: 0 }] },
+    { title, snippet },
     new Map([
       ["urgent", "срочный"],
       ["headline", "заголовок"],
@@ -382,7 +357,6 @@ test("translated report keywords match Russian inflections and keep priority", (
       .map(({ kind, text }) => [kind, text]),
     [
       ["important", "Срочного"],
-      ["keyword", "соглашения"],
       ["important", "заголовка"],
     ],
   );

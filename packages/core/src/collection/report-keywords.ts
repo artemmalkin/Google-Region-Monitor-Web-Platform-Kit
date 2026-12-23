@@ -11,7 +11,6 @@ export type ReportKeywordArticle = {
   snippet: string;
   url?: string | null;
   redirectUrl?: string;
-  sources?: { queryIndex: number }[];
 };
 
 export type ReportKeywordContent = {
@@ -20,7 +19,6 @@ export type ReportKeywordContent = {
     interfaceLang?: string;
     resultLanguageFilter?: string;
   };
-  queries?: { text: string }[];
   importantKeywords?: string[];
 };
 
@@ -66,34 +64,41 @@ export function rankReportEntries<T extends ReportKeywordArticle>(
     .map(({ entry }) => entry);
 }
 
+export type ReportKeywordOccurrence = TextMark & {
+  field: "title" | "snippet";
+  keyword: string;
+};
+
 function mergedMarks(
   text: ReturnType<typeof searchText>,
   field: "title" | "description",
   length: number,
-  regular: QueryMark[],
   important: QueryMark[],
   translatedRanges?: (term: QueryMark) => QueryMark["ranges"] | undefined,
+  onOccurrence?: (occurrence: ReportKeywordOccurrence) => void,
 ): TextMark[] {
-  const grades = new Uint8Array(length);
-  for (const [terms, grade] of [
-    [regular, 1],
-    [important, 2],
-  ] as const) {
-    for (const term of terms) {
-      if (term.field && term.field !== field) continue;
-      for (const { start, end } of term.ranges(text[field]))
-        grades.fill(grade, start, end);
-      for (const { start, end } of translatedRanges?.(term)?.(text[field]) ??
-        [])
-        grades.fill(grade, start, end);
+  const mask = new Uint8Array(length);
+  for (const term of important) {
+    if (term.field && term.field !== field) continue;
+    const ranges = term.ranges(text[field]);
+    const translated = translatedRanges?.(term)?.(text[field]);
+    if (translated?.length) ranges.push(...translated);
+    for (const { start, end } of ranges) {
+      mask.fill(1, start, end);
+      onOccurrence?.({
+        start,
+        end,
+        keyword: term.text,
+        field: field === "title" ? "title" : "snippet",
+      });
     }
   }
   const marks: TextMark[] = [];
-  for (let at = 0; at < grades.length;) {
-    const grade = grades[at];
+  for (let at = 0; at < mask.length;) {
+    const marked = mask[at];
     const start = at++;
-    while (at < grades.length && grades[at] === grade) at++;
-    if (grade) marks.push({ start, end: at, important: grade === 2 });
+    while (at < mask.length && mask[at] === marked) at++;
+    if (marked) marks.push({ start, end: at });
   }
   return marks;
 }
@@ -101,7 +106,6 @@ function mergedMarks(
 export function prepareReportKeywordMarks({
   options: { region, interfaceLang, resultLanguageFilter } = {},
   importantKeywords,
-  queries,
 }: ReportKeywordContent) {
   const options = { region, interfaceLang, resultLangs: resultLanguageFilter };
   const priorities =
@@ -111,31 +115,14 @@ export function prepareReportKeywordMarks({
   const important = priorities.flatMap((query) =>
     compileQueryMarks(query, options),
   );
-  const ordinaryRules = new Map<number, QueryMark[]>();
-  function queryMarks(index: number) {
-    const existing = ordinaryRules.get(index);
-    if (existing) return existing;
-    const text = queries?.[index]?.text;
-    const marks =
-      typeof text === "string"
-        ? compileQueryMarks(text.slice(0, 2048), options)
-        : [];
-    ordinaryRules.set(index, marks);
-    return marks;
-  }
-  function glossary(indexes: number[]) {
-    return [
-      ...new Set(
-        [...important, ...indexes.flatMap(queryMarks)].map(({ text }) => text),
-      ),
-    ];
-  }
+  const glossary = [...new Set(important.map(({ text }) => text))];
 
   const russian = keywordMatcher({ resultLangs: "ru" });
   const translatedTerms = new Map<string, QueryMark["ranges"] | undefined>();
   function match(
     article: ReportKeywordArticle,
     translations?: ReadonlyMap<string, string>,
+    onOccurrence?: (occurrence: ReportKeywordOccurrence) => void,
   ): ArticleMarks | undefined {
     function translatedRanges(term: QueryMark) {
       const phrase = translations?.get(term.text);
@@ -157,27 +144,23 @@ export function prepareReportKeywordMarks({
       return translatedTerms.get(phrase);
     }
 
-    const indexes = new Set(
-      (article.sources ?? []).map(({ queryIndex }) => queryIndex),
-    );
-    const regular = [...indexes].flatMap(queryMarks);
-    if (!regular.length && !important.length) return undefined;
+    if (!important.length) return undefined;
     const text = searchText(article, options);
     const title = mergedMarks(
       text,
       "title",
       article.title.length,
-      regular,
       important,
       translations && translatedRanges,
+      onOccurrence,
     );
     const snippet = mergedMarks(
       text,
       "description",
       article.snippet.length,
-      regular,
       important,
       translations && translatedRanges,
+      onOccurrence,
     );
     return title.length || snippet.length ? { title, snippet } : undefined;
   }

@@ -627,7 +627,7 @@ button.outline[aria-pressed="true"] {
   margin: 0.85rem 0 0.35rem;
 }
 .report-results {
-  padding-inline-start: 1.65rem;
+  padding-inline-start: 3rem;
 }
 .report-filter-fields {
   display: grid;
@@ -643,9 +643,11 @@ button.outline[aria-pressed="true"] {
 .report-filter-fields textarea {
   min-height: 2.85rem;
 }
-.report-results li {
+.report-results > li {
   padding: 0.65rem 0;
   overflow-wrap: anywhere;
+}
+.report-results > li > article {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 132px;
 }
@@ -762,18 +764,8 @@ button.outline[aria-pressed="true"] {
 .report-keyword-tags mark {
   border-radius: 0.25rem;
   padding: 0.05rem 0.28rem;
-  background: #f9edaa;
-  color: #172338;
-}
-
-.report-keyword-tags .important {
   background: var(--important-keyword-background, #ffd5b5);
   color: var(--important-keyword-text, #000);
-}
-
-.report-results ::highlight(grm-keyword) {
-  background: #f9edaa;
-  color: inherit;
 }
 
 .report-results ::highlight(grm-important-keyword) {

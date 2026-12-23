@@ -302,7 +302,7 @@ async function main() {
         gotoWork = undefined;
       });
   }
-  const gotoTimer = setInterval(tickGoto, 10_000);
+  const gotoTimer = setInterval(tickGoto, 5000);
   tickGoto();
   const stopDailyMail = startDailyMail(database, config.DATABASE_URL);
   const stopRss = startRss(database);

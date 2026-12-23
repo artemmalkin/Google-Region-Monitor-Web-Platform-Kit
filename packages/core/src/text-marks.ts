@@ -16,13 +16,13 @@ export function importantKeywordStyle(color: string) {
   return { backgroundColor, color: luminance >= 0.179 ? "#000000" : "#ffffff" };
 }
 
-export type TextMark = { start: number; end: number; important: boolean };
+export type TextMark = { start: number; end: number };
 export type ArticleMarks = { title: TextMark[]; snippet: TextMark[] };
 
 export function markedParts(value: string, ranges: TextMark[] = []) {
   const parts: {
     text: string;
-    kind: "normal" | "keyword" | "important";
+    kind: "normal" | "important";
     start: number;
   }[] = [];
   let end = 0;
@@ -35,7 +35,7 @@ export function markedParts(value: string, ranges: TextMark[] = []) {
       });
     parts.push({
       text: value.slice(range.start, range.end),
-      kind: range.important ? "important" : "keyword",
+      kind: "important",
       start: range.start,
     });
     end = range.end;

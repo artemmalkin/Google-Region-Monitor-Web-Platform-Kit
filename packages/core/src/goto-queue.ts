@@ -40,6 +40,32 @@ function watchNeedsRenewal(until: Date | null, seconds: number, now: Date) {
   return !until || until.getTime() < now.getTime() + seconds * 500;
 }
 
+export async function watchReportGoto(
+  db: PrismaClient,
+  report: ReportState,
+  now = new Date(),
+) {
+  const { watchSeconds } = await readGotoPolicy(db);
+  if (!watchNeedsRenewal(report.gotoWatchedUntil, watchSeconds, now)) return;
+  const renewBefore = new Date(now.getTime() + watchSeconds * 500);
+  const watchedUntil = new Date(now.getTime() + watchSeconds * 1000);
+  // A page can open while the worker is updating the same report.
+  await db.$executeRaw`
+    WITH requested AS (
+      SELECT r.id FROM "ReportVersion" r
+      WHERE r.id = ${report.id}::uuid
+        AND r.status IN ('SUCCESS', 'PARTIAL')
+        AND (r."gotoWatchedUntil" IS NULL OR r."gotoWatchedUntil" < ${renewBefore})
+        AND (NOT r."gotoIndexed" OR EXISTS (
+          SELECT 1 FROM "ReportGoto" g WHERE g."reportId" = r.id
+        ))
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE "ReportVersion" r SET "gotoWatchedUntil" = ${watchedUntil}
+    FROM requested WHERE r.id = requested.id
+  `;
+}
+
 async function synchronizeReportGoto(
   db: PrismaClient,
   report: ReportState,
@@ -164,7 +190,7 @@ async function synchronizeReportGoto(
           ? new Date(now.getTime() + watchSeconds * 1000)
           : null;
       } else if (
-        completed.length &&
+        (completed.length || (index && !current.gotoIndexed)) &&
         current.gotoWatchedUntil !== null &&
         !(await tx.reportGoto.findFirst({
           where: { reportId: report.id },
@@ -185,13 +211,23 @@ async function synchronizeReportGoto(
   );
 }
 
-function backgroundRange(
+function backgroundScope(
   policy: GotoPolicy,
+  watched: Prisma.ReportVersionWhereInput,
   now: Date,
 ): Prisma.ReportVersionWhereInput {
   return policy.backgroundDays === null
     ? {}
-    : { generatedAt: { gte: dayCutoff(policy.backgroundDays, now.getTime()) } };
+    : {
+        OR: [
+          watched,
+          {
+            generatedAt: {
+              gte: dayCutoff(policy.backgroundDays, now.getTime()),
+            },
+          },
+        ],
+      };
 }
 
 export async function processGotoBackground(
@@ -199,7 +235,8 @@ export async function processGotoBackground(
   now = new Date(),
 ) {
   const policy = await readGotoPolicy(db);
-  if (policy.mode !== "CONTINUOUS") return;
+  const watched = { gotoWatchedUntil: { gt: now } };
+  const continuous = policy.mode === "CONTINUOUS";
   const reports = await db.reportVersion.findMany({
     where: {
       status: { in: ["SUCCESS", "PARTIAL"] },
@@ -207,12 +244,19 @@ export async function processGotoBackground(
         {
           gotoIndexed: false,
           content: { not: Prisma.DbNull },
-          ...backgroundRange(policy, now),
+          ...(continuous ? backgroundScope(policy, watched, now) : watched),
         },
-        { gotoEntries: { some: { resolution: { target: { not: null } } } } },
+        {
+          gotoEntries: { some: { resolution: { target: { not: null } } } },
+          ...(!continuous && watched),
+        },
       ],
     },
-    orderBy: [{ generatedAt: "desc" }, { id: "desc" }],
+    orderBy: [
+      { gotoWatchedUntil: { sort: "desc", nulls: "last" } },
+      { generatedAt: "desc" },
+      { id: "desc" },
+    ],
     take: 10,
     select: reportState,
   });
@@ -249,15 +293,11 @@ export function claimGoto(db: PrismaClient, userId: string, now = new Date()) {
         ],
         select: { reportId: true, gotoId: true },
       });
-    const background =
-      policy.backgroundDays === null
-        ? {}
-        : { OR: [watched, backgroundRange(policy, now)] };
     const assignment =
       policy.mode === "WATCHED"
         ? await next(watched)
         : ((policy.preferWatched ? await next(watched) : null) ??
-          (await next(background)));
+          (await next(backgroundScope(policy, watched, now))));
     if (!assignment) return null;
     const changed = await tx.reportVersion.updateMany({
       where: { id: assignment.reportId },

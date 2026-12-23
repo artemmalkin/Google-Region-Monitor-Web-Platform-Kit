@@ -309,6 +309,18 @@ test("collector merges identical destinations and preserves excluded and duplica
   assert.match(html, /&lt;script&gt;/);
   assert.ok(!html.includes(opaque));
   assert.match(html, /href="https:\/\/press\.com\.ar\/article"/);
+  const highlighted = renderReport(
+    {
+      ...resolved,
+      importantKeywords: ["urgent"],
+      entries: [
+        { ...resolved.entries[0], snippet: "Urgent news from the region" },
+      ],
+    },
+    true,
+  );
+  assert.match(highlighted, /<mark class="important">Urgent<\/mark> news/);
+  assert.equal(highlighted.match(/<mark\b/g)?.length, 1);
 });
 
 test("GOTO article routes that differ after # remain distinct without domain filters", () => {

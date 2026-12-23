@@ -20,6 +20,7 @@ import {
   completeGoto,
   processGotoBackground,
 } from "../packages/core/src/goto-queue";
+import { gotoLock } from "../packages/core/src/goto-policy";
 import { exportData } from "../packages/core/src/data-transfer";
 import { pruneExpiredReports } from "../packages/core/src/report-retention";
 import {
@@ -714,6 +715,104 @@ export async function testCollector(
           200,
         );
       }
+    },
+  );
+
+  await t.test(
+    "opening 25 articles does not wait for GOTO locks and watched reports still update",
+    async () => {
+      const job = await generate("deferred-preview", "google_api", 1, "news");
+      const task = await db.task.findUniqueOrThrow({
+        where: { id: job.taskId },
+      });
+      const config = collectionRequest.parse(task.requestConfig);
+      const [operation] = collectionPlan(config, 10)!;
+      const wrapper =
+        "https://www.google.com/goto?url=fixture_deferred_preview";
+      const result = parseProviderResult(operation, {
+        status: "success",
+        groups: {
+          news: { items: [{ title: "Deferred preview", url: wrapper }] },
+        },
+      });
+      const { content, summary } = compileReport(
+        profile.name,
+        config,
+        [{ operation, result, errorCode: null }],
+        new Date(),
+      );
+      assert.ok(await startTask(db, job.taskId, job.attempt));
+      await finishTask(db, job.taskId, job.attempt, {
+        kind: "success",
+        content,
+        summary,
+        html: renderReport(content),
+      });
+      const report = await db.reportVersion.findUniqueOrThrow({
+        where: { taskId: job.taskId },
+      });
+      const preview =
+        "reports/" + report.id + "/preview?items=25&page=1&watch=background";
+
+      let confirmLocked!: () => void;
+      let releaseLock!: () => void;
+      const locked = new Promise<void>((resolve) => {
+        confirmLocked = resolve;
+      });
+      const released = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const blocker = db.$transaction(
+        async (tx) => {
+          await gotoLock(tx);
+          await tx.$queryRaw`SELECT id FROM "ReportVersion" WHERE id = ${report.id}::uuid FOR UPDATE`;
+          confirmLocked();
+          await released;
+        },
+        { timeout: 15_000 },
+      );
+      try {
+        await Promise.race([locked, blocker]);
+        const response = await Promise.race([
+          request(preview, "GET", cookie),
+          delay(8_000, undefined, { ref: false }).then(() => {
+            throw new Error("Report preview waited for a GOTO lock.");
+          }),
+        ]);
+        assert.equal(response.status, 200);
+        assert.equal(
+          (await response.json()).content.entries[0].redirectUrl,
+          wrapper,
+        );
+      } finally {
+        releaseLock();
+        await blocker;
+      }
+
+      assert.equal((await request(preview, "GET", cookie)).status, 200);
+      const watching = await db.reportVersion.findUniqueOrThrow({
+        where: { id: report.id },
+      });
+      assert.equal(watching.gotoIndexed, false);
+      assert.ok(
+        watching.gotoWatchedUntil &&
+          watching.gotoWatchedUntil.getTime() > Date.now(),
+      );
+      await processGotoBackground(db);
+      const pending = await db.reportGoto.findFirstOrThrow({
+        where: { reportId: report.id },
+      });
+      const target = "https://news.example.org/deferred-preview";
+      await db.gotoResolution.update({
+        where: { id: pending.gotoId },
+        data: { target },
+      });
+      const before = await (await request(preview, "GET", cookie)).json();
+      assert.equal(before.content.entries[0].redirectUrl, wrapper);
+      await processGotoBackground(db);
+      const after = await (await request(preview, "GET", cookie)).json();
+      assert.notEqual(after.cursor, before.cursor);
+      assert.equal(after.content.entries[0].url, target);
     },
   );
 
@@ -2227,7 +2326,12 @@ export async function testCollector(
           cursor: string;
           keywordHighlightColor: string | null;
           content: {
-            entries: { url?: string | null; highlights?: unknown }[];
+            entries: {
+              url?: string | null;
+              highlights?: unknown;
+              sources: { source: string }[];
+            }[];
+            importantKeywords?: string[];
             queries: { groupName?: string }[];
           };
           marks: {
@@ -2385,9 +2489,20 @@ export async function testCollector(
       );
       const next = await publish("retention-next-version", {
         ...content,
+        queries: Array.from({ length: 100 }, (_, index) => ({
+          text: "RSS query " + index,
+          groupId: "group-1",
+          rssOnly: true,
+        })),
+        importantKeywords: Array.from(
+          { length: 100 },
+          (_, index) => "important " + index,
+        ),
         entries: Array.from({ length: 1200 }, (_, index) => ({
           ...content.entries[0],
           url: "https://news.example.org/article-" + index,
+          publishedAt: new Date().toISOString(),
+          sources: [{ source: "rss", queryIndex: index % 100, page: 1 }],
         })),
       });
       const large = await preview(
@@ -2398,6 +2513,9 @@ export async function testCollector(
       );
       assert.deepEqual(large.pageInfo, { page: 1, size: 0, total: 1200 });
       assert.equal(large.content.entries.length, 1200);
+      assert.equal(large.content.queries.length, 100);
+      assert.equal(large.content.importantKeywords?.length, 100);
+      assert.equal(large.content.entries[0].sources[0].source, "rss");
       assert.ok(
         large.content.entries.every(
           ({ highlights }) => highlights === undefined,

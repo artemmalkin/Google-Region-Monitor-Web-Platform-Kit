@@ -80,7 +80,7 @@ export function ReportPolicy() {
                 name="highlightKeywords"
                 defaultChecked={policy.highlightKeywords}
               />{" "}
-              Выделять ключевые слова в заголовках и аннотациях
+              Выделять важные ключевые слова в заголовках и аннотациях
             </label>
           </div>
           <div className="field-grid">

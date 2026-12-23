@@ -50,20 +50,25 @@ type Snapshot = {
   tags?: ReportMatchTag[];
 };
 
+const displayedTags = new WeakMap<Element, string>();
+
 function paintTags(row: Element, tags: ReportMatchTag[] = []) {
   const container = row.querySelector("[data-article-keywords]");
   if (!container) return;
   if (!tags.length) {
     if (container.hasChildNodes()) container.replaceChildren();
+    displayedTags.delete(container);
     return;
   }
+  const signature = JSON.stringify(tags);
+  if (displayedTags.get(container) === signature) return;
+  displayedTags.set(container, signature);
   const label = document.createElement("span");
-  label.textContent = "Совпадения в оригинале";
-  const chips = tags.map(({ text, important }) => {
+  label.textContent = "Важные ключевые слова";
+  const chips = tags.map(({ text, localized }) => {
     const chip = document.createElement("mark");
-    chip.translate = false;
+    chip.translate = !localized;
     chip.textContent = text;
-    if (important) chip.className = "important";
     return chip;
   });
   container.replaceChildren(label, ...chips);
@@ -77,7 +82,7 @@ export function useReportHighlights(
 ) {
   const articleRows = useRef(articles);
   const firstArticle = articles?.[0];
-  const { options, queries, importantKeywords } = content ?? {};
+  const { options, importantKeywords } = content ?? {};
   useLayoutEffect(() => {
     articleRows.current = articles;
   }, [articles]);
@@ -86,6 +91,7 @@ export function useReportHighlights(
     if (
       !enabled ||
       !firstArticle ||
+      !importantKeywords?.length ||
       !element ||
       typeof Worker === "undefined" ||
       typeof Highlight === "undefined" ||
@@ -101,11 +107,10 @@ export function useReportHighlights(
       worker.postMessage(message);
     }
 
-    const regular = registry("grm-keyword");
     const important = registry("grm-important-keyword");
     const nearby = new Set<number>();
     const snapshots = new Map<number, Snapshot>();
-    const painted = new Map<number, { highlight: Highlight; range: Range }[]>();
+    const painted = new Map<number, Range[]>();
     const pending = new Set<number>();
     let revision = 0;
     let glossaryRevision = 0;
@@ -121,8 +126,7 @@ export function useReportHighlights(
     let translations = new Map<string, string>();
 
     function clear(index: number) {
-      for (const { highlight, range } of painted.get(index) ?? [])
-        highlight.delete(range);
+      for (const range of painted.get(index) ?? []) important.delete(range);
       painted.delete(index);
     }
 
@@ -132,7 +136,7 @@ export function useReportHighlights(
       if (!row) return;
       paintTags(row, snapshot.tags);
       if (!snapshot.marks) return;
-      const ranges: { highlight: Highlight; range: Range }[] = [];
+      const ranges: Range[] = [];
       for (const field of fields) {
         const container = articleField(row, field);
         const marks = snapshot.marks[field];
@@ -143,16 +147,15 @@ export function useReportHighlights(
         )
           continue;
         const nodes = textNodes(container);
-        for (const { start, end, important: priority } of marks) {
+        for (const { start, end } of marks) {
           const first = nodes.find((point) => point.end > start);
           const last = nodes.find((point) => point.end >= end);
           if (!first || !last) continue;
           const range = document.createRange();
           range.setStart(first.node, start - first.start);
           range.setEnd(last.node, end - last.start);
-          const highlight = priority ? important : regular;
-          highlight.add(range);
-          ranges.push({ highlight, range });
+          important.add(range);
+          ranges.push(range);
         }
       }
       painted.set(index, ranges);
@@ -225,10 +228,7 @@ export function useReportHighlights(
         paint(match.index, snapshot);
       }
     };
-    send({
-      content: { options, queries, importantKeywords },
-      queryIndexes: queries?.map((_, index) => index) ?? [],
-    });
+    send({ content: { options, importantKeywords } });
 
     const intersection = new IntersectionObserver(
       (rows) => {
@@ -303,5 +303,5 @@ export function useReportHighlights(
       for (const index of painted.keys()) clear(index);
       for (const row of element.children) paintTags(row);
     };
-  }, [list, firstArticle, options, queries, importantKeywords, enabled]);
+  }, [list, firstArticle, options, importantKeywords, enabled]);
 }
