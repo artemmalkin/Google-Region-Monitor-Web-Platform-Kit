@@ -763,7 +763,9 @@ export class MonitoringService {
       },
     });
     const revision = version
-      ? await updateReportGoto(db, version, Boolean(range?.watch))
+      ? range?.batch?.after
+        ? version.gotoRevision
+        : await updateReportGoto(db, version, Boolean(range?.watch))
       : 0;
     const cursor = version
       ? revision
@@ -1420,6 +1422,7 @@ export class MonitoringController {
     @Query("excludedDomains") excludedDomains?: string,
     @Query("mediaCountry") mediaCountry?: string,
     @Query("mediaFilter") mediaFilter?: string,
+    @Query("batch") batch?: string,
   ) {
     return this.service.reportPreview(
       request,
@@ -1435,6 +1438,7 @@ export class MonitoringController {
         excludedDomains,
         mediaCountry,
         mediaFilter,
+        batch,
       ),
     );
   }
@@ -1453,6 +1457,7 @@ export class MonitoringController {
     @Query("excludedDomains") excludedDomains?: string,
     @Query("mediaCountry") mediaCountry?: string,
     @Query("mediaFilter") mediaFilter?: string,
+    @Query("batch") batch?: string,
   ) {
     return this.service.taskPreview(
       request,
@@ -1468,6 +1473,7 @@ export class MonitoringController {
         excludedDomains,
         mediaCountry,
         mediaFilter,
+        batch,
       ),
     );
   }
@@ -1486,6 +1492,7 @@ export class MonitoringController {
     @Query("excludedDomains") excludedDomains?: string,
     @Query("mediaCountry") mediaCountry?: string,
     @Query("mediaFilter") mediaFilter?: string,
+    @Query("batch") batch?: string,
   ) {
     return this.service.versionPreview(
       request,
@@ -1501,6 +1508,7 @@ export class MonitoringController {
         excludedDomains,
         mediaCountry,
         mediaFilter,
+        batch,
       ),
     );
   }

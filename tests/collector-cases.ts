@@ -2227,7 +2227,7 @@ export async function testCollector(
           cursor: string;
           keywordHighlightColor: string | null;
           content: {
-            entries: { highlights?: unknown }[];
+            entries: { url?: string | null; highlights?: unknown }[];
             queries: { groupName?: string }[];
           };
           marks: {
@@ -2402,6 +2402,66 @@ export async function testCollector(
         large.content.entries.every(
           ({ highlights }) => highlights === undefined,
         ),
+      );
+      const secondPage = await preview(
+        "reports/" + next.id + "/preview",
+        2,
+        "100",
+        cookie,
+      );
+      assert.deepEqual(secondPage.pageInfo, {
+        page: 2,
+        size: 100,
+        total: 1200,
+      });
+      assert.equal(secondPage.content.entries.length, 100);
+      assert.equal(
+        secondPage.content.entries[0].url,
+        "https://news.example.org/article-100",
+      );
+      assert.equal(
+        secondPage.content.entries.at(-1)?.url,
+        "https://news.example.org/article-199",
+      );
+      const prefix = "reports/" + next.id + "/preview?items=all&batch=";
+      async function loadBatch(batch: string, known = "") {
+        const response = await request(
+          prefix + batch + "&known=" + known,
+          "GET",
+          cookie,
+        );
+        assert.equal(response.status, 200);
+        return response.json();
+      }
+      const opening = await loadBatch("0:50");
+      assert.deepEqual(opening.pageInfo, { page: 1, size: 0, total: 1200 });
+      assert.equal(opening.content.entries.length, 50);
+      assert.equal(opening.marks.length, 50);
+      const continuation = await loadBatch("50:200", opening.cursor);
+      assert.equal(continuation.content, undefined);
+      assert.equal(continuation.batch.after, 50);
+      assert.equal(continuation.batch.entries.length, 200);
+      assert.equal(
+        continuation.batch.entries[0].url,
+        "https://news.example.org/article-50",
+      );
+      assert.equal(continuation.marks.length, 200);
+      const last = await loadBatch("1150:200", opening.cursor);
+      assert.equal(last.batch.entries.length, 50);
+      assert.equal(
+        last.batch.entries.at(-1).url,
+        "https://news.example.org/article-1199",
+      );
+      const stale = await loadBatch("50:200", "obsolete");
+      assert.equal(stale.batch, undefined);
+      assert.equal(
+        stale.content.entries[0].url,
+        "https://news.example.org/article-0",
+      );
+      assert.equal(stale.content.entries.length, 200);
+      assert.equal(
+        (await request(prefix + "0:1000", "GET", cookie)).status,
+        400,
       );
       assert.equal(next.version, today.version + 1);
       assert.equal(

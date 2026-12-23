@@ -15,9 +15,11 @@ export type HighlightRequest =
         index: number;
         revision: number;
         entry: ReportKeywordArticle;
-        translated: boolean;
+        original?: ReportKeywordArticle;
       }[];
     };
+
+export type ReportMatchTag = { text: string; important: boolean };
 
 export type HighlightResult =
   | { terms: string[] }
@@ -26,12 +28,29 @@ export type HighlightResult =
         index: number;
         revision: number;
         marks: ArticleMarks | undefined;
+        tags: ReportMatchTag[];
       }[];
     };
 
 const worker = self as unknown as DedicatedWorkerGlobalScope;
 let highlights: ReturnType<typeof prepareReportKeywordMarks> | undefined;
 let translations = new Map<string, string>();
+
+function tagsFor(article: ReportKeywordArticle): ReportMatchTag[] {
+  const match = highlights?.match(article);
+  if (!match) return [];
+  const terms = new Map<string, ReportMatchTag>();
+  for (const field of ["title", "snippet"] as const) {
+    for (const { start, end, important } of match[field]) {
+      const text = article[field].slice(start, end);
+      const key = text.normalize("NFKC").toLowerCase();
+      if (important || !terms.has(key)) terms.set(key, { text, important });
+    }
+  }
+  return [...terms.values()].sort(
+    (a, b) => Number(b.important) - Number(a.important),
+  );
+}
 
 worker.onmessage = ({ data }: MessageEvent<HighlightRequest>) => {
   if ("content" in data) {
@@ -43,10 +62,11 @@ worker.onmessage = ({ data }: MessageEvent<HighlightRequest>) => {
     translations = new Map(data.translations);
   } else {
     worker.postMessage({
-      matches: data.articles.map(({ index, revision, entry, translated }) => ({
+      matches: data.articles.map(({ index, revision, entry, original }) => ({
         index,
         revision,
-        marks: highlights?.match(entry, translated ? translations : undefined),
+        marks: highlights?.match(entry, original ? translations : undefined),
+        tags: original ? tagsFor(original) : [],
       })),
     } satisfies HighlightResult);
   }

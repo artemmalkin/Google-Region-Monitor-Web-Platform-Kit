@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import type {
   ReportKeywordArticle,
   ReportKeywordContent,
@@ -7,6 +7,7 @@ import type { ArticleMarks } from "../../../packages/core/src/text-marks";
 import type {
   HighlightRequest,
   HighlightResult,
+  ReportMatchTag,
 } from "./report-highlights.worker";
 
 const fields = ["title", "snippet"] as const;
@@ -46,7 +47,27 @@ type Snapshot = {
   glossaryRevision: number;
   revision: number;
   marks?: ArticleMarks;
+  tags?: ReportMatchTag[];
 };
+
+function paintTags(row: Element, tags: ReportMatchTag[] = []) {
+  const container = row.querySelector("[data-article-keywords]");
+  if (!container) return;
+  if (!tags.length) {
+    if (container.hasChildNodes()) container.replaceChildren();
+    return;
+  }
+  const label = document.createElement("span");
+  label.textContent = "Совпадения в оригинале";
+  const chips = tags.map(({ text, important }) => {
+    const chip = document.createElement("mark");
+    chip.translate = false;
+    chip.textContent = text;
+    if (important) chip.className = "important";
+    return chip;
+  });
+  container.replaceChildren(label, ...chips);
+}
 
 export function useReportHighlights(
   list: RefObject<HTMLOListElement | null>,
@@ -54,12 +75,17 @@ export function useReportHighlights(
   articles: ReportKeywordArticle[] | undefined,
   enabled: boolean,
 ) {
+  const articleRows = useRef(articles);
+  const firstArticle = articles?.[0];
+  const { options, queries, importantKeywords } = content ?? {};
+  useLayoutEffect(() => {
+    articleRows.current = articles;
+  }, [articles]);
   useEffect(() => {
     const element = list.current;
     if (
       !enabled ||
-      !content ||
-      !articles?.length ||
+      !firstArticle ||
       !element ||
       typeof Worker === "undefined" ||
       typeof Highlight === "undefined" ||
@@ -103,7 +129,9 @@ export function useReportHighlights(
     function paint(index: number, snapshot: Snapshot) {
       clear(index);
       const row = element?.children.item(index);
-      if (!row || !snapshot.marks) return;
+      if (!row) return;
+      paintTags(row, snapshot.tags);
+      if (!snapshot.marks) return;
       const ranges: { highlight: Highlight; range: Range }[] = [];
       for (const field of fields) {
         const container = articleField(row, field);
@@ -134,7 +162,7 @@ export function useReportHighlights(
       frame = 0;
       const batch = [];
       for (const index of pending) {
-        const source = articles?.[index];
+        const source = articleRows.current?.[index];
         const row = element?.children.item(index);
         if (!nearby.has(index) || !source || !row) continue;
         const title = source.title
@@ -164,7 +192,7 @@ export function useReportHighlights(
           index,
           revision: snapshot.revision,
           entry: { ...source, title, snippet },
-          translated,
+          original: translated ? source : undefined,
         });
       }
       pending.clear();
@@ -193,22 +221,13 @@ export function useReportHighlights(
         const snapshot = snapshots.get(match.index);
         if (snapshot?.revision !== match.revision) continue;
         snapshot.marks = match.marks;
+        snapshot.tags = match.tags;
         paint(match.index, snapshot);
       }
     };
     send({
-      content: {
-        options: content.options,
-        queries: content.queries,
-        importantKeywords: content.importantKeywords,
-      },
-      queryIndexes: [
-        ...new Set(
-          articles.flatMap(
-            ({ sources }) => sources?.map(({ queryIndex }) => queryIndex) ?? [],
-          ),
-        ),
-      ],
+      content: { options, queries, importantKeywords },
+      queryIndexes: queries?.map((_, index) => index) ?? [],
     });
 
     const intersection = new IntersectionObserver(
@@ -232,7 +251,13 @@ export function useReportHighlights(
     for (const row of element.children) intersection.observe(row);
 
     const translatedText = new MutationObserver((changes) => {
-      for (const { target } of changes) {
+      for (const { target, addedNodes } of changes) {
+        if (target === element) {
+          for (const node of addedNodes) {
+            if (node instanceof HTMLLIElement) intersection.observe(node);
+          }
+          continue;
+        }
         const text = target instanceof Element ? target : target.parentElement;
         const field = text?.closest("[data-article-text]");
         const row = field?.closest<HTMLLIElement>("[data-article-index]");
@@ -276,6 +301,7 @@ export function useReportHighlights(
       glossary.remove();
       worker.terminate();
       for (const index of painted.keys()) clear(index);
+      for (const row of element.children) paintTags(row);
     };
-  }, [list, content, articles, enabled]);
+  }, [list, firstArticle, options, queries, importantKeywords, enabled]);
 }

@@ -31,6 +31,17 @@ function articlePreference() {
   return "25";
 }
 
+type ReportArticle = {
+  title: string;
+  snippet: string;
+  display: string;
+  url: string | null;
+  redirectUrl?: string;
+  publishedAt?: string;
+  media?: { kind: string; country: string | null };
+  sources: { source: string; queryIndex: number; page: number }[];
+};
+
 type Preview = {
   cursor: string;
   live?: boolean;
@@ -39,6 +50,7 @@ type Preview = {
   personal?: boolean;
   canExport?: boolean;
   marks?: (Mark | null)[];
+  batch?: { after: number; entries: ReportArticle[] };
   pageInfo?: { total: number; page: number; size: number };
   version?: {
     id: string;
@@ -87,16 +99,7 @@ type Preview = {
       page: number;
       count: number;
     }[];
-    entries?: {
-      title: string;
-      snippet: string;
-      display: string;
-      url: string | null;
-      redirectUrl?: string;
-      publishedAt?: string;
-      media?: { kind: string; country: string | null };
-      sources: { source: string; queryIndex: number; page: number }[];
-    }[];
+    entries?: ReportArticle[];
   } | null;
 };
 
@@ -266,33 +269,64 @@ export function ReportPreview({
     let cursor = "";
     let timer: ReturnType<typeof setTimeout>;
     let live = false;
+    let loaded = 0;
+    let total = 0;
+    let restarts = 0;
     const controller = new AbortController();
     async function refresh() {
+      let delay = 3000;
       try {
-        const value = await api<Preview>(
-          viewPath + "&known=" + encodeURIComponent(cursor),
-          {
-            signal: controller.signal,
-          },
+        const loading = size === "all" && (!cursor || loaded < total);
+        const fallback = loading && restarts >= 2;
+        const params = new URLSearchParams({ known: fallback ? "" : cursor });
+        if (loading && !fallback)
+          params.set("batch", loaded + ":" + (loaded ? 200 : 50));
+        const { batch: receivedBatch, ...value } = await api<Preview>(
+          viewPath + "&" + params,
+          { signal: controller.signal },
         );
         if (controller.signal.aborted) return;
+        const batch = loading ? receivedBatch : undefined;
         const changed = value.cursor !== cursor;
+        if (changed && loading && loaded) restarts++;
         cursor = value.cursor;
         live = Boolean(value.live);
-        setReport((previous) => ({
-          ...(changed ? undefined : previous),
-          ...value,
-          viewPath,
-        }));
+        total = value.pageInfo?.total ?? 0;
+        if (batch) loaded = batch.after + batch.entries.length;
+        else if (changed || value.content)
+          loaded = value.content?.entries?.length ?? 0;
+
+        setReport((previous) => {
+          if (batch && previous?.content && previous.viewPath === viewPath) {
+            return {
+              ...previous,
+              ...value,
+              content: {
+                ...previous.content,
+                entries: [
+                  ...(previous.content.entries ?? []),
+                  ...batch.entries,
+                ],
+              },
+              marks: [...(previous.marks ?? []), ...(value.marks ?? [])],
+            };
+          }
+          return { ...(changed ? undefined : previous), ...value, viewPath };
+        });
         setError("");
+        delay =
+          size === "all" && loaded < total
+            ? 60
+            : live
+              ? 1200
+              : size === "all"
+                ? 8000
+                : 3000;
       } catch (failure) {
         if (!controller.signal.aborted) setError(messageFor(failure));
       } finally {
         if (!controller.signal.aborted)
-          timer = setTimeout(
-            () => void refresh(),
-            live ? 1200 : size === "all" ? 8000 : 3000,
-          );
+          timer = setTimeout(() => void refresh(), delay);
       }
     }
     void refresh();
@@ -691,6 +725,14 @@ export function ReportPreview({
         include !== undefined &&
         exclude !== undefined &&
         !error && <p role="status">Обновляем список статей…</p>}
+      {articles &&
+        size === "all" &&
+        report?.pageInfo &&
+        articles.length < report.pageInfo.total && (
+          <p role="status">
+            Загружено {articles.length} из {report.pageInfo.total} статей…
+          </p>
+        )}
       {articles && (
         <ol
           ref={list}
@@ -776,6 +818,7 @@ export function ReportPreview({
                   {entry.snippet && (
                     <span data-article-text="snippet">{entry.snippet}</span>
                   )}
+                  <div className="report-keyword-tags" data-article-keywords />
                   <small>
                     {entry.sources
                       .map((row) =>

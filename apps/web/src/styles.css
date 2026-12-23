@@ -646,6 +646,8 @@ button.outline[aria-pressed="true"] {
 .report-results li {
   padding: 0.65rem 0;
   overflow-wrap: anywhere;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 132px;
 }
 .report-results li + li {
   border-top: 1px solid #dfe7ef;
@@ -743,6 +745,30 @@ button.outline[aria-pressed="true"] {
 
 .report-translation-terms > span {
   display: block;
+}
+
+.report-keyword-tags:empty {
+  display: none;
+}
+
+.report-keyword-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+}
+
+.report-keyword-tags mark {
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.28rem;
+  background: #f9edaa;
+  color: #172338;
+}
+
+.report-keyword-tags .important {
+  background: var(--important-keyword-background, #ffd5b5);
+  color: var(--important-keyword-text, #000);
 }
 
 .report-results ::highlight(grm-keyword) {

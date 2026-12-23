@@ -26,6 +26,7 @@ export function articleRange(
   excludedDomains?: string,
   mediaCountry?: string,
   mediaFilter?: string,
+  batch?: string,
 ) {
   if (
     [
@@ -38,6 +39,7 @@ export function articleRange(
       excludedDomains,
       mediaCountry,
       mediaFilter,
+      batch,
     ].every((value) => value === undefined)
   )
     return undefined;
@@ -57,6 +59,20 @@ export function articleRange(
     watch: watch === "1",
     page: input(z.coerce.number().int().min(1).max(100_000), page ?? "1"),
     size: input(z.enum(["25", "50", "100", "all"]), items ?? "25"),
+    batch:
+      items === "all" && batch !== undefined
+        ? input(
+            z
+              .string()
+              .regex(/^\d{1,7}:\d{1,3}$/)
+              .transform((value) => {
+                const [after, count] = value.split(":").map(Number);
+                return { after, count };
+              })
+              .refine(({ count }) => count >= 1 && count <= 200),
+            batch,
+          )
+        : undefined,
     queries: ids ? [...new Set(ids.split(",").map(Number))].slice(0, 500) : [],
     keywords: input(z.string().trim().max(200), search ?? "")
       .split(/\s+/)
@@ -131,6 +147,26 @@ function withQueryGroups(content: unknown, rawGroups: unknown) {
   };
 }
 
+function mediaJoin(when: Prisma.Sql) {
+  return Prisma.sql`LEFT JOIN LATERAL (
+    SELECT COALESCE(
+      "mediaResults"->(item.entry->>'url'),
+      CASE WHEN EXISTS (
+        SELECT 1 FROM unnest(ARRAY[${Prisma.join(socialMediaDomains)}]::text[]) AS social(domain)
+        WHERE site.host = social.domain OR right(site.host, length(social.domain) + 1) = '.' || social.domain
+      ) THEN '{"kind":"social","country":null}'::jsonb END,
+      CASE WHEN cache.domain IS NOT NULL THEN jsonb_build_object('country', cache.country, 'kind', cache.kind) END
+    ) AS media
+    FROM (VALUES (regexp_replace(lower(rtrim(
+      substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"}), '.')), '^www[.]', ''))) AS site(host)
+    LEFT JOIN "MediaDomain" cache ON cache.domain = site.host
+    WHERE ${when}
+  ) AS assessment ON true`;
+}
+
+const annotatedArticle = Prisma.sql`CASE WHEN assessment.media IS NULL THEN item.entry
+  ELSE item.entry || jsonb_build_object('media', assessment.media) END`;
+
 export async function reportPage(
   runtime: Runtime,
   sessionId: string,
@@ -139,7 +175,8 @@ export async function reportPage(
   known: string,
 ) {
   const size = range.size === "all" ? 0 : Number(range.size);
-  const policy = await readReportPolicy(runtime.database);
+  const following = range.batch?.after ?? 0;
+  const byMedia = range.mediaFilter !== "all";
   const publisher = source.live
     ? Prisma.sql`SELECT preview AS content, "taskId", "taskId"::text || '.' || "liveRevision"::text AS cursor,
         false AS "mediaEnabled", NULL::jsonb AS "mediaResults"
@@ -200,72 +237,82 @@ export async function reportPage(
     range.keywords.length ||
     hasDomains ||
     range.mediaFilter !== "all"
-      ? Prisma.sql`SELECT content, cursor, COALESCE((
+      ? Prisma.sql`SELECT content, cursor, "mediaEnabled", "mediaResults", COALESCE((
         SELECT jsonb_agg(item.entry ORDER BY item.position)
         FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
         ${hostColumn}
         WHERE true ${queryFilter} ${keywordFilter} ${allowedFilter} ${excludedFilter} ${mediaFilter}
       ), '[]'::jsonb) AS entries FROM annotated`
-      : Prisma.sql`SELECT content, cursor, entries FROM annotated`;
-  const [row] = await runtime.database.$queryRaw<
-    {
-      content: Prisma.JsonValue | null;
-      cursor: string;
-      unchanged: boolean;
-      articles: Prisma.JsonValue[];
-      queryGroups: Prisma.JsonValue | null;
-      total: number;
-      page: number;
-    }[]
-  >`
-    WITH doc AS (${publisher}), source_data AS (
-      SELECT content, cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
-        THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
-    ), annotated AS (
-      SELECT content, cursor, CASE WHEN "mediaEnabled" THEN COALESCE((
-        SELECT jsonb_agg(item.entry ||
-          CASE WHEN assessment.media IS NULL THEN '{}'::jsonb
-            ELSE jsonb_build_object('media', assessment.media) END ORDER BY item.position)
-        FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
-        CROSS JOIN LATERAL (VALUES (regexp_replace(lower(rtrim(
-          substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"}), '.')), '^www[.]', ''))) AS site(host)
-        LEFT JOIN "MediaDomain" cache ON cache.domain = site.host
-        CROSS JOIN LATERAL (VALUES (COALESCE(
-          "mediaResults"->(item.entry->>'url'),
-          CASE WHEN EXISTS (
-            SELECT 1 FROM unnest(ARRAY[${Prisma.join(socialMediaDomains)}]::text[]) AS social(domain)
-            WHERE site.host = social.domain OR right(site.host, length(social.domain) + 1) = '.' || social.domain
-          ) THEN '{"kind":"social","country":null}'::jsonb END,
-          CASE WHEN cache.domain IS NOT NULL THEN jsonb_build_object('country', cache.country, 'kind', cache.kind) END
-        ))) AS assessment(media)
-      ), '[]'::jsonb) ELSE entries END AS entries FROM source_data
-    ), data AS (${filtered}), totals AS (
-      SELECT *, jsonb_array_length(entries) AS total, cursor = ${known}::text AS unchanged FROM data
-    ),
-    bounds AS (
-      SELECT *, CASE WHEN ${size}::int = 0 THEN 1 ELSE
-        LEAST(GREATEST(1, ceil(total::numeric / NULLIF(${size}::int, 0)))::int, ${range.page}::int) END AS page
-      FROM totals
-    )
-    SELECT CASE WHEN NOT unchanged AND jsonb_typeof(content) = 'object'
-      THEN content - 'entries' - 'debugLinks' END AS content,
-      cursor, unchanged, total, page,
-      CASE WHEN NOT unchanged THEN (
-        SELECT revision."configJson"->'queryGroups'
-        FROM doc JOIN "Task" task ON task.id = doc."taskId"
-        JOIN "ProfileRevision" revision ON revision."profileId" = task."profileId"
-          AND revision.revision = task."profileRevision"
-      ) END AS "queryGroups",
-      COALESCE((
-        SELECT jsonb_agg(
-          CASE WHEN unchanged
-            THEN jsonb_build_array(entries->idx->>'url', entries->idx->>'redirectUrl', entries->idx->>'visitAlias')
-            ELSE entries->idx END ORDER BY idx)
-        FROM generate_series(CASE WHEN ${size}::int = 0 THEN 0 ELSE (page-1)*${size}::int END,
-          CASE WHEN ${size}::int = 0 THEN total-1 ELSE LEAST(total, page*${size}::int)-1 END) AS idx
-      ), '[]'::jsonb) AS articles
-    FROM bounds
-  `;
+      : Prisma.sql`SELECT * FROM annotated`;
+  const annotated = byMedia
+    ? Prisma.sql`SELECT content, cursor, "mediaEnabled", "mediaResults",
+        CASE WHEN "mediaEnabled" THEN COALESCE((
+          SELECT jsonb_agg(${annotatedArticle} ORDER BY item.position)
+          FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
+          ${mediaJoin(Prisma.sql`"mediaEnabled"`)}
+        ), '[]'::jsonb) ELSE entries END AS entries FROM source_data`
+    : Prisma.sql`SELECT * FROM source_data`;
+  const start = range.batch
+    ? Prisma.sql`CASE WHEN unchanged THEN LEAST(total, ${following}::int) ELSE 0 END`
+    : size
+      ? Prisma.sql`(page - 1) * ${size}::int`
+      : Prisma.sql`0`;
+  const stop = range.batch
+    ? Prisma.sql`LEAST(total, (${start}) + ${range.batch.count}::int)`
+    : size
+      ? Prisma.sql`LEAST(total, page * ${size}::int)`
+      : Prisma.sql`total`;
+  const [policy, session, [row]] = await Promise.all([
+    readReportPolicy(runtime.database),
+    runtime.database.userSession.findUnique({
+      where: { id: sessionId },
+      select: { tokenHash: true },
+    }),
+    runtime.database.$queryRaw<
+      {
+        content: Prisma.JsonValue | null;
+        cursor: string;
+        unchanged: boolean;
+        append: boolean;
+        articles: Prisma.JsonValue[];
+        queryGroups: Prisma.JsonValue | null;
+        total: number;
+        page: number;
+      }[]
+    >`
+      WITH doc AS (${publisher}), source_data AS (
+        SELECT content, cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
+          THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
+      ), annotated AS (${annotated}), data AS (${filtered}), totals AS (
+        SELECT *, jsonb_array_length(entries) AS total, cursor = ${known}::text AS unchanged FROM data
+      ),
+      bounds AS (
+        SELECT *, unchanged AND ${following > 0}::boolean AS append,
+          CASE WHEN ${size}::int = 0 THEN 1 ELSE
+          LEAST(GREATEST(1, ceil(total::numeric / NULLIF(${size}::int, 0)))::int, ${range.page}::int) END AS page
+        FROM totals
+      )
+      SELECT CASE WHEN NOT unchanged AND jsonb_typeof(content) = 'object'
+        THEN content - 'entries' - 'debugLinks' END AS content,
+        cursor, unchanged, append, total, page,
+        CASE WHEN NOT unchanged THEN (
+          SELECT revision."configJson"->'queryGroups'
+          FROM doc JOIN "Task" task ON task.id = doc."taskId"
+          JOIN "ProfileRevision" revision ON revision."profileId" = task."profileId"
+            AND revision.revision = task."profileRevision"
+        ) END AS "queryGroups",
+        COALESCE((
+          SELECT jsonb_agg(
+            CASE WHEN unchanged AND NOT append
+              THEN jsonb_build_array(item.entry->>'url', item.entry->>'redirectUrl', item.entry->>'visitAlias')
+              ELSE ${byMedia ? Prisma.sql`item.entry` : annotatedArticle} END ORDER BY item.position)
+          FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
+          ${byMedia ? Prisma.empty : mediaJoin(Prisma.sql`"mediaEnabled" AND (NOT unchanged OR append)`)}
+          WHERE item.position > (${start}) AND item.position <= (${stop})
+        ), '[]'::jsonb) AS articles
+      FROM bounds
+    `,
+  ]);
   if (!row) return null;
   const keys = row.articles.map((item) => {
     const { url, redirectUrl, visitAlias } = Array.isArray(item)
@@ -279,10 +326,6 @@ export async function reportPage(
         ? visitAlias
         : null;
     return primary ? [primary, ...(alternate ? [alternate] : [])] : [];
-  });
-  const session = await runtime.database.userSession.findUnique({
-    where: { id: sessionId },
-    select: { tokenHash: true },
   });
   const visited = await lookupVisits(
     runtime.redis,
@@ -304,6 +347,7 @@ export async function reportPage(
   const expires = (Math.floor(Date.now() / 3_600_000) + 2) * 3_600_000;
   return {
     cursor: row.cursor,
+    ...(row.append && { batch: { after: following, entries: row.articles } }),
     keywordHighlightColor: policy.highlightKeywords
       ? policy.importantKeywordColor
       : null,

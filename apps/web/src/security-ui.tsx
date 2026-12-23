@@ -47,14 +47,21 @@ export function ErrorNotice({ children }: { children: ReactNode }) {
   ) : null;
 }
 
+const dateFormat = {
+  short: new Intl.DateTimeFormat("ru", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }),
+  medium: new Intl.DateTimeFormat("ru", {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  }),
+};
 export function dateLabel(
   value: string,
   timeStyle: "short" | "medium" = "short",
 ) {
-  return new Intl.DateTimeFormat("ru", {
-    dateStyle: "medium",
-    timeStyle,
-  }).format(new Date(value));
+  return dateFormat[timeStyle].format(new Date(value));
 }
 
 export function InviteForm({
