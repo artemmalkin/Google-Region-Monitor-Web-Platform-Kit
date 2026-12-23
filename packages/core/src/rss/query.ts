@@ -6,6 +6,13 @@ import {
 } from "./keywords";
 
 type Evaluation = (text: SearchText) => number | null;
+export type QueryMark = {
+  ranges: NonNullable<
+    ReturnType<ReturnType<typeof keywordMatcher>["term"]>
+  >["ranges"];
+  field: "title" | "description" | null;
+};
+
 type Rule = {
   evaluate: Evaluation;
   key?: string;
@@ -61,7 +68,11 @@ function negate(evaluate: Evaluation): Evaluation {
   return (text) => (evaluate(text) === null ? 0 : null);
 }
 
-export function compileRssQuery(query: string, options: KeywordOptions = {}) {
+export function compileRssQuery(
+  query: string,
+  options: KeywordOptions = {},
+  mark?: (keyword: QueryMark) => void,
+) {
   const { hasAlias, term } = keywordMatcher(options);
   const tokens =
     query
@@ -69,7 +80,12 @@ export function compileRssQuery(query: string, options: KeywordOptions = {}) {
       .match(/[+-]?(?:[a-z]+:)?"[^"]*"|[^\s()"|]+|[()|]/giu) ?? [];
   let offset = 0;
   const domainExclusions: Evaluation[] = [];
-  function group(depth: number, title = false, strict = false): Evaluation {
+  function group(
+    depth: number,
+    title = false,
+    strict = false,
+    excluded = false,
+  ): Evaluation {
     const branches: { rules: Rule[]; strict: boolean }[] = [];
     let rules: Rule[] = [];
     let required = strict;
@@ -117,7 +133,12 @@ export function compileRssQuery(query: string, options: KeywordOptions = {}) {
       if (scope && !value) value = tokens[offset++] ?? "";
       if (value === "(") {
         if (depth >= 20) return () => null;
-        const nested = group(depth + 1, inTitle, strict || negative);
+        const nested = group(
+          depth + 1,
+          inTitle,
+          strict || negative,
+          excluded || negative,
+        );
         rules.push({ evaluate: negative ? negate(nested) : nested });
         continue;
       }
@@ -144,6 +165,15 @@ export function compileRssQuery(query: string, options: KeywordOptions = {}) {
       }
       const keyword = term(value, literal, !negative && !strict);
       if (!keyword) continue;
+      if (!negative && !excluded && (!keyword.stop || literal))
+        mark?.({
+          ranges: keyword.ranges,
+          field: inTitle
+            ? "title"
+            : scope?.endsWith("text")
+              ? "description"
+              : null,
+        });
       const evaluate: Evaluation = negative
         ? (text) => (keyword.match(text, inTitle) ? null : 0)
         : (text) => keyword.match(text, inTitle) || null;

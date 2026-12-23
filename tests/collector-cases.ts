@@ -2170,10 +2170,11 @@ export async function testCollector(
         [28, "https://notexample.ru/article"],
       ]);
       const content = {
-        queries: [{ text: "fixture", groupId: null }],
+        queries: [{ text: "Headline", groupId: "group-1" }],
+        importantKeywords: ["urgent"],
         entries: Array.from({ length: 31 }, (_, index) => ({
           title: "Headline " + index,
-          snippet: "",
+          snippet: index === 0 ? "An urgent update" : "",
           display:
             index === 30 ? "archive.example.ru › articles" : "news.example.org",
           url:
@@ -2223,7 +2224,11 @@ export async function testCollector(
         );
         assert.equal(response.status, 200);
         return (await response.json()) as {
-          content: { entries: unknown[] };
+          cursor: string;
+          content: {
+            entries: { highlights?: unknown }[];
+            queries: { groupName?: string }[];
+          };
           marks: {
             keys: string[];
             signature: string;
@@ -2236,6 +2241,31 @@ export async function testCollector(
       const first = await preview(url, 1, "25", cookie);
       assert.deepEqual(first.pageInfo, { page: 1, size: 25, total: 31 });
       assert.equal(first.content.entries.length, 25);
+      assert.equal(first.content.queries[0].groupName, "News");
+      assert.deepEqual(first.content.entries[0].highlights, {
+        title: [{ start: 0, end: 8, important: false }],
+        snippet: [{ start: 3, end: 9, important: true }],
+      });
+      const displayPolicy = "admin/report-policy";
+      await request(displayPolicy, "PUT", cookie, {
+        reportDays: null,
+        visitDays: 30,
+        highlightKeywords: false,
+      });
+      const hidden = await (
+        await request(
+          url + "?page=1&items=25&known=" + first.cursor,
+          "GET",
+          cookie,
+        )
+      ).json();
+      assert.notEqual(hidden.cursor, first.cursor);
+      assert.equal(hidden.content.entries[0].highlights, undefined);
+      await request(displayPolicy, "PUT", cookie, {
+        reportDays: null,
+        visitDays: 30,
+        highlightKeywords: true,
+      });
       assert.equal(first.marks[0].visited, false);
       const { keys, signature, expires } = first.marks[0];
       const receipt = { keys, signature, expires };
@@ -2535,6 +2565,77 @@ export async function testCollector(
       );
     },
   );
+  await t.test(
+    "domain import validates the whole file and applies the chosen conflict policy",
+    async () => {
+      const cache = "admin/media-regionality/cache";
+      const original = {
+        domain: "WWW.Import-Only.Example.org",
+        country: "br",
+        rssUrl: "https://import-only.example.org/feed#news",
+      };
+      async function upload(rows: unknown, mode: string) {
+        const body = new FormData();
+        body.set("file", new Blob([JSON.stringify(rows)]), "domains.json");
+        body.set("mode", mode);
+        return fetch(base + "/api/v1/" + cache + "/import", {
+          method: "POST",
+          headers: { Origin: origin, Cookie: cookie },
+          body,
+        });
+      }
+      assert.equal(
+        (await request(cache, "POST", undefined, original)).status,
+        401,
+      );
+      const added = await request(cache, "POST", cookie, original);
+      assert.equal(added.status, 201);
+      assert.deepEqual(await added.json(), {
+        added: 1,
+        updated: 0,
+        skipped: 0,
+      });
+      const domain = "import-only.example.org";
+      const list = async () =>
+        (await (await request(cache + "?q=import-only", "GET", cookie)).json())
+          .items[0];
+      assert.equal(
+        (await list()).rss.url,
+        "https://import-only.example.org/feed",
+      );
+      const replacement = { domain, country: "BO" };
+      assert.deepEqual(await (await upload([replacement], "keep")).json(), {
+        added: 0,
+        updated: 0,
+        skipped: 1,
+      });
+      assert.equal((await list()).country, "BR");
+      const invalid = await upload(
+        [replacement, { domain: "facebook.com", country: "US" }],
+        "replace",
+      );
+      assert.equal(invalid.status, 400);
+      assert.match((await invalid.json()).message, /№ 2/);
+      assert.equal((await list()).country, "BR");
+      assert.deepEqual(await (await upload([replacement], "replace")).json(), {
+        added: 0,
+        updated: 1,
+        skipped: 0,
+      });
+      assert.equal((await list()).country, "BO");
+      assert.equal(
+        (await list()).rss.url,
+        "https://import-only.example.org/feed",
+      );
+      assert.equal(
+        (await upload([{ ...replacement, rssUrl: null }], "replace")).status,
+        200,
+      );
+      assert.equal((await list()).rss.url, null);
+      await db.mediaDomain.delete({ where: { domain } });
+    },
+  );
+
   await t.test(
     "ChatInfinity can be configured without an API key",
     async () => {

@@ -5,6 +5,7 @@ import { taskLock } from "./tasks";
 export const reportPolicyInput = z.strictObject({
   reportDays: z.number().int().min(1).max(3650).nullable(),
   visitDays: z.number().int().min(1).max(3650),
+  highlightKeywords: z.boolean().optional(),
 });
 
 export function dayCutoff(days: number, now = Date.now()) {
@@ -15,8 +16,8 @@ export async function readReportPolicy(db: Prisma.TransactionClient) {
   return (
     (await db.reportPolicy.findUnique({
       where: { id: "reports" },
-      select: { reportDays: true, visitDays: true },
-    })) ?? { reportDays: null, visitDays: 30 }
+      select: { reportDays: true, visitDays: true, highlightKeywords: true },
+    })) ?? { reportDays: null, visitDays: 30, highlightKeywords: true }
   );
 }
 

@@ -26,6 +26,7 @@ export const collectionRequest = z
 export type CollectionRequest = z.infer<typeof collectionRequest>;
 export type ReportCollectionRequest = CollectionRequest & {
   rssKeywords?: string[];
+  importantKeywords?: string[];
 };
 
 export const operationSchema = z.object({

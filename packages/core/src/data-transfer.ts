@@ -479,7 +479,14 @@ export async function importData(
           if (!settings.provider.length) await tx.providerSettings.deleteMany();
           if (!settings.reports.length) await tx.reportPolicy.deleteMany();
           await writeRows(tx, provider, settings.provider);
-          await writeRows(tx, reports, settings.reports);
+          await writeRows(
+            tx,
+            reports,
+            settings.reports.map((row) => ({
+              highlightKeywords: true,
+              ...row,
+            })),
+          );
           if (settings.goto) await writeGotoPolicy(tx, settings.goto);
           await writeRows(tx, schedule, settings.schedules);
           if (settings.dailyLinks) {

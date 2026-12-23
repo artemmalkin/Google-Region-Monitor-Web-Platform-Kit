@@ -39,6 +39,23 @@ export const rssFeedInput = z.strictObject({
     .refine((url) => !url || Boolean(publicLink(url))),
 });
 
+export function rssFeedChange(url: string | null) {
+  const address = url ? new URL(url) : null;
+  if (address) address.hash = "";
+  return {
+    manual: Boolean(url),
+    url: address?.href ?? null,
+    nextAt: new Date(),
+    lastError: null,
+    failures: 0,
+    lease: null,
+    phase: null,
+    scanStartedAt: null,
+    etag: null,
+    lastModified: null,
+  };
+}
+
 const dayMs = 86_400_000;
 
 function localFormatter(timeZone: string) {

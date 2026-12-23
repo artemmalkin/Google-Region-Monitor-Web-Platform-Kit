@@ -34,6 +34,7 @@ export type ProfileConfig = {
   excludedDomains?: string[];
   queries?: string[];
   rssKeywords?: string[];
+  importantKeywords?: string[];
   queryGroups?: { id?: string; name: string; queries: string[] }[];
 };
 export type ProfileDetail = Profile & { config: ProfileConfig };

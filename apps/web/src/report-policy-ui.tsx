@@ -2,7 +2,11 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
 import { ErrorNotice, useAction } from "./security-ui";
 
-type Policy = { reportDays: number | null; visitDays: number };
+type Policy = {
+  reportDays: number | null;
+  visitDays: number;
+  highlightKeywords: boolean;
+};
 
 export function ReportPolicy() {
   const [policy, setPolicy] = useState<Policy>();
@@ -41,6 +45,7 @@ export function ReportPolicy() {
       const value = await write<Policy>("admin/report-policy", "PUT", {
         reportDays,
         visitDays: Number(fields.get("visitDays")),
+        highlightKeywords: fields.has("highlightKeywords"),
       });
       setPolicy(value);
       setSaved(true);
@@ -48,7 +53,7 @@ export function ReportPolicy() {
   }
   return (
     <section className="panel stack">
-      <h2>Хранение отчётов и прочитанных ссылок</h2>
+      <h2>Настройки отчётов</h2>
       <ErrorNotice>{loadError || action.error}</ErrorNotice>
       {policy && (
         <form className="stack" onSubmit={save}>
@@ -60,6 +65,14 @@ export function ReportPolicy() {
                 onChange={(event) => setAuto(event.target.checked)}
               />{" "}
               Автоматически удалять старые отчёты
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                name="highlightKeywords"
+                defaultChecked={policy.highlightKeywords}
+              />{" "}
+              Выделять ключевые слова в заголовках и аннотациях
             </label>
           </div>
           <div className="field-grid">
@@ -88,9 +101,9 @@ export function ReportPolicy() {
             </label>
           </div>
           <button type="submit" disabled={action.busy}>
-            Сохранить сроки хранения
+            Сохранить настройки отчётов
           </button>
-          {saved && <p role="status">Сроки хранения сохранены.</p>}
+          {saved && <p role="status">Настройки отчётов сохранены.</p>}
         </form>
       )}
     </section>

@@ -181,6 +181,21 @@ function oneEditAway(first: string, second: string) {
   );
 }
 
+type TextRange = { start: number; end: number };
+
+function positionedWords(value: string) {
+  return Array.from(segmenter.segment(value)).flatMap(
+    ({ segment, index, isWordLike }) =>
+      isWordLike
+        ? searchWords(segment).map((token) => ({
+            token,
+            start: index,
+            end: index + segment.length,
+          }))
+        : [],
+  );
+}
+
 type SearchField = ReturnType<typeof searchField>;
 function searchField(value: string, chinese: boolean) {
   const tokens = searchWords(value);
@@ -192,7 +207,10 @@ function searchField(value: string, chinese: boolean) {
   const stemIndex = new Map<string, Set<string>>();
   const typos = new Map<string, boolean>();
   let compact: string | undefined;
+  let positions: ReturnType<typeof positionedWords> | undefined;
   return {
+    positions: () => (positions ??= positionedWords(value)),
+
     exact,
     folded,
     phrase,
@@ -272,6 +290,15 @@ export function keywordMatcher(options: KeywordOptions) {
       : [],
   );
 
+  const wordFields = new Map<string, SearchField>();
+  function wordField(token: string) {
+    const cached = wordFields.get(token);
+    if (cached) return cached;
+    const field = searchField(token, chinese);
+    if (wordFields.size < 4096) wordFields.set(token, field);
+    return field;
+  }
+
   function wordMatch(token: string, approximate: boolean, acronym: boolean) {
     const folded = foldWord(token, chinese);
     const stems =
@@ -319,6 +346,7 @@ export function keywordMatcher(options: KeywordOptions) {
               .filter(({ folded }) => folded !== " " + key + " ")
               .map(({ tokens, folded }) => ({
                 folded,
+                tokens: tokens.map((token) => foldWord(token, chinese)),
                 word:
                   tokens.length === 1
                     ? wordMatch(tokens[0], false, false)
@@ -353,8 +381,48 @@ export function keywordMatcher(options: KeywordOptions) {
         }
         return score;
       }
+      function ranges(field: SearchField): TextRange[] {
+        const positions = field.positions();
+        function occurrences(sequence: string[], folded = false) {
+          const hits: TextRange[] = [];
+          for (let at = 0; at + sequence.length <= positions.length; at++) {
+            if (
+              sequence.every((token, index) => {
+                const word = positions[at + index].token;
+                return token === (folded ? foldWord(word, chinese) : word);
+              })
+            ) {
+              hits.push({
+                start: positions[at].start,
+                end: positions[at + sequence.length - 1].end,
+              });
+            }
+          }
+          return hits;
+        }
+        if (literal)
+          return field.phrase.includes(phrase) ? occurrences(tokens) : [];
+        const activeWords = words.filter((word) => word(field) > 0);
+        const activeAliases = alternates.filter(({ word, folded }) =>
+          word ? word(field) >= 0.86 : field.foldedPhrase.includes(folded),
+        );
+        const hits = positions.filter(({ token }) => {
+          const single = wordField(token);
+          return (
+            activeWords.some((word) => word(single) > 0) ||
+            activeAliases.some(({ word }) => (word?.(single) ?? 0) >= 0.86)
+          );
+        });
+        return [
+          ...hits,
+          ...activeAliases.flatMap((alias) =>
+            alias.word ? [] : occurrences(alias.tokens, true),
+          ),
+        ];
+      }
       return {
         match,
+        ranges,
         key,
         stop: tokens.length === 1 && stopWords.has(key),
         country: localNames.has(key),

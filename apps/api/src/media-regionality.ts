@@ -12,8 +12,12 @@ import {
   Put,
   Query,
   Req,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from "@nestjs/common";
+import { FileInterceptor } from "@nestjs/platform-express";
+import { domainToASCII } from "node:url";
 import type { MediaProvider } from "@prisma/client";
 import { z } from "zod";
 import { identityLock, recordAudit } from "../../../packages/core/src/access";
@@ -29,6 +33,7 @@ import {
   countryFromMediaDomain,
   infinityEndpoint,
   mediaCacheInput,
+  mediaCountry,
   mediaDomain,
   mediaProviderInput,
   mediaSettingsId,
@@ -37,11 +42,76 @@ import {
   sealMediaSecret,
   socialMediaHost,
 } from "../../../packages/core/src/media-regionality";
+import { publicLink } from "../../../packages/core/src/collection/links";
+import { rssFeedChange } from "../../../packages/core/src/rss/settings";
+import { TransferProblem } from "../../../packages/core/src/transfer-file";
 import { readAccess } from "./access";
 import { ApiInput, input, uuid } from "./inputs";
 import { optionalOffset, pageResult, paging } from "./pagination";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
+
+const maxDomainImportBytes = 2 * 1024 * 1024;
+const maxDomainImportRows = 1000;
+const rssAddress = z
+  .string()
+  .trim()
+  .max(4096)
+  .refine((url) => !url || Boolean(publicLink(url)))
+  .transform((url) => url || null)
+  .nullable()
+  .optional();
+const domainRow = z.strictObject({
+  domain: z
+    .string()
+    .trim()
+    .max(253)
+    .regex(/^[\p{L}\p{M}\p{N}.-]+$/u)
+    .transform((host) => domainToASCII(host.replace(/\.$/, "")))
+    .pipe(mediaDomain)
+    .refine(
+      (host) =>
+        Boolean(publicLink("https://" + host)) && !socialMediaHost(host),
+    ),
+  country: z.string().trim().toUpperCase().pipe(mediaCountry),
+  rssUrl: rssAddress,
+});
+const domainInput = domainRow.extend({ replace: z.boolean().default(false) });
+const importRows = z.array(z.unknown()).min(1).max(maxDomainImportRows);
+
+function readDomainRows(buffer: Buffer) {
+  let json: unknown;
+  try {
+    json = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
+  } catch {
+    throw new TransferProblem(
+      "file",
+      "Файл должен содержать корректный JSON в кодировке UTF-8.",
+    );
+  }
+  const parsed = importRows.safeParse(json);
+  if (!parsed.success)
+    throw new TransferProblem(
+      "file",
+      "В файле должен быть массив от 1 до 1000 доменов.",
+    );
+  const seen = new Set<string>();
+  return parsed.data.map((value, index) => {
+    const row = domainRow.safeParse(value);
+    if (!row.success)
+      throw new TransferProblem(
+        "file",
+        `Запись № ${index + 1}. Проверьте домен, код страны и адрес RSS.`,
+      );
+    if (seen.has(row.data.domain))
+      throw new TransferProblem(
+        "file",
+        `Запись № ${index + 1}. Домен повторяется в файле.`,
+      );
+    seen.add(row.data.domain);
+    return row.data;
+  });
+}
 
 const providerView = {
   id: true,
@@ -359,6 +429,7 @@ export class MediaRegionalityController {
       ...paging(start),
       select: {
         domain: true,
+        rss: { select: { url: true } },
         kind: true,
         country: true,
         dueAt: true,
@@ -367,6 +438,119 @@ export class MediaRegionalityController {
       },
     });
     return pageResult(rows, start);
+  }
+
+  @Post("cache")
+  async addDomain(@Req() request: SessionRequest, @Body() value: unknown) {
+    await this.access(request);
+    const parsed = domainInput.safeParse(value);
+    if (!parsed.success)
+      throw new TransferProblem(
+        "file",
+        "Проверьте домен, код страны и адрес RSS.",
+      );
+    const { replace, ...row } = parsed.data;
+    return this.saveDomains(request, [row], replace);
+  }
+
+  @Post("cache/import")
+  @HttpCode(200)
+  @UseInterceptors(
+    FileInterceptor("file", {
+      limits: {
+        fileSize: maxDomainImportBytes,
+        files: 1,
+        fields: 1,
+        fieldSize: 16,
+      },
+    }),
+  )
+  async importDomains(
+    @Req() request: SessionRequest,
+    @Body() value: unknown,
+    @UploadedFile() upload?: { buffer: Buffer },
+  ) {
+    await this.access(request);
+    const { mode } = input(
+      z.strictObject({ mode: z.enum(["keep", "replace"]) }),
+      value,
+    );
+    if (!upload) throw new TransferProblem("file", "Выберите файл JSON.");
+    return this.saveDomains(
+      request,
+      readDomainRows(upload.buffer),
+      mode === "replace",
+    );
+  }
+
+  private saveDomains(
+    request: SessionRequest,
+    rows: z.infer<typeof domainRow>[],
+    replace: boolean,
+  ) {
+    return this.runtime.database.$transaction(
+      async (tx) => {
+        await identityLock(tx);
+        (await readAccess(tx, request.account.id, request.sessionId)).require(
+          "admin.settings.manage",
+        );
+        await mediaWriteLock(tx);
+        const existing = new Set(
+          (
+            await tx.mediaDomain.findMany({
+              where: { domain: { in: rows.map(({ domain }) => domain) } },
+              select: { domain: true },
+            })
+          ).map(({ domain }) => domain),
+        );
+        const result = { added: 0, updated: 0, skipped: 0 };
+        for (const { domain, country, rssUrl } of rows) {
+          const exists = existing.has(domain);
+          if (exists && !replace) {
+            result.skipped++;
+            continue;
+          }
+          const data = { kind: "media", country };
+          await tx.mediaDomain.upsert({
+            where: { domain },
+            create: { domain, ...data },
+            update: {
+              ...data,
+              revision: { increment: 1 },
+              dueAt: null,
+              lease: null,
+              lastError: null,
+            },
+          });
+          if (rssUrl !== undefined) {
+            const feed = rssFeedChange(rssUrl);
+            await tx.rssFeed.upsert({
+              where: { domain },
+              create: { domain, ...feed },
+              update: feed,
+            });
+          }
+          if (exists) result.updated++;
+          else result.added++;
+        }
+        if (result.added || result.updated) {
+          await tx.mediaSettings.upsert({
+            where: { id: mediaSettingsId },
+            create: { id: mediaSettingsId, cacheRevision: 1 },
+            update: { cacheRevision: { increment: 1 } },
+          });
+          await recordAudit(
+            tx,
+            request.account.id,
+            "media.domains_saved",
+            "media",
+            result,
+          );
+        }
+        return result;
+      },
+      { timeout: 30_000 },
+    );
   }
 
   @Put("cache/:domain")

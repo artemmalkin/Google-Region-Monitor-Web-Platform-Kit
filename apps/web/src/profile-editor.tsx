@@ -161,6 +161,7 @@ function ConfigForm({
       queryGroups:
         config?.queryGroups || nextGroups.length ? nextGroups : undefined,
       rssKeywords: [...new Set(split(fields.get("rssKeywords")))],
+      importantKeywords: [...new Set(split(fields.get("importantKeywords")))],
       allowedDomains: split(fields.get("allowedDomains")),
       excludedDomains: split(fields.get("excludedDomains")),
     };
@@ -313,6 +314,19 @@ function ConfigForm({
         <small id="profile-rss-keywords-help" className="muted">
           До 100 строк, одна тема или запрос на строку. Используются при сборе
           RSS для общего отчёта.
+        </small>
+      </label>
+      <label>
+        Важные ключевые слова
+        <textarea
+          name="importantKeywords"
+          rows={4}
+          defaultValue={config?.importantKeywords?.join("\n")}
+          aria-describedby="profile-important-keywords-help"
+        />
+        <small id="profile-important-keywords-help" className="muted">
+          До 100 строк, одно слово или фраза на строку. Статьи с совпадениями
+          поднимаются в начало новых отчётов.
         </small>
       </label>
       <ErrorNotice>{action.error}</ErrorNotice>

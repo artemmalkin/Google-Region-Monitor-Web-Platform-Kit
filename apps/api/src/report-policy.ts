@@ -46,7 +46,7 @@ export class ReportPolicyController {
         "reports",
         body,
       );
-      return body;
+      return readReportPolicy(tx);
     });
   }
 }

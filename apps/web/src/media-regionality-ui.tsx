@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, messageFor, write } from "./api";
+import { api, ApiError, messageFor, write } from "./api";
 import { Pagination, type Page } from "./pagination";
 import { CountryChoices } from "./profile-choices";
 import { dateLabel, ErrorNotice, useAction } from "./security-ui";
@@ -35,6 +35,7 @@ type Configuration = {
 };
 type Domain = {
   domain: string;
+  rss?: { url: string | null } | null;
   kind: string;
   country: string | null;
   dueAt: string | null;
@@ -482,6 +483,7 @@ function CacheRow({ row, onSaved }: { row: Domain; onSaved(): void }) {
         }}
       >
         <strong>{row.domain}</strong>
+        {row.rss?.url && <small className="muted">RSS · {row.rss.url}</small>}
         <div className="field-grid">
           <label>
             Страна
@@ -532,6 +534,165 @@ function CacheRow({ row, onSaved }: { row: Domain; onSaved(): void }) {
   );
 }
 
+type DomainSaveResult = { added: number; updated: number; skipped: number };
+class DomainInputError extends Error {}
+
+function DomainForms({ onSaved }: { onSaved(): void }) {
+  const action = useAction();
+  const [result, setResult] = useState<DomainSaveResult>();
+
+  function submit(event: FormEvent<HTMLFormElement>, bulk: boolean) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const rssUrl = String(fields.get("rssUrl") ?? "").trim();
+    setResult(undefined);
+    void action.run(
+      async () => {
+        const response = await fetch(
+          "/api/v1/" + base + (bulk ? "/cache/import" : "/cache"),
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: bulk ? undefined : { "Content-Type": "application/json" },
+            body: bulk
+              ? fields
+              : JSON.stringify({
+                  domain: fields.get("domain"),
+                  country: fields.get("country"),
+                  replace: fields.has("replace"),
+                  rssUrl: rssUrl || undefined,
+                }),
+          },
+        );
+        if (!response.ok) {
+          if (response.status === 413)
+            throw new DomainInputError("Выберите файл до 2 МБ.");
+          if (response.status === 400) {
+            const details = await response.json().catch(() => undefined);
+            if (typeof details?.message === "string")
+              throw new DomainInputError(details.message);
+          }
+          throw new ApiError(response.status);
+        }
+        const saved: DomainSaveResult = await response.json();
+        setResult(saved);
+        if (saved.added || saved.updated) {
+          form.reset();
+          onSaved();
+        }
+      },
+      (failure) =>
+        failure instanceof DomainInputError
+          ? failure.message
+          : messageFor(failure),
+    );
+  }
+
+  return (
+    <>
+      <details className="stack">
+        <summary>Добавить домен вручную</summary>
+        <form className="stack" onSubmit={(event) => submit(event, false)}>
+          <div className="field-grid">
+            <label>
+              Домен
+              <input
+                name="domain"
+                placeholder="news.example.com"
+                maxLength={253}
+                required
+              />
+            </label>
+            <label>
+              Страна СМИ
+              <select name="country" defaultValue="" required>
+                <option value="" disabled>
+                  Выберите страну
+                </option>
+                <CountryChoices />
+              </select>
+            </label>
+            <label>
+              RSS-лента, если известна
+              <input
+                type="url"
+                name="rssUrl"
+                placeholder="https://news.example.com/rss"
+                maxLength={4096}
+              />
+            </label>
+          </div>
+          <div className="check-list">
+            <label>
+              <input type="checkbox" name="replace" /> Заменить настройки
+              существующего домена
+            </label>
+          </div>
+          <button type="submit" disabled={action.busy}>
+            Сохранить домен
+          </button>
+        </form>
+      </details>
+      <details className="stack">
+        <summary>Импортировать домены из JSON</summary>
+        <form className="stack" onSubmit={(event) => submit(event, true)}>
+          <p className="muted">
+            До 1 000 доменов и 2 МБ. Укажите код страны из двух букв. Поле
+            rssUrl необязательно.
+          </p>
+          <pre className="domain-import-example">
+            {JSON.stringify(
+              [
+                {
+                  domain: "news.example.com",
+                  country: "BR",
+                  rssUrl: "https://news.example.com/rss",
+                },
+                { domain: "press.example.com", country: "BO" },
+              ],
+              null,
+              2,
+            )}
+          </pre>
+          <div className="field-grid">
+            <label>
+              Файл JSON
+              <input
+                type="file"
+                name="file"
+                accept=".json,application/json"
+                required
+              />
+            </label>
+            <label>
+              Если домен уже в базе
+              <select name="mode" defaultValue="keep">
+                <option value="keep">Оставить запись как есть</option>
+                <option value="replace">Обновить запись из файла</option>
+              </select>
+            </label>
+          </div>
+          <small className="muted">
+            При обновлении без поля rssUrl текущая лента сохраняется. Значение
+            null включает автоматический поиск ленты.
+          </small>
+          <button type="submit" disabled={action.busy}>
+            Импортировать домены
+          </button>
+        </form>
+      </details>
+      <ErrorNotice>{action.error}</ErrorNotice>
+      {result && (
+        <p role="status">
+          Добавлено {result.added} · Обновлено {result.updated} · Пропущено{" "}
+          {result.skipped}
+        </p>
+      )}
+    </>
+  );
+}
+
 function MediaCache() {
   const [rows, setRows] = useState<Page<Domain>>();
   const [error, setError] = useState("");
@@ -566,6 +727,13 @@ function MediaCache() {
   }, [term, offset, revision]);
   return (
     <section className="stack">
+      <DomainForms
+        onSaved={() => {
+          setOffset(0);
+          setTerm("");
+          setRevision((value) => value + 1);
+        }}
+      />
       <label>
         Поиск в кэше доменов
         <input

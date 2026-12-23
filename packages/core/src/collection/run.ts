@@ -257,7 +257,9 @@ export function createCollectionProcessor(
             const rssKeywords = [...new Set(addedKeywords)].filter(
               (text) => !originals.has(text),
             );
-            const reportConfig = { ...config, rssKeywords };
+            const importantKeywords =
+              rssKeywordsInput.safeParse(profile.importantKeywords).data ?? [];
+            const reportConfig = { ...config, rssKeywords, importantKeywords };
             const rss = await collectRssReportItems(
               db,
               reportConfig,

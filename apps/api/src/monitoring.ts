@@ -59,12 +59,18 @@ import {
   exportReportCsv,
   recoverReportDebugLinks,
 } from "../../../packages/core/src/collection/export";
-import { isRenderedReport } from "../../../packages/core/src/collection/report";
+import {
+  isRenderedReport,
+  renderReport,
+} from "../../../packages/core/src/collection/report";
 import { object } from "../../../packages/core/src/collection/results";
 import { readAccess, type Access } from "./access";
 import { ApiInput, input, profileId, uuid } from "./inputs";
 import { readProfile } from "./profiles";
-import { deleteReportVersions } from "../../../packages/core/src/report-retention";
+import {
+  deleteReportVersions,
+  readReportPolicy,
+} from "../../../packages/core/src/report-retention";
 import { articleRange, reportPage, type ArticleRange } from "./report-pages";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
@@ -1161,7 +1167,14 @@ export class MonitoringService {
       });
       if (!version) throw new NotFoundException();
     }
-    if (format === "html" && version.html) return version.html;
+    if (format === "html" && version.html) {
+      if (
+        isRenderedReport(version.content) &&
+        (await readReportPolicy(db)).highlightKeywords
+      )
+        return renderReport(version.content, true);
+      return version.html;
+    }
     if (format === "json" && version.content !== null) {
       const debugLinks =
         isRenderedReport(version.content) && !version.content.debugLinks

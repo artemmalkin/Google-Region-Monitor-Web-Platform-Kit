@@ -575,9 +575,10 @@ model ProviderLoadSample {
 }
 
 model ReportPolicy {
-  id         String @id
-  reportDays Int?
-  visitDays  Int    @default(30)
+  id                String  @id
+  reportDays        Int?
+  visitDays         Int     @default(30)
+  highlightKeywords Boolean @default(true)
 }
 
 enum GotoMode {

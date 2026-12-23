@@ -3,6 +3,11 @@ import {
   parseReportDomains,
   reportDomainFilterLength,
 } from "../../../packages/core/src/report-domains";
+import {
+  markedParts,
+  type ArticleMarks,
+  type TextMark,
+} from "../../../packages/core/src/text-marks";
 import { useEffect, useState } from "react";
 import { api, messageFor, write } from "./api";
 import { SearchQueryLink } from "./search-query-link";
@@ -60,6 +65,7 @@ type Preview = {
       text: string;
       url?: string;
       groupId?: string | null;
+      groupName?: string;
       rssOnly?: boolean;
     }[];
     period?: string;
@@ -85,6 +91,7 @@ type Preview = {
     entries?: {
       title: string;
       snippet: string;
+      highlights?: ArticleMarks;
       display: string;
       url: string | null;
       redirectUrl?: string;
@@ -116,6 +123,25 @@ function articleUrl(value?: string | null) {
   } catch {
     // Older reports may contain missing or malformed result URLs.
   }
+}
+
+function HighlightedText({
+  value,
+  marks,
+}: {
+  value: string;
+  marks?: TextMark[];
+}) {
+  if (!marks?.length) return value;
+  return markedParts(value, marks).map(({ text, kind, start }) =>
+    kind === "normal" ? (
+      text
+    ) : (
+      <mark className={kind} key={start}>
+        {text}
+      </mark>
+    ),
+  );
 }
 
 export function ReportPreview({
@@ -301,12 +327,22 @@ export function ReportPreview({
     !queryIndexes.length || queryIndexes.includes(index);
   const science = report?.content;
   const reportQueries = science?.queries ?? [];
+  const queryGroups = new Map<
+    string | null,
+    ((typeof reportQueries)[number] & { index: number })[]
+  >();
+  reportQueries.forEach((query, index) => {
+    const key = query.groupId ?? null;
+    const group = queryGroups.get(key);
+    if (group) group.push({ ...query, index });
+    else queryGroups.set(key, [{ ...query, index }]);
+  });
   const occurrences = new Map<string, number>();
-  function setQuery(index: number, checked: boolean) {
+  function setQueries(indexes: number[], checked: boolean) {
     setQueryIndexes((previous) =>
       checked
-        ? [...previous, index].sort((a, b) => a - b)
-        : previous.filter((item) => item !== index),
+        ? [...new Set([...previous, ...indexes])].sort((a, b) => a - b)
+        : previous.filter((item) => !indexes.includes(item)),
     );
     setPage(1);
   }
@@ -515,38 +551,74 @@ export function ReportPreview({
                     Показать все запросы
                   </button>
                 )}
-                {reportQueries.map((query, index) => (
-                  <div className="query-row" key={index}>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={queryIndexes.includes(index)}
-                        onChange={(event) =>
-                          setQuery(index, event.target.checked)
-                        }
-                      />
-                      <span className="sr-only">
-                        Фильтровать по запросу {query.text}
-                      </span>
-                    </label>
-                    {query.rssOnly ? (
-                      <span>
-                        {query.text}{" "}
-                        <small className="muted">· Только RSS</small>
-                      </span>
-                    ) : (
-                      <SearchQueryLink
-                        query={query.text}
-                        settings={{
-                          ...science.options,
-                          period: science.period,
-                          dateRange: science.dateRange,
-                          mode: science.mode,
-                        }}
-                      />
-                    )}
-                  </div>
-                ))}
+                {[...queryGroups].map(([groupId, queries]) => {
+                  const name =
+                    queries[0].groupName ??
+                    (groupId ? "Группа " + groupId : "Без группы");
+                  const selected = queries.filter(({ index }) =>
+                    queryIndexes.includes(index),
+                  ).length;
+                  const all = selected === queries.length;
+                  return (
+                    <fieldset
+                      className="report-query-group"
+                      key={groupId ?? ""}
+                    >
+                      <legend>{name}</legend>
+                      {queries.length > 1 && (
+                        <button
+                          className="outline"
+                          type="button"
+                          aria-label={
+                            (all ? "Снять выбор группы " : "Выбрать группу ") +
+                            name
+                          }
+                          onClick={() =>
+                            setQueries(
+                              queries.map(({ index }) => index),
+                              !all,
+                            )
+                          }
+                        >
+                          {all ? "Снять выбор группы" : "Выбрать всю группу"} ·{" "}
+                          {selected} из {queries.length}
+                        </button>
+                      )}
+                      {queries.map((query) => (
+                        <div className="query-row" key={query.index}>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={queryIndexes.includes(query.index)}
+                              onChange={(event) =>
+                                setQueries([query.index], event.target.checked)
+                              }
+                            />
+                            <span className="sr-only">
+                              Фильтровать по запросу {query.text}
+                            </span>
+                          </label>
+                          {query.rssOnly ? (
+                            <span>
+                              {query.text}{" "}
+                              <small className="muted">· Только RSS</small>
+                            </span>
+                          ) : (
+                            <SearchQueryLink
+                              query={query.text}
+                              settings={{
+                                ...science.options,
+                                period: science.period,
+                                dateRange: science.dateRange,
+                                mode: science.mode,
+                              }}
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </fieldset>
+                  );
+                })}
               </div>
             </details>
           )}
@@ -646,6 +718,12 @@ export function ReportPreview({
             const target = articleUrl(entry.url ?? entry.redirectUrl);
             // A row must never be reused for a different link while a click is in progress.
             const identity = JSON.stringify([target?.href, entry.title]);
+            const heading = (
+              <HighlightedText
+                value={entry.title || entry.display}
+                marks={entry.highlights?.title}
+              />
+            );
             const occurrence = (occurrences.get(identity) ?? 0) + 1;
             occurrences.set(identity, occurrence);
             const receipt = report.marks?.[index];
@@ -667,10 +745,10 @@ export function ReportPreview({
                         target="_blank"
                         rel="noopener noreferrer"
                       >
-                        {entry.title || entry.display}
+                        {heading}
                       </a>
                     ) : (
-                      entry.title || entry.display
+                      heading
                     )}
                   </strong>
                   {!entry.url && entry.redirectUrl ? (
@@ -702,7 +780,14 @@ export function ReportPreview({
                   {entry.publishedAt && (
                     <small>Публикация · {dateLabel(entry.publishedAt)}</small>
                   )}
-                  {entry.snippet && <span>{entry.snippet}</span>}
+                  {entry.snippet && (
+                    <span>
+                      <HighlightedText
+                        value={entry.snippet}
+                        marks={entry.highlights?.snippet}
+                      />
+                    </span>
+                  )}
                   <small>
                     {entry.sources
                       .map((row) =>

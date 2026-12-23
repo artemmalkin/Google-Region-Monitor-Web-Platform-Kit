@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { decorateReportArticles } from "../../../packages/core/src/collection/report-keywords";
 import { object } from "../../../packages/core/src/collection/results";
 import { socialMediaDomains } from "../../../packages/core/src/media-regionality";
 import {
@@ -106,6 +107,31 @@ function matchesDomain(rules: string[]) {
   )`;
 }
 
+function withQueryGroups(content: unknown, rawGroups: unknown) {
+  const view = object(content);
+  if (!Array.isArray(view.queries) || !Array.isArray(rawGroups)) return view;
+  const names = new Map<string, string>();
+  rawGroups.forEach((value, index) => {
+    const { id, name } = object(value);
+    if (typeof name === "string")
+      names.set(
+        typeof id === "string" && id ? id : "group-" + (index + 1),
+        name,
+      );
+  });
+  return {
+    ...view,
+    queries: view.queries.map((value) => {
+      const query = object(value);
+      const name =
+        typeof query.groupId === "string"
+          ? names.get(query.groupId)
+          : undefined;
+      return name ? { ...query, groupName: name } : value;
+    }),
+  };
+}
+
 export async function reportPage(
   runtime: Runtime,
   sessionId: string,
@@ -114,11 +140,13 @@ export async function reportPage(
   known: string,
 ) {
   const size = range.size === "all" ? 0 : Number(range.size);
+  const policy = await readReportPolicy(runtime.database);
+  const highlightRevision = policy.highlightKeywords ? ".h1" : ".h0";
   const publisher = source.live
-    ? Prisma.sql`SELECT preview AS content, "taskId"::text || '.' || "liveRevision"::text AS cursor,
+    ? Prisma.sql`SELECT preview AS content, "taskId", "taskId"::text || '.' || "liveRevision"::text AS cursor,
         false AS "mediaEnabled", NULL::jsonb AS "mediaResults"
         FROM "CollectionRun" WHERE "taskId" = ${source.id}::uuid`
-    : Prisma.sql`SELECT content, id::text || CASE WHEN "gotoRevision" = 0 THEN ''
+    : Prisma.sql`SELECT content, "taskId", id::text || CASE WHEN "gotoRevision" = 0 THEN ''
         ELSE '.' || "gotoRevision"::text END ||
         CASE WHEN "mediaEnabled" OR "mediaRevision" > 0 THEN '.m' || "mediaRevision"::text || '.' ||
           COALESCE((SELECT "cacheRevision"::text FROM "MediaSettings" WHERE id = 'media-regionality'), '0')
@@ -187,12 +215,13 @@ export async function reportPage(
       cursor: string;
       unchanged: boolean;
       articles: Prisma.JsonValue[];
+      queryGroups: Prisma.JsonValue | null;
       total: number;
       page: number;
     }[]
   >`
     WITH doc AS (${publisher}), source_data AS (
-      SELECT content, cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
+      SELECT content, cursor || ${highlightRevision}::text AS cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
         THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
     ), annotated AS (
       SELECT content, cursor, CASE WHEN "mediaEnabled" THEN COALESCE((
@@ -223,6 +252,12 @@ export async function reportPage(
     SELECT CASE WHEN NOT unchanged AND jsonb_typeof(content) = 'object'
       THEN content - 'entries' - 'debugLinks' END AS content,
       cursor, unchanged, total, page,
+      CASE WHEN NOT unchanged THEN (
+        SELECT revision."configJson"->'queryGroups'
+        FROM doc JOIN "Task" task ON task.id = doc."taskId"
+        JOIN "ProfileRevision" revision ON revision."profileId" = task."profileId"
+          AND revision.revision = task."profileRevision"
+      ) END AS "queryGroups",
       COALESCE((
         SELECT jsonb_agg(
           CASE WHEN unchanged
@@ -247,13 +282,10 @@ export async function reportPage(
         : null;
     return primary ? [primary, ...(alternate ? [alternate] : [])] : [];
   });
-  const [policy, session] = await Promise.all([
-    readReportPolicy(runtime.database),
-    runtime.database.userSession.findUnique({
-      where: { id: sessionId },
-      select: { tokenHash: true },
-    }),
-  ]);
+  const session = await runtime.database.userSession.findUnique({
+    where: { id: sessionId },
+    select: { tokenHash: true },
+  });
   const visited = await lookupVisits(
     runtime.redis,
     [...new Set(keys.flat())],
@@ -278,7 +310,14 @@ export async function reportPage(
       content:
         row.content === null
           ? null
-          : { ...object(row.content), entries: row.articles },
+          : {
+              ...withQueryGroups(row.content, row.queryGroups),
+              entries: decorateReportArticles(
+                row.content,
+                policy.highlightKeywords,
+                row.articles,
+              ),
+            },
     }),
     pageInfo: { total: row.total, page: row.page, size },
     marks: keys.map((items) =>

@@ -25,6 +25,7 @@ import {
 } from "../../../packages/core/src/rss/status";
 import {
   rssCountryInput,
+  rssFeedChange,
   rssFeedInput,
   rssSettingsId,
   rssSettingsInput,
@@ -210,21 +211,7 @@ export class RssController {
         select: { domain: true },
       });
       if (!source || socialMediaHost(domain)) throw new NotFoundException();
-      const address = url ? new URL(url) : null;
-      if (address) address.hash = "";
-      const data = {
-        enabled,
-        manual: Boolean(url),
-        url: address?.href ?? null,
-        nextAt: new Date(),
-        lastError: null,
-        failures: 0,
-        lease: null,
-        phase: null,
-        scanStartedAt: null,
-        etag: null,
-        lastModified: null,
-      };
+      const data = { enabled, ...rssFeedChange(url) };
       await tx.rssFeed.upsert({
         where: { domain },
         create: { domain, ...data },

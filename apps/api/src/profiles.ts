@@ -54,6 +54,7 @@ const settings = z.looseObject({
   profileGroup: z.string().max(80).optional(),
   queries: z.array(query).max(500).optional(),
   rssKeywords: rssKeywordsInput.optional(),
+  importantKeywords: rssKeywordsInput.optional(),
   queryGroups: z
     .array(
       z.looseObject({

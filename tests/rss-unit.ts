@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { linkedFeeds, parseFeed } from "../packages/core/src/rss/parse";
+import {
+  rankReportEntries,
+  reportKeywordMarks,
+} from "../packages/core/src/collection/report-keywords";
+import { markedParts } from "../packages/core/src/text-marks";
 import { articleSearchText } from "../packages/core/src/rss/keywords";
 import { compileRssQuery, rssQuery } from "../packages/core/src/rss/query";
 import {
@@ -253,4 +258,62 @@ test("RSS prefers full headline matches and widens ordinary queries while honori
     ),
     true,
   );
+});
+
+test("report highlights match source queries and rank priority matches before pagination", () => {
+  const ordinary = {
+    title: "Notícias de eleições",
+    snippet: "Porto e futebol",
+    url: "https://news.example.org/1",
+    sources: [{ queryIndex: 0 }],
+  };
+  const inSnippet = {
+    ...ordinary,
+    title: "Jornal",
+    snippet: "Porto anuncia acordo nuclear",
+  };
+  const inTitle = {
+    ...ordinary,
+    title: "🤝 Acordo nuclear e eleições",
+    snippet: "Porto, acordo nuclear e futebol",
+  };
+  const alsoOrdinary = { ...ordinary, title: "Notícias locais" };
+  const importantKeywords = ['"acordo nuclear"'];
+  const options = { resultLanguageFilter: "lang_pt" };
+  assert.deepEqual(
+    rankReportEntries(
+      [ordinary, inSnippet, inTitle, alsoOrdinary],
+      importantKeywords,
+      { resultLangs: "lang_pt" },
+    ),
+    [inTitle, inSnippet, ordinary, alsoOrdinary],
+  );
+  const marks = reportKeywordMarks({
+    options,
+    queries: [
+      { text: "eleição Porto -futebol site:example.org" },
+      { text: "Jornal" },
+    ],
+    importantKeywords,
+  });
+  const result = marks(inTitle);
+  assert.deepEqual(
+    markedParts(inTitle.title, result?.title)
+      .filter(({ kind }) => kind !== "normal")
+      .map(({ kind, text }) => [kind, text]),
+    [
+      ["important", "Acordo nuclear"],
+      ["keyword", "eleições"],
+    ],
+  );
+  assert.deepEqual(
+    markedParts(inTitle.snippet, result?.snippet)
+      .filter(({ kind }) => kind !== "normal")
+      .map(({ kind, text }) => [kind, text]),
+    [
+      ["keyword", "Porto"],
+      ["important", "acordo nuclear"],
+    ],
+  );
+  assert.equal(marks({ ...inSnippet, snippet: "Nada importante" }), undefined);
 });

@@ -10,6 +10,8 @@ import {
 import { visitKey } from "../report-visits";
 import type { CollectionResult } from "./results";
 import type { RssReportItem } from "../rss/search";
+import { markedParts, type TextMark } from "../text-marks";
+import { rankReportEntries, reportKeywordMarks } from "./report-keywords";
 
 type Collected = {
   operation: Operation;
@@ -315,8 +317,10 @@ export function compileReport(
     groupId:
       secret && groupId ? groupId.replaceAll(secret, "[скрыто]") : groupId,
   }));
+  const importantKeywords = config.importantKeywords?.map(clean);
   const content = {
     profileName: cleanName,
+    ...(importantKeywords?.length && { importantKeywords }),
     generatedAt: generatedAt.toISOString(),
     mode: config.mode,
     period: config.period,
@@ -343,7 +347,11 @@ export function compileReport(
     pages,
     diagnostics,
     answers,
-    entries: [...entries.values()],
+    entries: rankReportEntries(
+      [...entries.values()],
+      importantKeywords,
+      config,
+    ),
     debugLinks,
   };
   return { summary, content };
@@ -380,7 +388,14 @@ export function applyGotoDestinations(
       String(index),
     );
   }
-  const entries = [...unique.values()];
+  const entries = rankReportEntries(
+    [...unique.values()],
+    report.importantKeywords,
+    {
+      ...report.options,
+      resultLangs: report.options.resultLanguageFilter,
+    },
+  );
   const debugLinks = report.debugLinks?.map((link) => {
     const target =
       !link.url && link.redirectUrl && targets.get(link.redirectUrl);
@@ -433,7 +448,18 @@ function escape(value: string) {
   );
 }
 
-export function renderReport(report: Compilation) {
+function markedHtml(value: string, marks?: TextMark[]) {
+  return markedParts(value, marks)
+    .map(({ text, kind }) => {
+      const safeText = escape(text);
+      return kind === "normal"
+        ? safeText
+        : `<mark class="${kind}">${safeText}</mark>`;
+    })
+    .join("");
+}
+
+export function renderReport(report: Compilation, highlight = false) {
   const { summary, generatedAt, profileName, options } = report;
   const queryLabel = (index: number) =>
     escape(report.queries[index]?.text ?? "");
@@ -448,17 +474,20 @@ export function renderReport(report: Compilation) {
           "</a></li>",
     )
     .join("");
+  const marks = highlight ? reportKeywordMarks(report) : undefined;
   const entries = report.entries
     .map((entry) => {
+      const match = marks?.(entry);
+      const title = markedHtml(entry.title, match?.title);
       const href = entry.url ?? entry.redirectUrl;
       const target = href && publicLink(href);
       const heading = target
         ? '<a href="' +
           escape(target.href) +
           '" rel="noopener noreferrer">' +
-          escape(entry.title) +
+          title +
           "</a>"
-        : escape(entry.title);
+        : title;
       const origins = entry.sources
         .map(
           (item) =>
@@ -475,7 +504,7 @@ export function renderReport(report: Compilation) {
         "<li><article><h3>" +
         heading +
         "</h3><p>" +
-        escape(entry.snippet) +
+        markedHtml(entry.snippet, match?.snippet) +
         "</p><small>" +
         escape(
           entry.redirectUrl
@@ -534,7 +563,7 @@ export function renderReport(report: Compilation) {
 <meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>${escape(profileName)} — Google Region Monitor</title>
 <style>body{margin:2rem auto;max-width:70rem;padding:0 1.2rem;font:1rem/1.5 system-ui,sans-serif;color:#172338}
-a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;border-bottom:1px solid #cbd6e6}article p{margin:.25rem 0}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;text-align:left;border-bottom:1px solid #cbd6e6}main{overflow-wrap:anywhere}</style></head>
+a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;border-bottom:1px solid #cbd6e6}article p{margin:.25rem 0}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;text-align:left;border-bottom:1px solid #cbd6e6}main{overflow-wrap:anywhere}mark.keyword{background:#f9edaa;color:inherit}mark.important{background:#ffd5b5;color:inherit;border-bottom:2px solid #b44f14}</style></head>
 <body><main><h1>${escape(profileName)} — поисковая выдача</h1>
 <p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${escape(report.mode)}</p>
 <p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · Страниц на запрос ${options.pagesPerQuery} · Регион ${escape(options.region || "—")} · Язык интерфейса ${escape(options.interfaceLang || "—")} · Фильтр языка результатов ${escape(options.resultLanguageFilter || "—")}</p>

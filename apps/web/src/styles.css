@@ -722,6 +722,45 @@ button.outline[aria-pressed="true"] {
   color: #681da8;
 }
 
+.domain-import-example {
+  overflow: auto;
+  margin: 0;
+  padding: 0.75rem;
+  background: #f0f4f9;
+  border-radius: 0.55rem;
+  font-size: 0.85rem;
+}
+
+.report-results mark.keyword {
+  background: #f9edaa;
+  color: inherit;
+}
+
+.report-results mark.important {
+  background: #ffd5b5;
+  color: inherit;
+  border-bottom: 2px solid #b44f14;
+}
+
+.report-query-group {
+  display: grid;
+  min-inline-size: 0;
+  gap: 0.4rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border, #d6e0ec);
+  border-radius: 0.55rem;
+  overflow-wrap: anywhere;
+}
+
+.report-query-group legend {
+  padding: 0 0.35rem;
+  font-weight: 600;
+}
+
+.report-query-group > button {
+  justify-self: start;
+}
+
 .query-launch {
   max-height: 28rem;
   overflow: auto;
