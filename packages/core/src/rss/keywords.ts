@@ -383,8 +383,8 @@ export function keywordMatcher(options: KeywordOptions) {
         return score;
       }
       function ranges(field: SearchField): TextRange[] {
-        const positions = field.positions();
         function occurrences(sequence: string[], folded = false) {
+          const positions = field.positions();
           const hits: TextRange[] = [];
           for (let at = 0; at + sequence.length <= positions.length; at++) {
             if (
@@ -407,7 +407,8 @@ export function keywordMatcher(options: KeywordOptions) {
         const activeAliases = alternates.filter(({ word, folded }) =>
           word ? word(field) >= 0.86 : field.foldedPhrase.includes(folded),
         );
-        const hits = positions.filter(({ token }) => {
+        if (!activeWords.length && !activeAliases.length) return [];
+        const hits = field.positions().filter(({ token }) => {
           const single = wordField(token);
           return (
             activeWords.some((word) => word(single) > 0) ||

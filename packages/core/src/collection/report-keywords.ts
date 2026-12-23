@@ -33,10 +33,10 @@ function searchText(article: ReportKeywordArticle, options: KeywordOptions) {
   );
 }
 
-function prepare(query: string, options: KeywordOptions) {
+function compileQueryMarks(query: string, options: KeywordOptions) {
   const terms: QueryMark[] = [];
-  const score = compileRssQuery(query, options, (term) => terms.push(term));
-  return { score, terms };
+  compileRssQuery(query, options, (term) => terms.push(term));
+  return terms;
 }
 
 export function rankReportEntries<T extends ReportKeywordArticle>(
@@ -100,7 +100,9 @@ export function reportKeywordMarks({
     importantKeywords
       ?.filter((term) => typeof term === "string")
       .slice(0, 100) ?? [];
-  const importantRules = priorities.map((query) => prepare(query, options));
+  const important = priorities.flatMap((query) =>
+    compileQueryMarks(query, options),
+  );
   const ordinaryRules = new Map<number, QueryMark[]>();
   function queryMarks(index: number) {
     const existing = ordinaryRules.get(index);
@@ -108,7 +110,7 @@ export function reportKeywordMarks({
     const text = queries?.[index]?.text;
     const marks =
       typeof text === "string"
-        ? prepare(text.slice(0, 2048), options).terms
+        ? compileQueryMarks(text.slice(0, 2048), options)
         : [];
     ordinaryRules.set(index, marks);
     return marks;
@@ -118,11 +120,8 @@ export function reportKeywordMarks({
       (article.sources ?? []).map(({ queryIndex }) => queryIndex),
     );
     const regular = [...indexes].flatMap(queryMarks);
-    if (!regular.length && !importantRules.length) return undefined;
+    if (!regular.length && !important.length) return undefined;
     const text = searchText(article, options);
-    const important = importantRules
-      .filter(({ score }) => score(text) > 0)
-      .flatMap(({ terms }) => terms);
     const title = mergedMarks(
       text,
       "title",

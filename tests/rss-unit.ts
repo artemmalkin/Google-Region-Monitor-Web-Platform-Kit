@@ -317,3 +317,38 @@ test("report highlights match source queries and rank priority matches before pa
   );
   assert.equal(marks({ ...inSnippet, snippet: "Nada importante" }), undefined);
 });
+
+test("an important word overrides a source query highlight even when the rest of its line is absent", () => {
+  const title = "Rosatom boosts nuclear capacity";
+  const snippet =
+    "The nuclear plant is expanding. The regulator announced a review.";
+  const marks = reportKeywordMarks({
+    queries: [{ text: "Rosatom nuclear capacity expanding regulator" }],
+    importantKeywords: [
+      "Rosatom agreement",
+      "nuclear construction",
+      '"regulator approval"',
+      "-capacity",
+    ],
+  })({ title, snippet, sources: [{ queryIndex: 0 }] });
+  assert.deepEqual(
+    markedParts(title, marks?.title)
+      .filter(({ kind }) => kind !== "normal")
+      .map(({ kind, text }) => [kind, text]),
+    [
+      ["important", "Rosatom"],
+      ["important", "nuclear"],
+      ["keyword", "capacity"],
+    ],
+  );
+  assert.deepEqual(
+    markedParts(snippet, marks?.snippet)
+      .filter(({ kind }) => kind !== "normal")
+      .map(({ kind, text }) => [kind, text]),
+    [
+      ["important", "nuclear"],
+      ["keyword", "expanding"],
+      ["keyword", "regulator"],
+    ],
+  );
+});

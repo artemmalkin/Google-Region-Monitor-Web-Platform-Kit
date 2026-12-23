@@ -325,8 +325,9 @@ function ConfigForm({
           aria-describedby="profile-important-keywords-help"
         />
         <small id="profile-important-keywords-help" className="muted">
-          До 100 строк, одно слово или фраза на строку. Статьи с совпадениями
-          поднимаются в начало новых отчётов.
+          До 100 строк. Статьи с совпадениями поднимаются в начало новых
+          отчётов. Важные слова выделяются выбранным цветом. Возьмите фразу в
+          кавычки, чтобы выделять её только целиком.
         </small>
       </label>
       <ErrorNotice>{action.error}</ErrorNotice>
