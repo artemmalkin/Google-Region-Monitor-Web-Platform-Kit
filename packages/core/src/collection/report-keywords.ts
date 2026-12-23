@@ -1,9 +1,8 @@
 import { articleSearchText, type KeywordOptions } from "../rss/keywords";
 import { compileRssQuery, type QueryMark } from "../rss/query";
 import type { ArticleMarks, TextMark } from "../text-marks";
-import { object } from "./results";
 
-type Article = {
+export type ReportKeywordArticle = {
   title: string;
   snippet: string;
   url?: string | null;
@@ -11,7 +10,17 @@ type Article = {
   sources?: { queryIndex: number }[];
 };
 
-function searchText(article: Article, options: KeywordOptions) {
+export type ReportKeywordContent = {
+  options?: {
+    region?: string;
+    interfaceLang?: string;
+    resultLanguageFilter?: string;
+  };
+  queries?: { text: string }[];
+  importantKeywords?: string[];
+};
+
+function searchText(article: ReportKeywordArticle, options: KeywordOptions) {
   let url = "https://example.invalid";
   try {
     url = new URL(article.url ?? article.redirectUrl ?? url).href;
@@ -30,7 +39,7 @@ function prepare(query: string, options: KeywordOptions) {
   return { score, terms };
 }
 
-export function rankReportEntries<T extends Article>(
+export function rankReportEntries<T extends ReportKeywordArticle>(
   entries: T[],
   importantKeywords: string[] | undefined,
   options: KeywordOptions,
@@ -81,31 +90,22 @@ function mergedMarks(
   return marks;
 }
 
-export function reportKeywordMarks(content: unknown) {
-  const { options: rawOptions, importantKeywords, queries } = object(content);
-  const { region, interfaceLang, resultLanguageFilter } = object(rawOptions);
-  const options = {
-    region: typeof region === "string" ? region : undefined,
-    interfaceLang:
-      typeof interfaceLang === "string" ? interfaceLang : undefined,
-    resultLangs:
-      typeof resultLanguageFilter === "string"
-        ? resultLanguageFilter
-        : undefined,
-  };
-  const priorities = Array.isArray(importantKeywords)
-    ? importantKeywords
-        .filter((query): query is string => typeof query === "string")
-        .slice(0, 100)
-    : [];
+export function reportKeywordMarks({
+  options: { region, interfaceLang, resultLanguageFilter } = {},
+  importantKeywords,
+  queries,
+}: ReportKeywordContent) {
+  const options = { region, interfaceLang, resultLangs: resultLanguageFilter };
+  const priorities =
+    importantKeywords
+      ?.filter((term) => typeof term === "string")
+      .slice(0, 100) ?? [];
   const importantRules = priorities.map((query) => prepare(query, options));
   const ordinaryRules = new Map<number, QueryMark[]>();
   function queryMarks(index: number) {
     const existing = ordinaryRules.get(index);
     if (existing) return existing;
-    const { text } = object(
-      Array.isArray(queries) ? queries[index] : undefined,
-    );
+    const text = queries?.[index]?.text;
     const marks =
       typeof text === "string"
         ? prepare(text.slice(0, 2048), options).terms
@@ -113,7 +113,7 @@ export function reportKeywordMarks(content: unknown) {
     ordinaryRules.set(index, marks);
     return marks;
   }
-  return (article: Article): ArticleMarks | undefined => {
+  return (article: ReportKeywordArticle): ArticleMarks | undefined => {
     const indexes = new Set(
       (article.sources ?? []).map(({ queryIndex }) => queryIndex),
     );
@@ -139,31 +139,4 @@ export function reportKeywordMarks(content: unknown) {
     );
     return title.length || snippet.length ? { title, snippet } : undefined;
   };
-}
-
-export function decorateReportArticles(
-  content: unknown,
-  enabled: boolean,
-  articles: unknown[],
-) {
-  if (!enabled) return articles;
-  const marks = reportKeywordMarks(content);
-  return articles.map((item) => {
-    const entry = object(item);
-    const { title, snippet, sources, url, redirectUrl } = entry;
-    if (typeof title !== "string" || typeof snippet !== "string") return item;
-    const highlights = marks({
-      title,
-      snippet,
-      url: typeof url === "string" ? url : undefined,
-      redirectUrl: typeof redirectUrl === "string" ? redirectUrl : undefined,
-      sources: Array.isArray(sources)
-        ? sources.flatMap((source) => {
-            const { queryIndex } = object(source);
-            return typeof queryIndex === "number" ? [{ queryIndex }] : [];
-          })
-        : [],
-    });
-    return highlights ? { ...entry, highlights } : item;
-  });
 }

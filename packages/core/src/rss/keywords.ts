@@ -1,30 +1,31 @@
-import { createRequire } from "node:module";
+import { stemmer as arabic } from "@orama/stemmers/arabic";
+import { stemmer as german } from "@orama/stemmers/german";
+import { stemmer as english } from "@orama/stemmers/english";
+import { stemmer as spanish } from "@orama/stemmers/spanish";
+import { stemmer as french } from "@orama/stemmers/french";
+import { stemmer as indonesian } from "@orama/stemmers/indonesian";
+import { stemmer as italian } from "@orama/stemmers/italian";
+import { stemmer as portuguese } from "@orama/stemmers/portuguese";
+import { stemmer as russian } from "@orama/stemmers/russian";
+import { stemmer as turkish } from "@orama/stemmers/turkish";
+import { stemmer as ukrainian } from "@orama/stemmers/ukrainian";
+import { Converter } from "opencc-js/t2cn";
 
-// Both packages expose CommonJS entry points alongside their ESM type declarations.
-const load = createRequire(__filename);
-const stemmerModules = {
-  ar: "arabic",
-  de: "german",
-  en: "english",
-  es: "spanish",
-  fr: "french",
-  id: "indonesian",
-  it: "italian",
-  pt: "portuguese",
-  ru: "russian",
-  tr: "turkish",
-  uk: "ukrainian",
-};
-type Stemmer = (word: string) => string;
 const stemmers = new Map(
-  Object.entries(stemmerModules).map(([code, language]) => [
-    code,
-    (load("@orama/stemmers/" + language) as { stemmer: Stemmer }).stemmer,
-  ]),
+  Object.entries({
+    ar: arabic,
+    de: german,
+    en: english,
+    es: spanish,
+    fr: french,
+    id: indonesian,
+    it: italian,
+    pt: portuguese,
+    ru: russian,
+    tr: turkish,
+    uk: ukrainian,
+  }),
 );
-const { Converter } = load("opencc-js/t2cn") as {
-  Converter: (options: { from: "t"; to: "cn" }) => (value: string) => string;
-};
 
 const segmenter = new Intl.Segmenter("und", { granularity: "word" });
 const simplified = Converter({ from: "t", to: "cn" });

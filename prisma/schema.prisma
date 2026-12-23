@@ -575,10 +575,11 @@ model ProviderLoadSample {
 }
 
 model ReportPolicy {
-  id                String  @id
-  reportDays        Int?
-  visitDays         Int     @default(30)
-  highlightKeywords Boolean @default(true)
+  id                    String  @id
+  reportDays            Int?
+  visitDays             Int     @default(30)
+  highlightKeywords     Boolean @default(true)
+  importantKeywordColor String  @default("#ffd5b5")
 }
 
 enum GotoMode {

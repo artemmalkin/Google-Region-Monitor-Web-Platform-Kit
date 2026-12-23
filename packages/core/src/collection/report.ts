@@ -10,7 +10,12 @@ import {
 import { visitKey } from "../report-visits";
 import type { CollectionResult } from "./results";
 import type { RssReportItem } from "../rss/search";
-import { markedParts, type TextMark } from "../text-marks";
+import {
+  defaultImportantKeywordColor,
+  importantKeywordStyle,
+  markedParts,
+  type TextMark,
+} from "../text-marks";
 import { rankReportEntries, reportKeywordMarks } from "./report-keywords";
 
 type Collected = {
@@ -459,7 +464,12 @@ function markedHtml(value: string, marks?: TextMark[]) {
     .join("");
 }
 
-export function renderReport(report: Compilation, highlight = false) {
+export function renderReport(
+  report: Compilation,
+  highlight = false,
+  importantColor = defaultImportantKeywordColor,
+) {
+  const priorityStyle = importantKeywordStyle(importantColor);
   const { summary, generatedAt, profileName, options } = report;
   const queryLabel = (index: number) =>
     escape(report.queries[index]?.text ?? "");
@@ -563,7 +573,7 @@ export function renderReport(report: Compilation, highlight = false) {
 <meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>${escape(profileName)} — Google Region Monitor</title>
 <style>body{margin:2rem auto;max-width:70rem;padding:0 1.2rem;font:1rem/1.5 system-ui,sans-serif;color:#172338}
-a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;border-bottom:1px solid #cbd6e6}article p{margin:.25rem 0}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;text-align:left;border-bottom:1px solid #cbd6e6}main{overflow-wrap:anywhere}mark.keyword{background:#f9edaa;color:inherit}mark.important{background:#ffd5b5;color:inherit;border-bottom:2px solid #b44f14}</style></head>
+a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;border-bottom:1px solid #cbd6e6}article p{margin:.25rem 0}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;text-align:left;border-bottom:1px solid #cbd6e6}main{overflow-wrap:anywhere}mark.keyword{background:#f9edaa;color:inherit}mark.important{background:${priorityStyle.backgroundColor};color:${priorityStyle.color};border-bottom:2px solid currentColor}</style></head>
 <body><main><h1>${escape(profileName)} — поисковая выдача</h1>
 <p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${escape(report.mode)}</p>
 <p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · Страниц на запрос ${options.pagesPerQuery} · Регион ${escape(options.region || "—")} · Язык интерфейса ${escape(options.interfaceLang || "—")} · Фильтр языка результатов ${escape(options.resultLanguageFilter || "—")}</p>

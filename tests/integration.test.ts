@@ -643,8 +643,17 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
 
       const retention = await database.reportPolicy.upsert({
         where: { id: "reports" },
-        create: { id: "reports", reportDays: 11, visitDays: 21 },
-        update: { reportDays: 11, visitDays: 21 },
+        create: {
+          id: "reports",
+          reportDays: 11,
+          visitDays: 21,
+          importantKeywordColor: "#2b5577",
+        },
+        update: {
+          reportDays: 11,
+          visitDays: 21,
+          importantKeywordColor: "#2b5577",
+        },
       });
       const exported = await download(cookie);
       assert.equal(exported.status, 200);
@@ -682,7 +691,7 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
       assert.deepEqual((await inspection.json()).available, ["settings"]);
       await database.reportPolicy.update({
         where: { id: retention.id },
-        data: { reportDays: 22 },
+        data: { reportDays: 22, importantKeywordColor: "#778899" },
       });
       assert.equal((await upload(cookie, "check")).status, 200);
       assert.equal(
@@ -703,6 +712,14 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
           })
         ).reportDays,
         11,
+      );
+      assert.equal(
+        (
+          await database.reportPolicy.findUniqueOrThrow({
+            where: { id: retention.id },
+          })
+        ).importantKeywordColor,
+        "#2b5577",
       );
       assert.ok(
         await database.auditEvent.findFirst({

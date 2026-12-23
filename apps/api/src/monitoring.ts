@@ -1168,11 +1168,15 @@ export class MonitoringService {
       if (!version) throw new NotFoundException();
     }
     if (format === "html" && version.html) {
-      if (
-        isRenderedReport(version.content) &&
-        (await readReportPolicy(db)).highlightKeywords
-      )
-        return renderReport(version.content, true);
+      if (isRenderedReport(version.content)) {
+        const policy = await readReportPolicy(db);
+        if (policy.highlightKeywords)
+          return renderReport(
+            version.content,
+            true,
+            policy.importantKeywordColor,
+          );
+      }
       return version.html;
     }
     if (format === "json" && version.content !== null) {

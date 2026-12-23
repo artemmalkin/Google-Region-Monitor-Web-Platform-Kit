@@ -1,4 +1,3 @@
-import { domainToASCII } from "node:url";
 import {
   keywordMatcher,
   type KeywordOptions,
@@ -52,14 +51,19 @@ function scoreBranch(text: SearchText, rules: Rule[], strict: boolean) {
 }
 
 function domainRule(value: string): Evaluation {
-  const host = domainToASCII(
-    value
-      .replace(/^"|"$/g, "")
-      .replace(/^https?:\/\//i, "")
-      .replace(/^\*?\./, "")
-      .split(/[/:?#]/)[0]
-      .replace(/\.$/, ""),
-  );
+  const domain = value
+    .replace(/^"|"$/g, "")
+    .replace(/^https?:\/\//i, "")
+    .replace(/^\*?\./, "")
+    .split(/[/:?#]/)[0]
+    .replace(/\.$/, "");
+  let host = "";
+  try {
+    if (domain && !/[@\s\\]/.test(domain))
+      host = new URL("https://" + domain).hostname;
+  } catch {
+    // Invalid domain filters never match.
+  }
   return (text) =>
     host && (text.host === host || text.host.endsWith("." + host)) ? 0 : null;
 }

@@ -3,16 +3,13 @@ import {
   parseReportDomains,
   reportDomainFilterLength,
 } from "../../../packages/core/src/report-domains";
-import {
-  markedParts,
-  type ArticleMarks,
-  type TextMark,
-} from "../../../packages/core/src/text-marks";
-import { useEffect, useState } from "react";
+import { importantKeywordStyle } from "../../../packages/core/src/text-marks";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api, messageFor, write } from "./api";
 import { SearchQueryLink } from "./search-query-link";
 import { periodLabel } from "./search-period";
 import { Pagination } from "./pagination";
+import { useReportHighlights } from "./report-highlights";
 import { ReportLinks } from "./report-links";
 import { dateLabel, ErrorNotice } from "./security-ui";
 import { CountryChoices, countryName } from "./profile-choices";
@@ -37,6 +34,7 @@ function articlePreference() {
 type Preview = {
   cursor: string;
   live?: boolean;
+  keywordHighlightColor?: string | null;
   profileName?: string;
   personal?: boolean;
   canExport?: boolean;
@@ -68,6 +66,7 @@ type Preview = {
       groupName?: string;
       rssOnly?: boolean;
     }[];
+    importantKeywords?: string[];
     period?: string;
     dateRange?: SearchDateRange;
     mode?: string;
@@ -91,7 +90,6 @@ type Preview = {
     entries?: {
       title: string;
       snippet: string;
-      highlights?: ArticleMarks;
       display: string;
       url: string | null;
       redirectUrl?: string;
@@ -123,25 +121,6 @@ function articleUrl(value?: string | null) {
   } catch {
     // Older reports may contain missing or malformed result URLs.
   }
-}
-
-function HighlightedText({
-  value,
-  marks,
-}: {
-  value: string;
-  marks?: TextMark[];
-}) {
-  if (!marks?.length) return value;
-  return markedParts(value, marks).map(({ text, kind, start }) =>
-    kind === "normal" ? (
-      text
-    ) : (
-      <mark className={kind} key={start}>
-        {text}
-      </mark>
-    ),
-  );
 }
 
 export function ReportPreview({
@@ -326,6 +305,13 @@ export function ReportPreview({
   const shown = (index: number) =>
     !queryIndexes.length || queryIndexes.includes(index);
   const science = report?.content;
+  const list = useRef<HTMLOListElement>(null);
+  const articles = articlesReady ? science?.entries : undefined;
+  const color = report?.keywordHighlightColor;
+  useReportHighlights(list, science, articles, color != null);
+  const priorityStyle =
+    color == null ? undefined : importantKeywordStyle(color);
+
   const reportQueries = science?.queries ?? [];
   const queryGroups = new Map<
     string | null,
@@ -705,32 +691,39 @@ export function ReportPreview({
         include !== undefined &&
         exclude !== undefined &&
         !error && <p role="status">Обновляем список статей…</p>}
-      {articlesReady && report?.content?.entries && (
+      {articles && (
         <ol
+          ref={list}
           className="report-results"
+          style={
+            priorityStyle &&
+            ({
+              "--important-keyword-background": priorityStyle.backgroundColor,
+              "--important-keyword-text": priorityStyle.color,
+            } as CSSProperties)
+          }
           start={
-            report.pageInfo
+            report?.pageInfo
               ? (report.pageInfo.page - 1) * report.pageInfo.size + 1
               : 1
           }
         >
-          {report.content.entries.map((entry, index) => {
+          {articles.map((entry, index) => {
             const target = articleUrl(entry.url ?? entry.redirectUrl);
             // A row must never be reused for a different link while a click is in progress.
             const identity = JSON.stringify([target?.href, entry.title]);
             const heading = (
-              <HighlightedText
-                value={entry.title || entry.display}
-                marks={entry.highlights?.title}
-              />
+              <span data-article-text="title">
+                {entry.title || entry.display}
+              </span>
             );
             const occurrence = (occurrences.get(identity) ?? 0) + 1;
             occurrences.set(identity, occurrence);
-            const receipt = report.marks?.[index];
+            const receipt = report?.marks?.[index];
             const visited =
               receipt?.visited || receipt?.keys.some((key) => pending.has(key));
             return (
-              <li key={identity + ":" + occurrence}>
+              <li key={identity + ":" + occurrence} data-article-index={index}>
                 <article className="stack compact">
                   <strong>
                     {target ? (
@@ -781,12 +774,7 @@ export function ReportPreview({
                     <small>Публикация · {dateLabel(entry.publishedAt)}</small>
                   )}
                   {entry.snippet && (
-                    <span>
-                      <HighlightedText
-                        value={entry.snippet}
-                        marks={entry.highlights?.snippet}
-                      />
-                    </span>
+                    <span data-article-text="snippet">{entry.snippet}</span>
                   )}
                   <small>
                     {entry.sources
@@ -794,7 +782,7 @@ export function ReportPreview({
                         [
                           labels[row.source] ?? row.source,
                           row.source === "rss" ? "" : "стр. " + row.page,
-                          report.content?.queries?.[row.queryIndex]?.text,
+                          science?.queries?.[row.queryIndex]?.text,
                         ]
                           .filter(Boolean)
                           .join(" · "),

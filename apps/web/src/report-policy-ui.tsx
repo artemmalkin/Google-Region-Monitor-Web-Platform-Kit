@@ -1,3 +1,7 @@
+import {
+  defaultImportantKeywordColor,
+  importantKeywordStyle,
+} from "../../../packages/core/src/text-marks";
 import { useEffect, useState, type FormEvent } from "react";
 import { api, messageFor, write } from "./api";
 import { ErrorNotice, useAction } from "./security-ui";
@@ -6,11 +10,13 @@ type Policy = {
   reportDays: number | null;
   visitDays: number;
   highlightKeywords: boolean;
+  importantKeywordColor: string;
 };
 
 export function ReportPolicy() {
   const [policy, setPolicy] = useState<Policy>();
   const [auto, setAuto] = useState(false);
+  const [color, setColor] = useState(defaultImportantKeywordColor);
   const [loadError, setLoadError] = useState("");
   const [saved, setSaved] = useState(false);
   const action = useAction();
@@ -21,6 +27,7 @@ export function ReportPolicy() {
         if (!controller.signal.aborted) {
           setPolicy(value);
           setAuto(value.reportDays !== null);
+          setColor(value.importantKeywordColor ?? defaultImportantKeywordColor);
         }
       })
       .catch((failure) => {
@@ -46,6 +53,7 @@ export function ReportPolicy() {
         reportDays,
         visitDays: Number(fields.get("visitDays")),
         highlightKeywords: fields.has("highlightKeywords"),
+        importantKeywordColor: color,
       });
       setPolicy(value);
       setSaved(true);
@@ -98,6 +106,22 @@ export function ReportPolicy() {
                 defaultValue={policy.visitDays}
                 required
               />
+            </label>
+            <label>
+              Цвет выделения важных слов
+              <input
+                type="color"
+                value={color}
+                onChange={(event) => {
+                  setColor(event.target.value);
+                  setSaved(false);
+                }}
+              />
+              <span>
+                <mark style={importantKeywordStyle(color)}>
+                  Важное совпадение
+                </mark>
+              </span>
             </label>
           </div>
           <button type="submit" disabled={action.busy}>

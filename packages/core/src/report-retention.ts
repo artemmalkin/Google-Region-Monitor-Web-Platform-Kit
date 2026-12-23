@@ -1,11 +1,20 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import {
+  defaultImportantKeywordColor,
+  keywordColorPattern,
+} from "./text-marks";
 import { taskLock } from "./tasks";
 
 export const reportPolicyInput = z.strictObject({
   reportDays: z.number().int().min(1).max(3650).nullable(),
   visitDays: z.number().int().min(1).max(3650),
   highlightKeywords: z.boolean().optional(),
+  importantKeywordColor: z
+    .string()
+    .regex(keywordColorPattern)
+    .toLowerCase()
+    .optional(),
 });
 
 export function dayCutoff(days: number, now = Date.now()) {
@@ -16,8 +25,18 @@ export async function readReportPolicy(db: Prisma.TransactionClient) {
   return (
     (await db.reportPolicy.findUnique({
       where: { id: "reports" },
-      select: { reportDays: true, visitDays: true, highlightKeywords: true },
-    })) ?? { reportDays: null, visitDays: 30, highlightKeywords: true }
+      select: {
+        reportDays: true,
+        visitDays: true,
+        highlightKeywords: true,
+        importantKeywordColor: true,
+      },
+    })) ?? {
+      reportDays: null,
+      visitDays: 30,
+      highlightKeywords: true,
+      importantKeywordColor: defaultImportantKeywordColor,
+    }
   );
 }
 

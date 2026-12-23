@@ -1,6 +1,5 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { decorateReportArticles } from "../../../packages/core/src/collection/report-keywords";
 import { object } from "../../../packages/core/src/collection/results";
 import { socialMediaDomains } from "../../../packages/core/src/media-regionality";
 import {
@@ -141,7 +140,6 @@ export async function reportPage(
 ) {
   const size = range.size === "all" ? 0 : Number(range.size);
   const policy = await readReportPolicy(runtime.database);
-  const highlightRevision = policy.highlightKeywords ? ".h1" : ".h0";
   const publisher = source.live
     ? Prisma.sql`SELECT preview AS content, "taskId", "taskId"::text || '.' || "liveRevision"::text AS cursor,
         false AS "mediaEnabled", NULL::jsonb AS "mediaResults"
@@ -221,7 +219,7 @@ export async function reportPage(
     }[]
   >`
     WITH doc AS (${publisher}), source_data AS (
-      SELECT content, cursor || ${highlightRevision}::text AS cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
+      SELECT content, cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
         THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
     ), annotated AS (
       SELECT content, cursor, CASE WHEN "mediaEnabled" THEN COALESCE((
@@ -306,17 +304,16 @@ export async function reportPage(
   const expires = (Math.floor(Date.now() / 3_600_000) + 2) * 3_600_000;
   return {
     cursor: row.cursor,
+    keywordHighlightColor: policy.highlightKeywords
+      ? policy.importantKeywordColor
+      : null,
     ...(!row.unchanged && {
       content:
         row.content === null
           ? null
           : {
               ...withQueryGroups(row.content, row.queryGroups),
-              entries: decorateReportArticles(
-                row.content,
-                policy.highlightKeywords,
-                row.articles,
-              ),
+              entries: row.articles,
             },
     }),
     pageInfo: { total: row.total, page: row.page, size },

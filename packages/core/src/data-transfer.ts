@@ -1,3 +1,4 @@
+import { defaultImportantKeywordColor } from "./text-marks";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { identityLock, profileLock } from "./access";
@@ -484,6 +485,7 @@ export async function importData(
             reports,
             settings.reports.map((row) => ({
               highlightKeywords: true,
+              importantKeywordColor: defaultImportantKeywordColor,
               ...row,
             })),
           );

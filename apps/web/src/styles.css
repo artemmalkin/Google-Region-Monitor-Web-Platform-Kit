@@ -731,15 +731,14 @@ button.outline[aria-pressed="true"] {
   font-size: 0.85rem;
 }
 
-.report-results mark.keyword {
+.report-results ::highlight(grm-keyword) {
   background: #f9edaa;
   color: inherit;
 }
 
-.report-results mark.important {
-  background: #ffd5b5;
-  color: inherit;
-  border-bottom: 2px solid #b44f14;
+.report-results ::highlight(grm-important-keyword) {
+  background: var(--important-keyword-background, #ffd5b5);
+  color: var(--important-keyword-text, #000);
 }
 
 .report-query-group {

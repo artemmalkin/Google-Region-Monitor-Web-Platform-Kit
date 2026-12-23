@@ -2191,12 +2191,12 @@ export async function testCollector(
           sources: [{ source: "web", queryIndex: 0, page: 1 }],
         })),
       };
-      async function publish(key: string) {
+      async function publish(key: string, reportContent = content) {
         const job = await generate(key, "google_api", 9, "news");
         assert.ok(await startTask(db, job.taskId, 1));
         await finishTask(db, job.taskId, 1, {
           kind: "success",
-          content,
+          content: reportContent,
           html: "<h1>Read fixture</h1>",
         });
         return db.reportVersion.findUniqueOrThrow({
@@ -2225,6 +2225,7 @@ export async function testCollector(
         assert.equal(response.status, 200);
         return (await response.json()) as {
           cursor: string;
+          keywordHighlightColor: string | null;
           content: {
             entries: { highlights?: unknown }[];
             queries: { groupName?: string }[];
@@ -2242,30 +2243,45 @@ export async function testCollector(
       assert.deepEqual(first.pageInfo, { page: 1, size: 25, total: 31 });
       assert.equal(first.content.entries.length, 25);
       assert.equal(first.content.queries[0].groupName, "News");
-      assert.deepEqual(first.content.entries[0].highlights, {
-        title: [{ start: 0, end: 8, important: false }],
-        snippet: [{ start: 3, end: 9, important: true }],
-      });
+      assert.equal(first.content.entries[0].highlights, undefined);
+      assert.match(first.keywordHighlightColor ?? "", /^#[0-9a-f]{6}$/);
       const displayPolicy = "admin/report-policy";
+      const days = { reportDays: null, visitDays: 30 };
+      assert.equal(
+        (
+          await request(displayPolicy, "PUT", cookie, {
+            ...days,
+            importantKeywordColor: "rebeccapurple",
+          })
+        ).status,
+        400,
+      );
+      async function currentSettings() {
+        return (
+          await request(
+            url + "?page=1&items=25&known=" + first.cursor,
+            "GET",
+            cookie,
+          )
+        ).json();
+      }
       await request(displayPolicy, "PUT", cookie, {
-        reportDays: null,
-        visitDays: 30,
+        ...days,
         highlightKeywords: false,
+        importantKeywordColor: "#2349AF",
       });
-      const hidden = await (
-        await request(
-          url + "?page=1&items=25&known=" + first.cursor,
-          "GET",
-          cookie,
-        )
-      ).json();
-      assert.notEqual(hidden.cursor, first.cursor);
-      assert.equal(hidden.content.entries[0].highlights, undefined);
+      const hidden = await currentSettings();
+      assert.equal(hidden.cursor, first.cursor);
+      assert.equal(hidden.keywordHighlightColor, null);
+      assert.equal(hidden.content, undefined);
       await request(displayPolicy, "PUT", cookie, {
-        reportDays: null,
-        visitDays: 30,
+        ...days,
         highlightKeywords: true,
       });
+      const colored = await currentSettings();
+      assert.equal(colored.cursor, first.cursor);
+      assert.equal(colored.keywordHighlightColor, "#2349af");
+      assert.equal(colored.content, undefined);
       assert.equal(first.marks[0].visited, false);
       const { keys, signature, expires } = first.marks[0];
       const receipt = { keys, signature, expires };
@@ -2367,7 +2383,26 @@ export async function testCollector(
           .latestSuccessfulVersionId,
         yesterday.id,
       );
-      const next = await publish("retention-next-version");
+      const next = await publish("retention-next-version", {
+        ...content,
+        entries: Array.from({ length: 1200 }, (_, index) => ({
+          ...content.entries[0],
+          url: "https://news.example.org/article-" + index,
+        })),
+      });
+      const large = await preview(
+        "reports/" + next.id + "/preview",
+        1,
+        "all",
+        cookie,
+      );
+      assert.deepEqual(large.pageInfo, { page: 1, size: 0, total: 1200 });
+      assert.equal(large.content.entries.length, 1200);
+      assert.ok(
+        large.content.entries.every(
+          ({ highlights }) => highlights === undefined,
+        ),
+      );
       assert.equal(next.version, today.version + 1);
       assert.equal(
         (await request(newest + "/preview?page=1&items=25", "GET", cookie))
