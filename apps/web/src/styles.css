@@ -1449,3 +1449,8 @@ button.outline[aria-pressed="true"] {
   flex: 1;
   min-width: 0;
 }
+
+.transfer-command {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

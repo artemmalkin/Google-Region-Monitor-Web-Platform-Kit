@@ -337,6 +337,42 @@ export function DataTransfer({
         Копируйте группы прав, расписания и часовые пояса, лимиты 2Captcha и
         сроки хранения. При необходимости добавьте профили и пользователей.
       </p>
+      <details className="system-detail">
+        <summary>Как перенести сайт целиком</summary>
+        <p>
+          Для переезда используйте полный архив .grmsite. Он включает отчёты,
+          ленты RSS, историю ссылок, отметки о прочтении, очередь, настройки
+          установки и данные HTTPS. Команды выполняются по SSH в папке проекта.
+        </p>
+        <ol>
+          <li>
+            На старом HTTPS-сервере создайте архив и оставьте сайт остановленным
+            до переключения адреса.
+            <pre className="transfer-command">
+              <code>
+                python3 deployment/ops/site-transfer.py export
+                ../regionmonitor.grmsite --https --keep-stopped
+              </code>
+            </pre>
+            Для локального сайта уберите флаг <code>--https</code>.
+          </li>
+          <li>
+            Перенесите архив и файл <code>deployment/ops/site-transfer.py</code>{" "}
+            на новый сервер. Восстановите архив в новой папке.
+            <pre className="transfer-command">
+              <code>
+                python3 site-transfer.py restore regionmonitor.grmsite
+                grm-restored
+              </code>
+            </pre>
+          </li>
+          <li>
+            Проверьте адрес и параметры установки, затем выполните команду
+            запуска, которую покажет утилита. При переезде с прежним доменом
+            переключите DNS.
+          </li>
+        </ol>
+      </details>
       <div className="manage-grid">
         <ExportTransfer />
         <ImportTransfer onImported={onImported} />
