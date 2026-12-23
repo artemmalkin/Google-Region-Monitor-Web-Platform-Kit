@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { linkedFeeds, parseFeed } from "../packages/core/src/rss/parse";
 import {
+  prepareReportKeywordMarks,
   rankReportEntries,
   reportKeywordMarks,
 } from "../packages/core/src/collection/report-keywords";
@@ -350,5 +351,45 @@ test("an important word overrides a source query highlight even when the rest of
       ["keyword", "expanding"],
       ["keyword", "regulator"],
     ],
+  );
+});
+
+test("translated report keywords match Russian inflections and keep priority", () => {
+  const highlights = prepareReportKeywordMarks({
+    queries: [{ text: 'agreement urgent -"bad news"' }, { text: "unrelated" }],
+    importantKeywords: ["urgent", "headline", '"clean energy"'],
+  });
+  assert.deepEqual(highlights.glossary([0]), [
+    "urgent",
+    "headline",
+    "clean energy",
+    "agreement",
+  ]);
+  const title = "Срочного соглашения ждут журналисты. Смысл заголовка";
+  const snippet = "О чистой энергии, новой энергии и чистой воде";
+  const marks = highlights.match(
+    { title, snippet, sources: [{ queryIndex: 0 }] },
+    new Map([
+      ["urgent", "срочный"],
+      ["headline", "заголовок"],
+      ["agreement", "соглашение"],
+      ["clean energy", "чистая энергия"],
+    ]),
+  );
+  assert.deepEqual(
+    markedParts(title, marks?.title)
+      .filter(({ kind }) => kind !== "normal")
+      .map(({ kind, text }) => [kind, text]),
+    [
+      ["important", "Срочного"],
+      ["keyword", "соглашения"],
+      ["important", "заголовка"],
+    ],
+  );
+  assert.deepEqual(
+    markedParts(snippet, marks?.snippet)
+      .filter(({ kind }) => kind !== "normal")
+      .map(({ kind, text }) => [kind, text]),
+    [["important", "чистой энергии"]],
   );
 });

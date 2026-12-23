@@ -1,4 +1,8 @@
-import { articleSearchText, type KeywordOptions } from "../rss/keywords";
+import {
+  articleSearchText,
+  keywordMatcher,
+  type KeywordOptions,
+} from "../rss/keywords";
 import { compileRssQuery, type QueryMark } from "../rss/query";
 import type { ArticleMarks, TextMark } from "../text-marks";
 
@@ -68,6 +72,7 @@ function mergedMarks(
   length: number,
   regular: QueryMark[],
   important: QueryMark[],
+  translatedRanges?: (term: QueryMark) => QueryMark["ranges"] | undefined,
 ): TextMark[] {
   const grades = new Uint8Array(length);
   for (const [terms, grade] of [
@@ -77,6 +82,9 @@ function mergedMarks(
     for (const term of terms) {
       if (term.field && term.field !== field) continue;
       for (const { start, end } of term.ranges(text[field]))
+        grades.fill(grade, start, end);
+      for (const { start, end } of translatedRanges?.(term)?.(text[field]) ??
+        [])
         grades.fill(grade, start, end);
     }
   }
@@ -90,7 +98,7 @@ function mergedMarks(
   return marks;
 }
 
-export function reportKeywordMarks({
+export function prepareReportKeywordMarks({
   options: { region, interfaceLang, resultLanguageFilter } = {},
   importantKeywords,
   queries,
@@ -115,7 +123,40 @@ export function reportKeywordMarks({
     ordinaryRules.set(index, marks);
     return marks;
   }
-  return (article: ReportKeywordArticle): ArticleMarks | undefined => {
+  function glossary(indexes: number[]) {
+    return [
+      ...new Set(
+        [...important, ...indexes.flatMap(queryMarks)].map(({ text }) => text),
+      ),
+    ];
+  }
+
+  const russian = keywordMatcher({ resultLangs: "ru" });
+  const translatedTerms = new Map<string, QueryMark["ranges"] | undefined>();
+  function match(
+    article: ReportKeywordArticle,
+    translations?: ReadonlyMap<string, string>,
+  ): ArticleMarks | undefined {
+    function translatedRanges(term: QueryMark) {
+      const phrase = translations?.get(term.text);
+      if (!phrase) return undefined;
+      if (!translatedTerms.has(phrase)) {
+        // Russian nouns such as «заголовок» drop the vowel in forms such as «заголовка».
+        const withoutFleetingVowel = phrase.replace(
+          /(\p{Script=Cyrillic}{4,})[ое]к(?![\p{L}\p{M}])/giu,
+          "$1к",
+        );
+        const terms = [...new Set([phrase, withoutFleetingVowel])].map(
+          (value) => russian.term(value, false, false),
+        );
+        if (translatedTerms.size >= 4096) translatedTerms.clear();
+        translatedTerms.set(phrase, (field) =>
+          terms.flatMap((term) => term?.ranges(field, true) ?? []),
+        );
+      }
+      return translatedTerms.get(phrase);
+    }
+
     const indexes = new Set(
       (article.sources ?? []).map(({ queryIndex }) => queryIndex),
     );
@@ -128,6 +169,7 @@ export function reportKeywordMarks({
       article.title.length,
       regular,
       important,
+      translations && translatedRanges,
     );
     const snippet = mergedMarks(
       text,
@@ -135,7 +177,13 @@ export function reportKeywordMarks({
       article.snippet.length,
       regular,
       important,
+      translations && translatedRanges,
     );
     return title.length || snippet.length ? { title, snippet } : undefined;
-  };
+  }
+  return { glossary, match };
+}
+
+export function reportKeywordMarks(content: ReportKeywordContent) {
+  return prepareReportKeywordMarks(content).match;
 }

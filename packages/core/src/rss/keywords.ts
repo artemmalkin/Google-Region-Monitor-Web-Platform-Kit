@@ -382,27 +382,39 @@ export function keywordMatcher(options: KeywordOptions) {
         }
         return score;
       }
-      function ranges(field: SearchField): TextRange[] {
-        function occurrences(sequence: string[], folded = false) {
+      function ranges(field: SearchField, consecutive = false): TextRange[] {
+        function occurrences(
+          length: number,
+          matches: (token: string, index: number) => boolean,
+        ) {
           const positions = field.positions();
           const hits: TextRange[] = [];
-          for (let at = 0; at + sequence.length <= positions.length; at++) {
-            if (
-              sequence.every((token, index) => {
-                const word = positions[at + index].token;
-                return token === (folded ? foldWord(word, chinese) : word);
-              })
-            ) {
+          for (let at = 0; at + length <= positions.length; at++) {
+            const sequence = positions.slice(at, at + length);
+            if (sequence.every(({ token }, index) => matches(token, index))) {
               hits.push({
-                start: positions[at].start,
-                end: positions[at + sequence.length - 1].end,
+                start: sequence[0].start,
+                end: sequence[length - 1].end,
               });
             }
           }
           return hits;
         }
         if (literal)
-          return field.phrase.includes(phrase) ? occurrences(tokens) : [];
+          return field.phrase.includes(phrase)
+            ? occurrences(
+                tokens.length,
+                (token, index) => token === tokens[index],
+              )
+            : [];
+        if (consecutive && words.length > 1) {
+          return words.every((word) => word(field) > 0)
+            ? occurrences(
+                words.length,
+                (token, index) => words[index](wordField(token)) > 0,
+              )
+            : [];
+        }
         const activeWords = words.filter((word) => word(field) > 0);
         const activeAliases = alternates.filter(({ word, folded }) =>
           word ? word(field) >= 0.86 : field.foldedPhrase.includes(folded),
@@ -418,7 +430,13 @@ export function keywordMatcher(options: KeywordOptions) {
         return [
           ...hits,
           ...activeAliases.flatMap((alias) =>
-            alias.word ? [] : occurrences(alias.tokens, true),
+            alias.word
+              ? []
+              : occurrences(
+                  alias.tokens.length,
+                  (token, index) =>
+                    foldWord(token, chinese) === alias.tokens[index],
+                ),
           ),
         ];
       }

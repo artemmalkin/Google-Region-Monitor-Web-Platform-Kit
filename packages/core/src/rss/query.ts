@@ -6,6 +6,7 @@ import {
 
 type Evaluation = (text: SearchText) => number | null;
 export type QueryMark = {
+  text: string;
   ranges: NonNullable<
     ReturnType<ReturnType<typeof keywordMatcher>["term"]>
   >["ranges"];
@@ -171,6 +172,7 @@ export function compileRssQuery(
       if (!keyword) continue;
       if (!negative && !excluded && (!keyword.stop || literal))
         mark?.({
+          text: literal ? value.slice(1, -1) : value,
           ranges: keyword.ranges,
           field: inTitle
             ? "title"

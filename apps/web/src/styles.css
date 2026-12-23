@@ -731,6 +731,20 @@ button.outline[aria-pressed="true"] {
   font-size: 0.85rem;
 }
 
+.report-translation-terms {
+  position: fixed;
+  inset: auto auto 0 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  pointer-events: none;
+  clip-path: inset(50%);
+}
+
+.report-translation-terms > span {
+  display: block;
+}
+
 .report-results ::highlight(grm-keyword) {
   background: #f9edaa;
   color: inherit;
