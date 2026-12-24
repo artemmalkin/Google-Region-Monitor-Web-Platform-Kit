@@ -98,7 +98,7 @@ type Resources = {
     free: number;
     container: { usage: number; limit: number | null } | null;
   } | null;
-  disk: { total: number; used: number; free: number } | null;
+  disk: { total: number; used: number; free: number; reserved: number } | null;
   postgres: {
     total: number;
     sharedBuffers: number;
@@ -155,6 +155,10 @@ function ResourceContents() {
       <p role="status">Измеряем ресурсы…</p>
     );
   const { ram, disk, api: apiMemory, postgres, redis, backups } = data;
+  const measuredBytes =
+    postgres && redis?.aof != null && backups
+      ? postgres.total + redis.aof + backups.bytes
+      : null;
   return (
     <div className="stack">
       <ErrorNotice>{snapshot.error}</ErrorNotice>
@@ -213,31 +217,53 @@ function ResourceContents() {
       </section>
       <section className="stack compact">
         <h3>Место на диске</h3>
-        <Metrics
-          items={[
-            [
-              "Диск среды API",
-              disk &&
-                dataSize(disk.used) +
-                  " занято · " +
-                  dataSize(disk.free) +
-                  " доступно из " +
-                  dataSize(disk.total),
-            ],
-            ["База PostgreSQL", dataSize(postgres?.total)],
-            ["Подключений к базе", postgres?.connections],
-            ["Активный журнал Redis (AOF)", dataSize(redis?.aof)],
-            ["Ключей в Redis", redis?.keys],
-            [
-              "Резервные копии базы",
-              backups && dataSize(backups.bytes) + " · файлов " + backups.count,
-            ],
-            [
-              "Последний подсчёт резервных копий",
-              backups && systemDate(backups.at),
-            ],
-          ]}
-        />
+        <div className="stack compact">
+          <h4>Файловая система, которую видит API</h4>
+          <Metrics
+            items={[
+              ["Общий объём", dataSize(disk?.total)],
+              ["Занято на разделе", dataSize(disk?.used)],
+              ["Доступно для записи", dataSize(disk?.free)],
+              ["Свободно в резерве файловой системы", dataSize(disk?.reserved)],
+            ]}
+          />
+          <p className="muted">
+            Замер охватывает весь раздел API. Если на этом же разделе находятся
+            ОС, Docker или другие программы, их файлы тоже входят в занятое
+            место.
+          </p>
+        </div>
+        <div className="stack compact">
+          <h4>Измеренные данные сайта</h4>
+          <Metrics
+            items={[
+              ["База PostgreSQL", dataSize(postgres?.total)],
+              ["Подключений к базе", postgres?.connections],
+              ["Активный журнал Redis (AOF)", dataSize(redis?.aof)],
+              ["Ключей в Redis", redis?.keys],
+              [
+                "Резервные копии базы",
+                backups &&
+                  dataSize(backups.bytes) + " · файлов " + backups.count,
+              ],
+              [
+                "Последний подсчёт резервных копий",
+                backups && systemDate(backups.at),
+              ],
+              ...(measuredBytes !== null
+                ? [
+                    ["База, AOF и копии вместе", dataSize(measuredBytes)] as [
+                      string,
+                      string,
+                    ],
+                  ]
+                : []),
+            ]}
+          />
+          <p className="muted">
+            База, журнал и копии могут храниться на разных разделах.
+          </p>
+        </div>
         {postgres && (
           <div className="stack compact">
             <h4>Размер таблиц и индексов PostgreSQL</h4>

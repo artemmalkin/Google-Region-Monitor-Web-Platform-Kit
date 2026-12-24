@@ -41,6 +41,7 @@ async function disk() {
     total: volume.blocks * volume.bsize,
     free: volume.bavail * volume.bsize,
     used: (volume.blocks - volume.bfree) * volume.bsize,
+    reserved: (volume.bfree - volume.bavail) * volume.bsize,
   };
 }
 

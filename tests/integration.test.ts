@@ -383,6 +383,9 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
       const resources = await resourceResponse.json();
       assert.ok(resources.api.rss > 0);
       assert.ok(resources.disk.total > 0);
+      const { total, used, free, reserved } = resources.disk;
+      assert.ok(Number.isSafeInteger(reserved) && reserved >= 0);
+      assert.equal(used + free + reserved, total);
       assert.ok(resources.postgres.total > 0);
       assert.ok(
         resources.postgres.groups.some(
