@@ -1,8 +1,18 @@
 export const reportArticleList = { "data-grm-articles": "1" } as const;
+export const reportArticleClass = "report-article result";
+export const reportArticleLink = {
+  "data-grm-field": "url",
+  "data-report-result-link": "true",
+} as const;
+export const reportArticleSnippet = {
+  "data-grm-field": "snippet",
+  "data-report-result-snippet": "true",
+} as const;
 
 export function reportArticleAttributes(
   entry: {
     url: string | null;
+    publishedAt?: string;
     media?: { kind: string; country: string | null };
   },
   target: URL | null | undefined,
@@ -10,6 +20,8 @@ export function reportArticleAttributes(
 ) {
   return {
     "data-grm-article": "",
+    "data-report-result-card": "true",
+    "data-report-result-date": entry.publishedAt,
     "data-grm-position": position,
     "data-grm-link-state": !target
       ? "unavailable"

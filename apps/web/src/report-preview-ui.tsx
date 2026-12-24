@@ -6,7 +6,10 @@ import {
 import { importantKeywordStyle } from "../../../packages/core/src/text-marks";
 import {
   reportArticleAttributes,
+  reportArticleClass,
+  reportArticleLink,
   reportArticleList,
+  reportArticleSnippet,
   reportOriginAttributes,
 } from "../../../packages/core/src/report-article-markup";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -772,33 +775,39 @@ export function ReportPreview({
             return (
               <li key={identity + ":" + occurrence} data-article-index={index}>
                 <article
-                  className="stack compact"
+                  className={reportArticleClass + " stack compact"}
                   {...reportArticleAttributes(
                     entry,
                     target,
                     articleOffset + index + 1,
                   )}
                 >
-                  <strong>
-                    {target ? (
-                      <a
-                        href={target.href}
-                        data-grm-field="url"
-                        className={visited ? "visited-report-link" : undefined}
-                        data-visited={visited || undefined}
-                        onClick={() => void mark(receipt)}
-                        onAuxClick={(event) => {
-                          if (event.button === 1) void mark(receipt);
-                        }}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {heading}
-                      </a>
-                    ) : (
-                      heading
-                    )}
-                  </strong>
+                  <h3 className="report-article-title">
+                    <strong>
+                      {target ? (
+                        <a
+                          href={target.href}
+                          {...reportArticleLink}
+                          className={
+                            visited
+                              ? "report-article-link visited-report-link"
+                              : "report-article-link"
+                          }
+                          data-visited={visited || undefined}
+                          onClick={() => void mark(receipt)}
+                          onAuxClick={(event) => {
+                            if (event.button === 1) void mark(receipt);
+                          }}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {heading}
+                        </a>
+                      ) : (
+                        heading
+                      )}
+                    </strong>
+                  </h3>
                   {!entry.url && entry.redirectUrl ? (
                     <small className="muted">
                       Google /goto · ожидает раскрытия
@@ -837,7 +846,11 @@ export function ReportPreview({
                     </small>
                   )}
                   {entry.snippet && (
-                    <span data-article-text="snippet" data-grm-field="snippet">
+                    <span
+                      className="report-article-snippet"
+                      data-article-text="snippet"
+                      {...reportArticleSnippet}
+                    >
                       {entry.snippet}
                     </span>
                   )}

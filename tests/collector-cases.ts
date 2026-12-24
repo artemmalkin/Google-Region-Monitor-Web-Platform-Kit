@@ -1242,8 +1242,13 @@ export async function testCollector(
               articleUrl,
           );
           assert.equal(article.attr("data-grm-country"), "BO");
+          assert.equal(article.attr("data-report-result-date"), recent);
           assert.equal(
-            article.find('[data-grm-field="snippet"]').text(),
+            article
+              .find(
+                '[data-grm-field="snippet"][data-report-result-snippet="true"]',
+              )
+              .text(),
             "Anotación RSS",
           );
           assert.equal(
@@ -1439,7 +1444,7 @@ export async function testCollector(
         include: { reportVersion: true },
       });
       assert.equal(result.status, "COMPLETED");
-      assert.equal(result.reportVersion?.rendererVersion, "html-v3");
+      assert.equal(result.reportVersion?.rendererVersion, "html-v4");
       assert.ok(!JSON.stringify(result.reportVersion).includes(secret));
       assert.deepEqual(result.reportVersion?.summary, {
         requests: 3,
@@ -1464,7 +1469,7 @@ export async function testCollector(
       assert.match(markup, /Статистика страниц/);
       const document = load(markup);
       const article = document(
-        '[data-grm-articles="1"] article[data-grm-article]',
+        '[data-grm-articles="1"] article.result[data-grm-article][data-report-result-card="true"]',
       );
       assert.equal(article.length, 1);
       assert.equal(article.attr("data-grm-position"), "1");
@@ -1472,6 +1477,10 @@ export async function testCollector(
       assert.match(
         article.find('[data-grm-field="title"]').text(),
         /^(?:Headline|News headline)/,
+      );
+      assert.equal(
+        article.find('h3 a[data-report-result-link="true"]').attr("href"),
+        "https://news.example.org/story",
       );
       assert.ok(
         article.find(
@@ -1500,7 +1509,7 @@ export async function testCollector(
       await db.reportVersion.update({
         where: { id: version.id },
         data: {
-          rendererVersion: "html-v2",
+          rendererVersion: "html-v3",
           html: "<ol><li><article>Old HTML</article></li></ol>",
           mediaEnabled: true,
         },

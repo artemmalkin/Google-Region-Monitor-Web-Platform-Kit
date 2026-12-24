@@ -20,7 +20,10 @@ import { rankReportEntries, reportKeywordMarks } from "./report-keywords";
 import type { MediaResult } from "../media-regionality";
 import {
   reportArticleAttributes,
+  reportArticleClass,
+  reportArticleLink,
   reportArticleList,
+  reportArticleSnippet,
   reportOriginAttributes,
 } from "../report-article-markup";
 
@@ -509,7 +512,9 @@ export function renderReport(
       const href = entry.url ?? entry.redirectUrl;
       const target = href ? publicLink(href) : null;
       const heading = target
-        ? '<a data-grm-field="url" href="' +
+        ? '<a class="report-article-link"' +
+          attributes(reportArticleLink) +
+          ' href="' +
           escape(target.href) +
           '" rel="noopener noreferrer">' +
           title +
@@ -533,9 +538,11 @@ export function renderReport(
         .join("");
       const publishedAt = entry.publishedAt && escape(entry.publishedAt);
       return (
-        "<li><article" +
+        '<li><article class="' +
+        reportArticleClass +
+        '"' +
         attributes(reportArticleAttributes(entry, target, index + 1)) +
-        "><h3>" +
+        '><h3 class="report-article-title">' +
         heading +
         "</h3><small>" +
         escape(
@@ -548,7 +555,9 @@ export function renderReport(
           ? `<p>Публикация · <time data-grm-field="published-at" datetime="${publishedAt}">${publishedAt}</time></p>`
           : "") +
         (entry.snippet
-          ? '<p data-grm-field="snippet">' +
+          ? '<p class="report-article-snippet"' +
+            attributes(reportArticleSnippet) +
+            ">" +
             markedHtml(entry.snippet, match?.snippet) +
             "</p>"
           : "") +

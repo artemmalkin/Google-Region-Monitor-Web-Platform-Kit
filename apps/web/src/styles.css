@@ -647,9 +647,8 @@ button.outline[aria-pressed="true"] {
   padding: 0.65rem 0;
   overflow-wrap: anywhere;
 }
-.report-results > li > article {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 132px;
+.report-results .report-article-title {
+  font: inherit;
 }
 .report-results li + li {
   border-top: 1px solid #dfe7ef;
