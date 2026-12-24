@@ -362,6 +362,24 @@ export async function testCollector(
         view.content?.entries.map((entry) => entry.redirectUrl),
         wrappers,
       );
+      const pendingHtml = await request(
+        "reports/" + version.id + "/content?format=html",
+        "GET",
+        cookie,
+      );
+      assert.equal(pendingHtml.status, 200);
+      const pendingDocument = load(await pendingHtml.text());
+      const pendingArticles = pendingDocument(
+        '[data-grm-articles="1"] article[data-grm-article][data-grm-link-state="goto"]',
+      );
+      assert.deepEqual(
+        pendingArticles
+          .find('a[data-grm-field="url"]')
+          .map((_, link) => pendingDocument(link).attr("href"))
+          .get(),
+        wrappers,
+      );
+      assert.equal(pendingArticles.filter("[data-grm-domain]").length, 0);
 
       const helperJob = await claimFromExtension();
       const ownerJob = await claim(cookie);
@@ -423,7 +441,9 @@ export async function testCollector(
       assert.equal(html.status, 200);
       const document = load(await html.text());
       assert.deepEqual(
-        document("article h3 a")
+        document(
+          'article[data-grm-article][data-grm-link-state="direct"] a[data-grm-field="url"]',
+        )
           .map((_, link) => ({
             title: document(link).text(),
             url: document(link).attr("href"),
@@ -1215,6 +1235,27 @@ export async function testCollector(
           });
           assert.equal(extra?.sources[0].queryIndex, 1);
           assert.match(version.html ?? "", /Otro artículo · Только RSS/);
+          const html = load(version.html ?? "");
+          const article = html("article[data-grm-article]").filter(
+            (_, node) =>
+              html(node).find('a[data-grm-field="url"]').attr("href") ===
+              articleUrl,
+          );
+          assert.equal(article.attr("data-grm-country"), "BO");
+          assert.equal(
+            article.find('[data-grm-field="snippet"]').text(),
+            "Anotación RSS",
+          );
+          assert.equal(
+            article
+              .find('time[data-grm-field="published-at"]')
+              .attr("datetime"),
+            recent,
+          );
+          assert.equal(
+            article.find('[data-grm-source="rss"]').attr("data-grm-page"),
+            undefined,
+          );
           const preview = await request(
             "reports/" + version.id + "/preview?queries=1",
             "GET",
@@ -1398,7 +1439,7 @@ export async function testCollector(
         include: { reportVersion: true },
       });
       assert.equal(result.status, "COMPLETED");
-      assert.equal(result.reportVersion?.rendererVersion, "html-v2");
+      assert.equal(result.reportVersion?.rendererVersion, "html-v3");
       assert.ok(!JSON.stringify(result.reportVersion).includes(secret));
       assert.deepEqual(result.reportVersion?.summary, {
         requests: 3,
@@ -1419,13 +1460,88 @@ export async function testCollector(
         html.headers.get("content-security-policy") ?? "",
         /^sandbox/,
       );
-      assert.match(await html.text(), /Статистика страниц/);
+      const markup = await html.text();
+      assert.match(markup, /Статистика страниц/);
+      const document = load(markup);
+      const article = document(
+        '[data-grm-articles="1"] article[data-grm-article]',
+      );
+      assert.equal(article.length, 1);
+      assert.equal(article.attr("data-grm-position"), "1");
+      assert.equal(article.attr("data-grm-domain"), "news.example.org");
+      assert.match(
+        article.find('[data-grm-field="title"]').text(),
+        /^(?:Headline|News headline)/,
+      );
+      assert.ok(
+        article.find(
+          '[data-grm-source="web"][data-grm-page="1"][data-grm-query-index="0"]',
+        ).length,
+      );
       assert.match(
         (await request(reportPath + "?download=1", "GET", cookie)).headers.get(
           "content-disposition",
         ) ?? "",
         /^attachment/,
       );
+
+      const version = result.reportVersion!;
+      const policyPath = "admin/report-policy";
+      const policy = await (await request(policyPath, "GET", cookie)).json();
+      assert.equal(
+        (
+          await request(policyPath, "PUT", cookie, {
+            ...policy,
+            highlightKeywords: false,
+          })
+        ).status,
+        200,
+      );
+      await db.reportVersion.update({
+        where: { id: version.id },
+        data: {
+          rendererVersion: "html-v2",
+          html: "<ol><li><article>Old HTML</article></li></ol>",
+          mediaEnabled: true,
+        },
+      });
+      await db.mediaDomain.create({
+        data: { domain: "news.example.org", country: "BR", kind: "media" },
+      });
+      try {
+        for (const url of [
+          reportPath,
+          "reports/" + version.id + "/content?format=html&download=1",
+        ]) {
+          const exported = await request(url, "GET", cookie);
+          assert.equal(exported.status, 200);
+          const parsed = load(await exported.text());
+          assert.equal(
+            parsed(
+              'article[data-grm-article][data-grm-country="BR"][data-grm-media-kind="media"]',
+            ).length,
+            1,
+          );
+          assert.equal(
+            parsed('[data-grm-field="url"]').attr("href"),
+            "https://news.example.org/story",
+          );
+        }
+      } finally {
+        await db.reportVersion.update({
+          where: { id: version.id },
+          data: {
+            html: version.html,
+            rendererVersion: version.rendererVersion,
+            mediaEnabled: version.mediaEnabled,
+          },
+        });
+        await db.mediaDomain.delete({ where: { domain: "news.example.org" } });
+        assert.equal(
+          (await request(policyPath, "PUT", cookie, policy)).status,
+          200,
+        );
+      }
     },
   );
 

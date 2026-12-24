@@ -4,6 +4,11 @@ import {
   reportDomainFilterLength,
 } from "../../../packages/core/src/report-domains";
 import { importantKeywordStyle } from "../../../packages/core/src/text-marks";
+import {
+  reportArticleAttributes,
+  reportArticleList,
+  reportOriginAttributes,
+} from "../../../packages/core/src/report-article-markup";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api, messageFor, write } from "./api";
 import { SearchQueryLink } from "./search-query-link";
@@ -342,6 +347,9 @@ export function ReportPreview({
   const list = useRef<HTMLOListElement>(null);
   const articles = articlesReady ? science?.entries : undefined;
   const color = report?.keywordHighlightColor;
+  const articleOffset = report?.pageInfo
+    ? (report.pageInfo.page - 1) * report.pageInfo.size
+    : 0;
   useReportHighlights(list, science, articles, color != null);
   const priorityStyle =
     color == null ? undefined : importantKeywordStyle(color);
@@ -737,6 +745,7 @@ export function ReportPreview({
         <ol
           ref={list}
           className="report-results"
+          {...reportArticleList}
           style={
             priorityStyle &&
             ({
@@ -744,18 +753,14 @@ export function ReportPreview({
               "--important-keyword-text": priorityStyle.color,
             } as CSSProperties)
           }
-          start={
-            report?.pageInfo
-              ? (report.pageInfo.page - 1) * report.pageInfo.size + 1
-              : 1
-          }
+          start={articleOffset + 1}
         >
           {articles.map((entry, index) => {
             const target = articleUrl(entry.url ?? entry.redirectUrl);
             // A row must never be reused for a different link while a click is in progress.
             const identity = JSON.stringify([target?.href, entry.title]);
             const heading = (
-              <span data-article-text="title">
+              <span data-article-text="title" data-grm-field="title">
                 {entry.title || entry.display}
               </span>
             );
@@ -766,11 +771,19 @@ export function ReportPreview({
               receipt?.visited || receipt?.keys.some((key) => pending.has(key));
             return (
               <li key={identity + ":" + occurrence} data-article-index={index}>
-                <article className="stack compact">
+                <article
+                  className="stack compact"
+                  {...reportArticleAttributes(
+                    entry,
+                    target,
+                    articleOffset + index + 1,
+                  )}
+                >
                   <strong>
                     {target ? (
                       <a
                         href={target.href}
+                        data-grm-field="url"
                         className={visited ? "visited-report-link" : undefined}
                         data-visited={visited || undefined}
                         onClick={() => void mark(receipt)}
@@ -813,24 +826,42 @@ export function ReportPreview({
                     </small>
                   ) : null}
                   {entry.publishedAt && (
-                    <small>Публикация · {dateLabel(entry.publishedAt)}</small>
+                    <small>
+                      Публикация ·{" "}
+                      <time
+                        data-grm-field="published-at"
+                        dateTime={entry.publishedAt}
+                      >
+                        {dateLabel(entry.publishedAt)}
+                      </time>
+                    </small>
                   )}
                   {entry.snippet && (
-                    <span data-article-text="snippet">{entry.snippet}</span>
+                    <span data-article-text="snippet" data-grm-field="snippet">
+                      {entry.snippet}
+                    </span>
                   )}
                   <div className="report-keyword-tags" data-article-keywords />
                   <small>
-                    {entry.sources
-                      .map((row) =>
-                        [
-                          labels[row.source] ?? row.source,
-                          row.source === "rss" ? "" : "стр. " + row.page,
-                          science?.queries?.[row.queryIndex]?.text,
-                        ]
-                          .filter(Boolean)
-                          .join(" · "),
-                      )
-                      .join(" / ")}
+                    {entry.sources.map((row, sourceIndex) => {
+                      const query = science?.queries?.[row.queryIndex]?.text;
+                      return (
+                        <span
+                          key={sourceIndex}
+                          {...reportOriginAttributes(row)}
+                        >
+                          {sourceIndex > 0 && " / "}
+                          {labels[row.source] ?? row.source}
+                          {row.source !== "rss" && " · стр. " + row.page}
+                          {query && (
+                            <>
+                              {" · "}
+                              <span data-grm-field="query">{query}</span>
+                            </>
+                          )}
+                        </span>
+                      );
+                    })}
                   </small>
                 </article>
               </li>

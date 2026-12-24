@@ -17,6 +17,12 @@ import {
   type TextMark,
 } from "../text-marks";
 import { rankReportEntries, reportKeywordMarks } from "./report-keywords";
+import type { MediaResult } from "../media-regionality";
+import {
+  reportArticleAttributes,
+  reportArticleList,
+  reportOriginAttributes,
+} from "../report-article-markup";
 
 type Collected = {
   operation: Operation;
@@ -36,7 +42,7 @@ type Entry = {
   redirectUrl?: string;
   visitAlias?: string;
   publishedAt?: string;
-  media?: { country: string; kind: "media" };
+  media?: MediaResult;
   sources: Source[];
 };
 type DomainLists = Pick<
@@ -464,6 +470,14 @@ function markedHtml(value: string, marks?: TextMark[]) {
     .join("");
 }
 
+function attributes(values: Record<string, string | number | undefined>) {
+  return Object.entries(values)
+    .map(([name, value]) =>
+      value === undefined ? "" : ` ${name}="${escape(String(value))}"`,
+    )
+    .join("");
+}
+
 export function renderReport(
   report: Compilation,
   highlight = false,
@@ -486,42 +500,59 @@ export function renderReport(
     .join("");
   const marks = highlight ? reportKeywordMarks(report) : undefined;
   const entries = report.entries
-    .map((entry) => {
+    .map((entry, index) => {
       const match = marks?.(entry);
-      const title = markedHtml(entry.title, match?.title);
+      const title =
+        '<span data-grm-field="title">' +
+        markedHtml(entry.title || entry.display, match?.title) +
+        "</span>";
       const href = entry.url ?? entry.redirectUrl;
-      const target = href && publicLink(href);
+      const target = href ? publicLink(href) : null;
       const heading = target
-        ? '<a href="' +
+        ? '<a data-grm-field="url" href="' +
           escape(target.href) +
           '" rel="noopener noreferrer">' +
           title +
           "</a>"
         : title;
       const origins = entry.sources
-        .map(
-          (item) =>
-            "<li>" +
-            escape(sources[item.source]) +
-            " · стр. " +
-            item.page +
-            " · " +
-            queryLabel(item.queryIndex) +
-            "</li>",
-        )
+        .map((item) => {
+          const query = queryLabel(item.queryIndex);
+          return (
+            "<li" +
+            attributes(reportOriginAttributes(item)) +
+            ">" +
+            escape(sources[item.source] ?? item.source) +
+            (item.source === "rss" ? "" : " · стр. " + item.page) +
+            (query
+              ? ' · <span data-grm-field="query">' + query + "</span>"
+              : "") +
+            "</li>"
+          );
+        })
         .join("");
+      const publishedAt = entry.publishedAt && escape(entry.publishedAt);
       return (
-        "<li><article><h3>" +
+        "<li><article" +
+        attributes(reportArticleAttributes(entry, target, index + 1)) +
+        "><h3>" +
         heading +
-        "</h3><p>" +
-        markedHtml(entry.snippet, match?.snippet) +
-        "</p><small>" +
+        "</h3><small>" +
         escape(
           entry.redirectUrl
             ? "Google /goto · конечный адрес не подтверждён"
             : entry.display || "Адрес не разрешён",
         ) +
-        "</small><ul>" +
+        "</small>" +
+        (publishedAt
+          ? `<p>Публикация · <time data-grm-field="published-at" datetime="${publishedAt}">${publishedAt}</time></p>`
+          : "") +
+        (entry.snippet
+          ? '<p data-grm-field="snippet">' +
+            markedHtml(entry.snippet, match?.snippet) +
+            "</p>"
+          : "") +
+        "<ul>" +
         origins +
         "</ul></article></li>"
       );
@@ -582,6 +613,6 @@ a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;bor
 ${warnings && "<h2>Диагностика</h2><ul>" + warnings + "</ul>"}
 ${answers && "<h2>Ответы Google AI</h2><ul>" + answers + "</ul>"}
 ${queryLinks && "<h2>Поисковые запросы</h2><ul>" + queryLinks + "</ul>"}
-<h2>Результаты</h2>${entries ? "<ol>" + entries + "</ol>" : "<p>В выдаче нет доступных ссылок.</p>"}
+<h2>Результаты</h2><ol${attributes(reportArticleList)}>${entries}</ol>${entries ? "" : "<p>В выдаче нет доступных ссылок.</p>"}
 ${pages && "<h2>Статистика страниц</h2><table><thead><tr><th>Запрос</th><th>Источник</th><th>Страница</th><th>Ссылок</th></tr></thead><tbody>" + pages + "</tbody></table>"}</main></body></html>`;
 }

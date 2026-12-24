@@ -1,7 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { object } from "../../../packages/core/src/collection/results";
-import { socialMediaDomains } from "../../../packages/core/src/media-regionality";
+import {
+  socialMediaDomains,
+  type MediaResult,
+} from "../../../packages/core/src/media-regionality";
 import {
   parseReportDomains,
   reportDomainFilterLength,
@@ -171,6 +174,24 @@ function mediaJoin(when: Prisma.Sql) {
 
 const annotatedArticle = Prisma.sql`CASE WHEN assessment.media IS NULL THEN item.entry
   ELSE item.entry || jsonb_build_object('media', assessment.media) END`;
+
+export async function readReportExportMedia(
+  database: Runtime["database"],
+  id: string,
+) {
+  const rows = await database.$queryRaw<{ url: string; media: MediaResult }[]>`
+    WITH doc AS MATERIALIZED (
+      SELECT content->'entries' AS entries, "mediaResults"
+      FROM "ReportVersion"
+      WHERE id = ${id}::uuid AND "mediaEnabled" AND jsonb_typeof(content->'entries') = 'array'
+    )
+    SELECT item.entry->>'url' AS url, assessment.media
+    FROM doc CROSS JOIN LATERAL jsonb_array_elements(entries) AS item(entry)
+    ${mediaJoin(Prisma.sql`true`)}
+    WHERE assessment.media IS NOT NULL AND jsonb_typeof(item.entry->'url') = 'string'
+  `;
+  return new Map(rows.map(({ url, media }) => [url, media]));
+}
 
 export async function reportPage(
   runtime: Runtime,

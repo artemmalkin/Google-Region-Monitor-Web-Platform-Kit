@@ -30,7 +30,7 @@ export async function taskLock(tx: Prisma.TransactionClient) {
 }
 
 export const personalReportTypes: TaskType[] = ["CUSTOM_QUERY", "USER_REPORT"];
-export const reportRendererVersion = "html-v2";
+export const reportRendererVersion = "html-v3";
 
 type Request = (
   | { quickQuery: string; initiatedById: string }

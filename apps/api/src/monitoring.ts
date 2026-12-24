@@ -55,6 +55,7 @@ import {
   cancelTask,
   enqueueProfile,
   personalReportTypes,
+  reportRendererVersion,
   taskLock,
 } from "../../../packages/core/src/tasks";
 import { resultLanguageFilter } from "../../../packages/core/src/search-url";
@@ -74,11 +75,27 @@ import {
   deleteReportVersions,
   readReportPolicy,
 } from "../../../packages/core/src/report-retention";
-import { articleRange, reportPage, type ArticleRange } from "./report-pages";
+import {
+  articleRange,
+  readReportExportMedia,
+  reportPage,
+  type ArticleRange,
+} from "./report-pages";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
 
 export const keySchema = z.string().regex(/^[A-Za-z0-9._-]{8,128}$/);
+
+const reportHtmlFields = {
+  id: true,
+  html: true,
+  content: true,
+  mediaEnabled: true,
+  rendererVersion: true,
+  gotoIndexed: true,
+  gotoRevision: true,
+  gotoWatchedUntil: true,
+} satisfies Prisma.ReportVersionSelect;
 
 const taskView = {
   id: true,
@@ -882,24 +899,50 @@ export class MonitoringService {
     if (download) access.require("reports.export", "profile:" + id);
     const report = await db.reportVersion.findFirst({
       where: { version, report: { key: "profile:" + id } },
-      select: {
-        id: true,
-        html: true,
-        rendererVersion: true,
-        gotoIndexed: true,
-        gotoRevision: true,
-        gotoWatchedUntil: true,
-      },
+      select: reportHtmlFields,
     });
     if (!report?.html) throw new NotFoundException();
     if ((await updateReportGoto(db, report, false)) === report.gotoRevision)
-      return report.html;
+      return this.storedReportHtml(report);
     const updated = await db.reportVersion.findUnique({
       where: { id: report.id },
-      select: { html: true },
+      select: reportHtmlFields,
     });
-    if (!updated?.html) throw new NotFoundException();
-    return updated.html;
+    if (!updated) throw new NotFoundException();
+    return this.storedReportHtml(updated);
+  }
+
+  private async storedReportHtml(
+    report: Prisma.ReportVersionGetPayload<{ select: typeof reportHtmlFields }>,
+  ) {
+    if (!report.html) throw new NotFoundException();
+    if (!isRenderedReport(report.content)) return report.html;
+    const db = this.runtime.database;
+    const policy = await readReportPolicy(db);
+    if (
+      report.rendererVersion === reportRendererVersion &&
+      !policy.highlightKeywords &&
+      !report.mediaEnabled
+    )
+      return report.html;
+
+    let content = report.content;
+    if (report.mediaEnabled) {
+      const results = await readReportExportMedia(db, report.id);
+      if (results.size)
+        content = {
+          ...content,
+          entries: content.entries.map((entry) => {
+            const media = entry.url && results.get(entry.url);
+            return media ? { ...entry, media } : entry;
+          }),
+        };
+    }
+    return renderReport(
+      content,
+      policy.highlightKeywords,
+      policy.importantKeywordColor,
+    );
   }
 
   async reportOwners(request: SessionRequest) {
@@ -1177,18 +1220,8 @@ export class MonitoringService {
       });
       if (!version) throw new NotFoundException();
     }
-    if (format === "html" && version.html) {
-      if (isRenderedReport(version.content)) {
-        const policy = await readReportPolicy(db);
-        if (policy.highlightKeywords)
-          return renderReport(
-            version.content,
-            true,
-            policy.importantKeywordColor,
-          );
-      }
-      return version.html;
-    }
+    if (format === "html" && version.html)
+      return this.storedReportHtml(version);
     if (format === "json" && version.content !== null) {
       const debugLinks =
         isRenderedReport(version.content) && !version.content.debugLinks
