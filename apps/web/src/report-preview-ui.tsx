@@ -56,6 +56,7 @@ type Preview = {
   keywordHighlightColor?: string | null;
   profileName?: string;
   personal?: boolean;
+  internal?: boolean;
   canExport?: boolean;
   marks?: (Mark | null)[];
   batch?: { after: number; entries: ReportArticle[] };
@@ -78,6 +79,7 @@ type Preview = {
       unresolved: number;
       pages: number;
       rssLinks?: number;
+      savedLinks?: number;
     };
     queries?: {
       text: string;
@@ -117,6 +119,7 @@ const labels: Record<string, string> = {
   ai_mode: "AI Mode",
   scrape: "Scrape",
   rss: "RSS",
+  saved: "Сохранённые отчёты",
 };
 
 function articleUrl(value?: string | null) {
@@ -380,11 +383,12 @@ export function ReportPreview({
 
   return (
     <section className="panel stack">
-      <h2>{title}</h2>
+      <h2>{report?.internal ? "Внутренний отчёт" : title}</h2>
       {report?.profileName && (
         <p className="report-profile-label">
           <strong>Профиль «{report.profileName}»</strong>
-          {report.personal === true ? " · Личный отчёт" : " · Общий отчёт"}
+          {!report.internal &&
+            (report.personal === true ? " · Личный отчёт" : " · Общий отчёт")}
         </p>
       )}
       <ErrorNotice>{error || actionError}</ErrorNotice>
@@ -453,12 +457,20 @@ export function ReportPreview({
       )}
       {report?.content?.summary && (
         <p>
-          Страниц {report.content.summary.pages} · Ссылок{" "}
-          {report.content.summary.links}
-          {report.content.summary.rssLinks
+          {!report.internal && `Страниц ${report.content.summary.pages} · `}
+          Ссылок {report.content.summary.links}
+          {report.content.summary.savedLinks !== undefined
+            ? ` · Из сохранённых отчётов ${report.content.summary.savedLinks}`
+            : ""}
+          {report.content.summary.rssLinks !== undefined
             ? ` · Из RSS ${report.content.summary.rssLinks}`
             : ""}{" "}
           · Без конечного адреса {report.content.summary.unresolved}
+        </p>
+      )}
+      {report?.internal && report.content?.summary?.links === 0 && (
+        <p>
+          За выбранный период совпадений в сохранённых отчётах и RSS-кэше нет.
         </p>
       )}
       {science && (
@@ -634,6 +646,8 @@ export function ReportPreview({
                               {query.text}{" "}
                               <small className="muted">· Только RSS</small>
                             </span>
+                          ) : report?.internal ? (
+                            <span>{query.text}</span>
                           ) : (
                             <SearchQueryLink
                               query={query.text}
@@ -865,7 +879,7 @@ export function ReportPreview({
                         >
                           {sourceIndex > 0 && " / "}
                           {labels[row.source] ?? row.source}
-                          {row.source !== "rss" && " · стр. " + row.page}
+                          {row.page > 0 && " · стр. " + row.page}
                           {query && (
                             <>
                               {" · "}

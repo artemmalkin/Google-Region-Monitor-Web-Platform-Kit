@@ -97,11 +97,13 @@ export function launchForProfile(
 export function ProfileMonitoring({
   profile,
   shared = false,
+  internal = false,
   initial,
   onSubmitted,
   onSearchChange,
 }: {
   shared?: boolean;
+  internal?: boolean;
   initial?: LaunchDefaults;
   profile: ProfileDetail;
   onSubmitted?(): void;
@@ -202,33 +204,42 @@ export function ProfileMonitoring({
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const media = fields.get("mediaRegionality");
-    const payload = JSON.stringify({
-      mode,
+    const queryOptions = {
       ...readPeriod(fields),
-      maxPages: Number(fields.get("maxPages")),
-      searchType: fields.get("searchType") ?? "web",
-      withAi: fields.has("withAi"),
-      ...(media === "on" || media === "off"
-        ? { mediaRegionality: media === "on" }
-        : {}),
       profileRevision: profile.revision,
-      overrides: {
-        region: String(fields.get("region") ?? ""),
-        interfaceLang: String(fields.get("interfaceLang") ?? ""),
-        resultLangs: String(fields.get("resultLangs") ?? ""),
-        allowedDomains: readDomains(fields, "allowedDomains"),
-        excludedDomains: readDomains(fields, "excludedDomains"),
-      },
       ...(quick
         ? { query: fields.get("query") }
-        : { queryIndexes: [...selected], forceRefresh: shared }),
-    });
+        : { queryIndexes: [...selected] }),
+    };
+    const payload = JSON.stringify(
+      internal
+        ? queryOptions
+        : {
+            ...queryOptions,
+            mode,
+            maxPages: Number(fields.get("maxPages")),
+            searchType: fields.get("searchType") ?? "web",
+            withAi: fields.has("withAi"),
+            ...(media === "on" || media === "off"
+              ? { mediaRegionality: media === "on" }
+              : {}),
+            overrides: {
+              region: String(fields.get("region") ?? ""),
+              interfaceLang: String(fields.get("interfaceLang") ?? ""),
+              resultLangs: String(fields.get("resultLangs") ?? ""),
+              allowedDomains: readDomains(fields, "allowedDomains"),
+              excludedDomains: readDomains(fields, "excludedDomains"),
+            },
+            ...(!quick && { forceRefresh: shared }),
+          },
+    );
     if (nextRequest.current?.payload !== payload)
       nextRequest.current = { payload, key: crypto.randomUUID() };
     const submission = nextRequest.current;
     void action.run(async () => {
       const result = await api<Submitted>(
-        path + (quick ? "/search" : "/generate"),
+        path +
+          (internal ? "/internal-report" : quick ? "/search" : "/generate"),
         {
           method: "POST",
           headers: {
@@ -244,25 +255,32 @@ export function ProfileMonitoring({
     });
   }
 
-  const available =
-    validModes.length > 0 &&
-    (shared
-      ? panel.canGenerate &&
-        panel.canForceRefresh &&
-        profile.visibility === "SHARED"
-      : panel.canGenerate || panel.canQuickSearch);
+  const available = internal
+    ? panel.canReadReports && (panel.canGenerate || panel.canQuickSearch)
+    : validModes.length > 0 &&
+      (shared
+        ? panel.canGenerate &&
+          panel.canForceRefresh &&
+          profile.visibility === "SHARED"
+        : panel.canGenerate || panel.canQuickSearch);
   if (!available) return null;
   return (
     <section className="panel stack report-launch">
       <ErrorNotice>{action.error}</ErrorNotice>
       <form className="stack" onSubmit={submit} onChange={showLinks}>
         <h2>
-          {shared ? "Обновление общего отчёта" : "Отчёт по моему запросу"}
+          {internal
+            ? "Внутренний отчёт"
+            : shared
+              ? "Обновление общего отчёта"
+              : "Отчёт по моему запросу"}
         </h2>
         <p className="muted">
-          {shared
-            ? "После завершения новый отчёт станет доступен всем, у кого есть доступ к профилю."
-            : "Статус и результат появятся в разделе «Мои запросы» этого профиля."}
+          {internal
+            ? "Поиск по сохранённым отчётам профиля и RSS-кэшу. Результат появится в разделе «Мои запросы»."
+            : shared
+              ? "После завершения новый отчёт станет доступен всем, у кого есть доступ к профилю."
+              : "Статус и результат появятся в разделе «Мои запросы» этого профиля."}
         </p>
         {!shared && panel.canGenerate && panel.canQuickSearch && (
           <label>
@@ -286,7 +304,7 @@ export function ProfileMonitoring({
               Ключевое слово или фраза
               <textarea name="query" rows={2} maxLength={2048} required />
             </label>
-            {previewFields.query && (
+            {!internal && previewFields.query && (
               <SearchQueryLink
                 query={previewFields.query}
                 label="Проверить запрос в Google"
@@ -295,11 +313,13 @@ export function ProfileMonitoring({
             )}
           </>
         )}
-        <p className="muted">
-          {panel.collectorEnabled
-            ? "Worker возьмёт задание из очереди."
-            : "Задание останется в очереди до включения сбора."}
-        </p>
+        {!internal && (
+          <p className="muted">
+            {panel.collectorEnabled
+              ? "Worker возьмёт задание из очереди."
+              : "Задание останется в очереди до включения сбора."}
+          </p>
+        )}
         <div className="field-grid">
           <SearchPeriod
             value={initial?.period}
@@ -312,106 +332,113 @@ export function ProfileMonitoring({
               }))
             }
           />
-          <ResultLanguages
-            value={start?.resultLanguageFilter ?? config.resultLangs}
-            onValue={(resultLangs) =>
-              setPreviewFields((previous) => ({ ...previous, resultLangs }))
-            }
-          />
+          {!internal && (
+            <ResultLanguages
+              value={start?.resultLanguageFilter ?? config.resultLangs}
+              onValue={(resultLangs) =>
+                setPreviewFields((previous) => ({ ...previous, resultLangs }))
+              }
+            />
+          )}
         </div>
-        <fieldset className="stack report-provider">
-          <legend>Источник и параметры сбора</legend>
-          <div className="field-grid">
-            <label>
-              Источник · 2Captcha
-              <select
-                name="mode"
-                value={mode}
-                onChange={(event) => setMode(event.target.value)}
-              >
-                {validModes.map((item) => (
-                  <option key={item} value={item}>
-                    {modeLabels[item]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {mode !== "2captcha_scrape" && (
+        {!internal && (
+          <fieldset className="stack report-provider">
+            <legend>Источник и параметры сбора</legend>
+            <div className="field-grid">
               <label>
-                Тип поиска
+                Источник · 2Captcha
                 <select
-                  name="searchType"
-                  value={searchType}
-                  onChange={(event) => setSearchType(event.target.value)}
+                  name="mode"
+                  value={mode}
+                  onChange={(event) => setMode(event.target.value)}
                 >
-                  {panel.searchTypes.map((item) => (
+                  {validModes.map((item) => (
                     <option key={item} value={item}>
-                      {apiLabels[item]}
+                      {modeLabels[item]}
                     </option>
                   ))}
                 </select>
               </label>
-            )}
-            <label>
-              Страниц на запрос
-              <input
-                name="maxPages"
-                type="number"
-                min={1}
-                max={10}
-                defaultValue={start?.pagesPerQuery ?? 1}
-                required
-              />
-            </label>
-          </div>
-          <div className="field-grid">
-            <RegionSelect value={start?.region ?? config.region} />
-            <InterfaceLanguageSelect
-              value={start?.interfaceLang ?? config.interfaceLang}
-              onValue={(interfaceLang) =>
-                setPreviewFields((previous) => ({ ...previous, interfaceLang }))
-              }
-            />
-          </div>
-          <details>
-            <summary>Доменные фильтры</summary>
-            <div className="field-grid">
+              {mode !== "2captcha_scrape" && (
+                <label>
+                  Тип поиска
+                  <select
+                    name="searchType"
+                    value={searchType}
+                    onChange={(event) => setSearchType(event.target.value)}
+                  >
+                    {panel.searchTypes.map((item) => (
+                      <option key={item} value={item}>
+                        {apiLabels[item]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label>
-                Разрешённые домены, по одному на строку
-                <textarea
-                  name="allowedDomains"
-                  defaultValue={(
-                    start?.allowedDomains ?? config.allowedDomains
-                  )?.join("\n")}
-                />
-              </label>
-              <label>
-                Исключённые домены, по одному на строку
-                <textarea
-                  name="excludedDomains"
-                  defaultValue={(
-                    start?.excludedDomains ?? config.excludedDomains
-                  )?.join("\n")}
+                Страниц на запрос
+                <input
+                  name="maxPages"
+                  type="number"
+                  min={1}
+                  max={10}
+                  defaultValue={start?.pagesPerQuery ?? 1}
+                  required
                 />
               </label>
             </div>
-          </details>
-          {panel.withAi &&
-            mode !== "2captcha_scrape" &&
-            ["web", "web_news"].includes(searchType) && (
-              <div className="check-list">
+            <div className="field-grid">
+              <RegionSelect value={start?.region ?? config.region} />
+              <InterfaceLanguageSelect
+                value={start?.interfaceLang ?? config.interfaceLang}
+                onValue={(interfaceLang) =>
+                  setPreviewFields((previous) => ({
+                    ...previous,
+                    interfaceLang,
+                  }))
+                }
+              />
+            </div>
+            <details>
+              <summary>Доменные фильтры</summary>
+              <div className="field-grid">
                 <label>
-                  <input
-                    type="checkbox"
-                    name="withAi"
-                    defaultChecked={start?.withAi}
+                  Разрешённые домены, по одному на строку
+                  <textarea
+                    name="allowedDomains"
+                    defaultValue={(
+                      start?.allowedDomains ?? config.allowedDomains
+                    )?.join("\n")}
                   />
-                  Включить AI Overview для Web
+                </label>
+                <label>
+                  Исключённые домены, по одному на строку
+                  <textarea
+                    name="excludedDomains"
+                    defaultValue={(
+                      start?.excludedDomains ?? config.excludedDomains
+                    )?.join("\n")}
+                  />
                 </label>
               </div>
-            )}
-        </fieldset>
-        {panel.canClassifyMedia && (
+            </details>
+            {panel.withAi &&
+              mode !== "2captcha_scrape" &&
+              ["web", "web_news"].includes(searchType) && (
+                <div className="check-list">
+                  <label>
+                    <input
+                      type="checkbox"
+                      name="withAi"
+                      defaultChecked={start?.withAi}
+                    />
+                    Включить AI Overview для Web
+                  </label>
+                </div>
+              )}
+          </fieldset>
+        )}
+        {!internal && panel.canClassifyMedia && (
           <label>
             Региональность СМИ
             <select name="mediaRegionality">
@@ -468,7 +495,11 @@ export function ProfileMonitoring({
                           Включить запрос {item.text}
                         </span>
                       </label>
-                      <SearchQueryLink query={item.text} settings={search} />
+                      {internal ? (
+                        <span>{item.text}</span>
+                      ) : (
+                        <SearchQueryLink query={item.text} settings={search} />
+                      )}
                     </div>
                   ))}
               </div>
@@ -477,7 +508,11 @@ export function ProfileMonitoring({
         )}
         <div className="actions">
           <button disabled={action.busy || (!quick && !selected.size)}>
-            {shared ? "Обновить общий отчёт" : "Сформировать отчёт"}
+            {internal
+              ? "Составить внутренний отчёт"
+              : shared
+                ? "Обновить общий отчёт"
+                : "Сформировать отчёт"}
           </button>
         </div>
       </form>
@@ -678,6 +713,9 @@ export function Tasks() {
                 {(task.type === "CUSTOM_QUERY" ||
                   task.type === "USER_REPORT") && (
                   <span className="muted">Личный отчёт</span>
+                )}
+                {task.type === "INTERNAL_REPORT" && (
+                  <span className="muted">Внутренний отчёт</span>
                 )}
                 {task.type === "SCHEDULED_REPORT" && (
                   <span className="muted">Запуск по расписанию</span>

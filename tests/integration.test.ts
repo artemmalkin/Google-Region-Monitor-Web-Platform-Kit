@@ -474,14 +474,42 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
   });
 
   await t.test(
-    "BullMQ worker dispatches real queue entries and removes expired database sessions",
+    "BullMQ worker runs internal reports with the paid collector paused and removes expired sessions",
     async () => {
       const healthPort = process.env.GRM_TEST_WORKER_PORT ?? "33091";
+      const paid = await database.task.findFirstOrThrow({
+        where: { status: "QUEUED", type: { not: "INTERNAL_REPORT" } },
+        orderBy: { createdAt: "asc" },
+      });
+      const user = await database.user.findFirstOrThrow();
+      const profile = await database.profile.findUniqueOrThrow({
+        where: { id: "chile" },
+      });
+      const internal = await database.task.create({
+        data: {
+          type: "INTERNAL_REPORT",
+          profileId: profile.id,
+          profileRevision: profile.currentRevision,
+          initiatedById: user.id,
+          dedupeKey: randomUUID(),
+          priority: 5,
+          requestConfig: {
+            queries: [{ text: "Orchid fixture", groupId: null }],
+            region: "CL",
+            mediaRegionality: false,
+          },
+          dispatch: { create: { availableAt: new Date() } },
+        },
+      });
       const service = spawn(
         process.execPath,
         ["dist/apps/worker/src/main.js"],
         {
-          env: { ...process.env, WORKER_HEALTH_PORT: healthPort },
+          env: {
+            ...process.env,
+            WORKER_HEALTH_PORT: healthPort,
+            COLLECTION_ENABLED: "false",
+          },
           stdio: "ignore",
         },
       );
@@ -510,18 +538,35 @@ test("PostgreSQL import, login, API permissions and Redis-backed worker", async 
         await collection.close();
         connection.disconnect();
       });
-      const pending = await database.task.findFirstOrThrow({
-        where: { status: "QUEUED" },
-        orderBy: { createdAt: "asc" },
-      });
-      let dispatched = await collection.getJob(pending.id + "-1");
+      let dispatched = await collection.getJob(internal.id + "-1");
       for (let attempt = 0; !dispatched && attempt < 30; attempt++) {
         await delay(250);
-        dispatched = await collection.getJob(pending.id + "-1");
+        dispatched = await collection.getJob(internal.id + "-1");
       }
-      assert.equal(dispatched?.data.taskId, pending.id);
+      assert.equal(dispatched?.data.taskId, internal.id);
+      const completion = new QueueEvents(collectionQueue, { connection });
+      try {
+        await completion.waitUntilReady();
+        await dispatched!.waitUntilFinished(completion, 10_000);
+      } finally {
+        await completion.close();
+      }
+      assert.equal(
+        (await database.task.findUniqueOrThrow({ where: { id: internal.id } }))
+          .status,
+        "COMPLETED",
+      );
+      assert.equal(
+        await database.collectionOperation.count({
+          where: { taskId: internal.id },
+        }),
+        0,
+      );
+      assert.equal(
+        await collection.getJob(paid.id + "-" + (paid.attemptNo + 1)),
+        undefined,
+      );
       assert.equal(await collection.getGlobalConcurrency(), 2);
-      const user = await database.user.findFirstOrThrow();
       const session = await database.userSession.create({
         data: {
           userId: user.id,

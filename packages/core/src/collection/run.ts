@@ -4,6 +4,7 @@ import type { CollectionProvider } from "./provider";
 import { collectionPlan, collectionRequest, operationSchema } from "./plan";
 import { collectionResultSchema, object, parseProviderResult } from "./results";
 import { compileReport, renderReport } from "./report";
+import { compileInternalReport } from "./internal-report";
 import { collectRssReportItems } from "../rss/search";
 import { rssKeywordsInput } from "../rss/settings";
 import { personalReportTypes } from "../tasks";
@@ -21,6 +22,7 @@ import {
 } from "./store";
 
 type Settings = {
+  providerEnabled?: boolean;
   estimates?: import("./costs").Estimates;
   concurrency: number | (() => Promise<number>);
   maxOperations: number;
@@ -143,14 +145,19 @@ export function createCollectionProcessor(
   }
 
   return async (job: CollectionJob) => {
-    const started = await claimCollection(db, job);
+    const started = await claimCollection(db, job, settings.providerEnabled);
     if (!started) return;
     const { task, claim } = started;
     const heartbeat = setInterval(() => {
       void renewCollection(db, claim).catch(() => undefined);
     }, 25_000);
     try {
-      const prepared = collectionRequest.safeParse(task.requestConfig);
+      const internal = task.type === "INTERNAL_REPORT";
+      const prepared = collectionRequest.safeParse(
+        internal
+          ? { ...object(task.requestConfig), mode: "google_api" }
+          : task.requestConfig,
+      );
       if (!prepared.success) {
         await finishCollection(db, claim, {
           kind: "failure",
@@ -159,6 +166,41 @@ export function createCollectionProcessor(
         return;
       }
       const config = prepared.data;
+      if (internal) {
+        const compiled = task.initiatedById
+          ? await compileInternalReport(
+              db,
+              {
+                profileId: task.profileId,
+                initiatedById: task.initiatedById,
+                profileConfig: task.revision.configJson,
+              },
+              config,
+              new Date(),
+              settings.secret,
+            ).catch(() => {
+              console.error("Could not compile the internal report.");
+              return null;
+            })
+          : null;
+        await finishCollection(
+          db,
+          claim,
+          compiled
+            ? {
+                kind: "success",
+                content: compiled.content,
+                summary: compiled.summary,
+                html: renderReport(compiled.content),
+              }
+            : {
+                kind: "failure",
+                error: "COLLECTION_ERROR",
+                safelyRetryable: Boolean(task.initiatedById),
+              },
+        );
+        return;
+      }
       if (
         !(await db.collectionOperation.count({ where: { taskId: task.id } }))
       ) {

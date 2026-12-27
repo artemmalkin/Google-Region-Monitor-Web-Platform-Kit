@@ -182,44 +182,41 @@ async function main() {
   dispatchQueue.on("error", () =>
     console.error("Collection queue connection error."),
   );
-  const processor = config.COLLECTION_ENABLED
-    ? createCollectionProcessor(
-        database,
-        {
-          submit: (operation) => providerGate(() => provider.submit(operation)),
-          poll: (reference) => providerGate(() => provider.poll(reference)),
-        },
-        {
-          concurrency: async () => (await limits()).concurrentRequests,
-          maxOperations: config.COLLECTION_MAX_OPERATIONS,
-          searchTypes: config.TWO_CAPTCHA_GOOGLE_TYPES,
-          withAi: config.TWO_CAPTCHA_WITH_AI,
-          secret: config.TWO_CAPTCHA_API_KEY,
-          estimates: {
-            google: config.TWO_CAPTCHA_ESTIMATED_GOOGLE_USD,
-            scrape: config.TWO_CAPTCHA_ESTIMATED_SCRAPE_USD,
-          },
-        },
-      )
-    : null;
-  const collectionWorker = processor
-    ? new Worker<CollectionJob>(
-        collectionQueue,
-        async (job) => {
-          if (job.name !== collectProfile)
-            throw new Error("Unrecognized collection job");
-          await processor(job.data);
-          await probe
-            .set(workerJobKey, new Date().toISOString())
-            .catch(() => undefined);
-        },
-        { connection, concurrency: 10 },
-      )
-    : null;
-  collectionWorker?.on("error", () =>
+  const processor = createCollectionProcessor(
+    database,
+    {
+      submit: (operation) => providerGate(() => provider.submit(operation)),
+      poll: (reference) => providerGate(() => provider.poll(reference)),
+    },
+    {
+      providerEnabled: config.COLLECTION_ENABLED,
+      concurrency: async () => (await limits()).concurrentRequests,
+      maxOperations: config.COLLECTION_MAX_OPERATIONS,
+      searchTypes: config.TWO_CAPTCHA_GOOGLE_TYPES,
+      withAi: config.TWO_CAPTCHA_WITH_AI,
+      secret: config.TWO_CAPTCHA_API_KEY,
+      estimates: {
+        google: config.TWO_CAPTCHA_ESTIMATED_GOOGLE_USD,
+        scrape: config.TWO_CAPTCHA_ESTIMATED_SCRAPE_USD,
+      },
+    },
+  );
+  const collectionWorker = new Worker<CollectionJob>(
+    collectionQueue,
+    async (job) => {
+      if (job.name !== collectProfile)
+        throw new Error("Unrecognized collection job");
+      await processor(job.data);
+      await probe
+        .set(workerJobKey, new Date().toISOString())
+        .catch(() => undefined);
+    },
+    { connection, concurrency: 10 },
+  );
+  collectionWorker.on("error", () =>
     console.error("Collection worker connection error."),
   );
-  collectionWorker?.on("failed", () =>
+  collectionWorker.on("failed", () =>
     console.error("Collection worker execution interrupted."),
   );
 
@@ -266,15 +263,25 @@ async function main() {
           queueConcurrency = currentConcurrency;
         }
         await sampleProviderLoad();
-        if (processor) await requeueInterruptedCollections(database);
-        await deliverPending(database, dispatchQueue);
+        const now = new Date();
+        await requeueInterruptedCollections(
+          database,
+          now,
+          config.COLLECTION_ENABLED,
+        );
+        await deliverPending(
+          database,
+          dispatchQueue,
+          now,
+          config.COLLECTION_ENABLED,
+        );
         if (Date.now() - lastHeartbeat >= 10_000) {
           const now = new Date();
           if (scheduleTime) await probe.set(schedulerTickKey, scheduleTime);
           if (
             registered &&
             worker.isRunning() &&
-            (!collectionWorker || collectionWorker.isRunning())
+            collectionWorker.isRunning()
           ) {
             await probe
               .multi()
@@ -329,7 +336,7 @@ async function main() {
         registered &&
         queueConcurrency !== undefined &&
         worker.isRunning() &&
-        (!collectionWorker || collectionWorker.isRunning()) &&
+        collectionWorker.isRunning() &&
         connection.status === "ready"
       ) {
         reply(200, "ready");
@@ -349,7 +356,7 @@ async function main() {
     timeout.unref();
     void Promise.all([
       worker.close(),
-      collectionWorker?.close(),
+      collectionWorker.close(),
       stopDailyMail?.(),
       stopMediaRegionality(),
       stopRss(),

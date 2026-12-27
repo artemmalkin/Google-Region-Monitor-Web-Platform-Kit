@@ -26,6 +26,7 @@ export async function deliverPending(
   db: PrismaClient,
   queue: Queue,
   now = new Date(),
+  providerEnabled = true,
 ) {
   const leaseId = randomUUID();
   const claimed = await db.$queryRaw<Delivery[]>`
@@ -34,7 +35,9 @@ export async function deliverPending(
       FROM "TaskDispatch" d
       JOIN "Task" t ON t.id = d."taskId"
       LEFT JOIN "CollectionRun" r ON r."taskId" = t.id
-      WHERE d."availableAt" <= ${now} AND (
+      WHERE d."availableAt" <= ${now}
+      AND (${providerEnabled} OR t.type = 'INTERNAL_REPORT' OR t.status = 'CANCELLED')
+      AND (
         (t."readyAt" <= ${now} AND t.status IN ('QUEUED', 'RETRY_SCHEDULED', 'CANCELLED'))
         OR (t.status IN ('RUNNING', 'CANCELLING') AND r."leaseUntil" <= ${now})
       )

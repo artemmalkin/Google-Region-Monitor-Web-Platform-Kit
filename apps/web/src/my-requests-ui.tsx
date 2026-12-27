@@ -8,6 +8,7 @@ import { dateLabel, ErrorNotice, useAction } from "./security-ui";
 
 type Request = {
   id: string;
+  type?: string;
   status: string;
   keyword?: string;
   period?: string;
@@ -85,7 +86,12 @@ export function MyRequests({
           return (
             <li key={entry.id}>
               <div className="stack compact">
-                <strong>{entry.keyword || "Отчёт по запросам профиля"}</strong>
+                <strong>
+                  {entry.type === "INTERNAL_REPORT"
+                    ? "Внутренний отчёт" +
+                      (entry.keyword ? " · " + entry.keyword : "")
+                    : entry.keyword || "Отчёт по запросам профиля"}
+                </strong>
                 <span className="muted">
                   {dateLabel(entry.createdAt)}
                   {periodLabel(entry.period, entry.dateRange) &&

@@ -22,13 +22,14 @@ export async function collectRssReportItems(
   db: PrismaClient,
   config: ReportCollectionRequest,
   now: Date,
+  readWhilePaused = false,
 ): Promise<RssReportItem[]> {
   const country = config.region.trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(country)) return [];
   const settings =
     (await db.rssSettings.findUnique({ where: { id: rssSettingsId } })) ??
     defaultRssSettings;
-  if (!settings.enabled) return [];
+  if (!settings.enabled && !readWhilePaused) return [];
   const window = rssSearchWindow(
     config.period,
     config.dateRange,

@@ -220,11 +220,27 @@ async function storeItems(
     });
 }
 
-export async function rssSettings(db: PrismaClient) {
+export async function rssSettings(db: Prisma.TransactionClient) {
   return (
     (await db.rssSettings.findUnique({ where: { id: rssSettingsId } })) ??
     defaultRssSettings
   );
+}
+
+async function scanInterval(
+  tx: Prisma.TransactionClient,
+  { domain, lease }: { domain: string; lease: string },
+) {
+  const [feed] = await tx.$queryRaw<{ minutes: number }[]>`
+    SELECT coalesce(
+      f."intervalMins",
+      (SELECT "intervalMins" FROM "RssSettings" WHERE id = ${rssSettingsId}),
+      ${defaultRssSettings.intervalMins}::int
+    ) AS minutes
+    FROM "RssFeed" f WHERE f.domain = ${domain} AND f.lease = ${lease}::uuid
+    FOR UPDATE OF f
+  `;
+  return feed ? feed.minutes * 60_000 : null;
 }
 
 export async function refreshRss(
@@ -260,7 +276,6 @@ export async function refreshRss(
       "scanStartedAt" = now(), phase = CASE WHEN f.url IS NULL THEN 'discovering' ELSE 'fetching' END
     FROM due WHERE f.domain = due.domain RETURNING f.*
   `;
-  const interval = settings.intervalMins * 60_000;
   for (const result of await Promise.allSettled(
     selected.map(async (source) => {
       const where = { domain: source.domain, lease };
@@ -286,6 +301,8 @@ export async function refreshRss(
         if (!phase.count) return;
         const now = new Date();
         await db.$transaction(async (tx) => {
+          const interval = await scanInterval(tx, where);
+          if (interval === null) return;
           const saved = await tx.rssFeed.updateMany({
             where,
             data: {
@@ -317,35 +334,39 @@ export async function refreshRss(
             ? error
             : new FeedError("RSS_REFRESH_FAILED");
         const now = new Date();
-        const backoff =
-          failure.code === "FEED_NOT_FOUND"
-            ? Math.max(interval, 86_400_000)
-            : Math.max(
-                interval,
-                Math.min(
-                  86_400_000,
-                  30_000 * 2 ** Math.min(source.failures + 1, 12),
+        await db.$transaction(async (tx) => {
+          const interval = await scanInterval(tx, where);
+          if (interval === null) return;
+          const backoff =
+            failure.code === "FEED_NOT_FOUND"
+              ? Math.max(interval, 86_400_000)
+              : Math.max(
+                  interval,
+                  Math.min(
+                    86_400_000,
+                    30_000 * 2 ** Math.min(source.failures + 1, 12),
+                  ),
+                );
+          await tx.rssFeed.updateMany({
+            where,
+            data: {
+              lease: null,
+              phase: null,
+              lastDurationMs: elapsed(),
+              lastHttpStatus: failure.code.startsWith("HTTP_")
+                ? Number(failure.code.slice(5))
+                : null,
+              checkedAt: now,
+              failures: { increment: 1 },
+              lastError: failure.code,
+              nextAt: new Date(
+                Math.max(
+                  now.getTime() + backoff,
+                  failure.retryAt?.getTime() ?? 0,
                 ),
-              );
-        await db.rssFeed.updateMany({
-          where,
-          data: {
-            lease: null,
-            phase: null,
-            lastDurationMs: elapsed(),
-            lastHttpStatus: failure.code.startsWith("HTTP_")
-              ? Number(failure.code.slice(5))
-              : null,
-            checkedAt: now,
-            failures: { increment: 1 },
-            lastError: failure.code,
-            nextAt: new Date(
-              Math.max(
-                now.getTime() + backoff,
-                failure.retryAt?.getTime() ?? 0,
               ),
-            ),
-          },
+            },
+          });
         });
       }
     }),

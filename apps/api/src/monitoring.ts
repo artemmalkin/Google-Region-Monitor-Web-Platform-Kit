@@ -220,6 +220,24 @@ const quickQueryBody = generationInput
   })
   .refine(validSearchPeriod, { path: ["dateRange"] });
 
+const internalReportBody = generationInput
+  .pick({
+    period: true,
+    dateRange: true,
+    groupIds: true,
+    queryIndexes: true,
+    profileRevision: true,
+  })
+  .extend({ query: z.string().trim().min(1).max(2048).optional() })
+  .refine(validSearchPeriod, { path: ["dateRange"] })
+  .refine(
+    ({ query, groupIds, queryIndexes }) =>
+      !query || (!groupIds.length && !queryIndexes),
+    {
+      path: ["query"],
+    },
+  );
+
 const storedOptions = z.object(generationInput.shape);
 
 const storedLaunch = storedOptions.extend({
@@ -382,6 +400,58 @@ export class MonitoringService {
     });
   }
 
+  internalReport(
+    request: SessionRequest,
+    id: string,
+    key: string,
+    { query, ...body }: z.infer<typeof internalReportBody>,
+  ) {
+    return this.mutate(request, async (tx, access) => {
+      const userId = request.account.id;
+      const profile = await visibleProfile(tx, access, userId, id);
+      const scope = "profile:" + id;
+      access.require("reports.view", scope);
+      access.require(
+        query ? "reports.generate_custom_query" : "reports.generate_profile",
+        scope,
+      );
+      if (
+        !profile.isActive ||
+        (body.profileRevision !== undefined &&
+          body.profileRevision !== profile.currentRevision)
+      )
+        throw new ConflictException();
+      const revision = await tx.profileRevision.findUniqueOrThrow({
+        where: {
+          profileId_revision: {
+            profileId: id,
+            revision: profile.currentRevision,
+          },
+        },
+        select: { configJson: true },
+      });
+      const region = object(revision.configJson).region;
+      if (typeof region !== "string" || !/^[A-Z]{2}$/i.test(region.trim()))
+        throw new BadRequestException();
+      const options = normalizedOptions(generationInput.parse(body));
+      return submitProfile(tx, {
+        ...(query && { quickQuery: query }),
+        internal: true,
+        profileId: id,
+        profileRevision: profile.currentRevision,
+        profileConfig: revision.configJson,
+        options,
+        initiatedById: userId,
+        priority: 5,
+        now: new Date(),
+        idempotency: {
+          key,
+          intent: hashGeneration(["INTERNAL_REPORT", id, options, query]),
+        },
+      });
+    });
+  }
+
   async list(request: SessionRequest, offset?: number) {
     const db = this.runtime.database;
     const user = request.account.id;
@@ -410,6 +480,7 @@ export class MonitoringService {
       canRetry:
         task.status === "FAILED" &&
         task.type !== "CUSTOM_QUERY" &&
+        task.type !== "INTERNAL_REPORT" &&
         access.allows("tasks.retry", "profile:" + task.profileId) &&
         access.allows("reports.generate_profile", "profile:" + task.profileId),
     }));
@@ -450,6 +521,7 @@ export class MonitoringService {
       period: z.string().optional(),
       dateRange: searchDatesSchema.optional(),
       queries: z.array(z.object({ text: z.string() })).optional(),
+      internalCustomQuery: z.boolean().optional(),
     });
     const page = pageResult(tasks, offset);
     return {
@@ -458,10 +530,13 @@ export class MonitoringService {
         const { data } = details.safeParse(task.requestConfig);
         return {
           id: task.id,
+          type: task.type,
           status: task.status,
           createdAt: task.createdAt,
           keyword:
-            task.type === "CUSTOM_QUERY" ? data?.queries?.[0]?.text : undefined,
+            task.type === "CUSTOM_QUERY" || data?.internalCustomQuery
+              ? data?.queries?.[0]?.text
+              : undefined,
           period: data?.period,
           dateRange: data?.dateRange,
           reportVersion: task.reportVersion,
@@ -554,6 +629,7 @@ export class MonitoringService {
       if (
         task.status !== "FAILED" ||
         task.type === "CUSTOM_QUERY" ||
+        task.type === "INTERNAL_REPORT" ||
         !task.profile.isActive
       )
         throw new ConflictException();
@@ -709,7 +785,7 @@ export class MonitoringService {
       request.sessionId,
     );
     access.require("reports.view", "profile:" + task.profileId);
-    return this.previewFor(
+    const preview = await this.previewFor(
       { id },
       { taskId: id },
       known,
@@ -717,8 +793,12 @@ export class MonitoringService {
       this.canDeleteVersion(access, request.account.id, task),
       range,
       undefined,
-      access.allows("reports.media_regionality", "profile:" + task.profileId),
+      task.type !== "INTERNAL_REPORT" &&
+        access.allows("reports.media_regionality", "profile:" + task.profileId),
     );
+    return task.type === "INTERNAL_REPORT"
+      ? { ...preview, internal: true, profileName: task.profile.name }
+      : preview;
   }
 
   private async previewFor(
@@ -1123,13 +1203,15 @@ export class MonitoringService {
       this.canDeleteVersion(access, request.account.id, task),
       range,
       id,
-      access.allows("reports.media_regionality", "profile:" + task.profileId),
+      task.type !== "INTERNAL_REPORT" &&
+        access.allows("reports.media_regionality", "profile:" + task.profileId),
     );
     return {
       ...preview,
       canExport: access.allows("reports.export", "profile:" + task.profileId),
       profileName: task.profile.name,
       personal: personalReportTypes.includes(task.type),
+      ...(task.type === "INTERNAL_REPORT" && { internal: true }),
     };
   }
 
@@ -1157,6 +1239,7 @@ export class MonitoringService {
         id,
       );
       access.require("reports.media_regionality", "profile:" + task.profileId);
+      if (task.type === "INTERNAL_REPORT") throw new ConflictException();
       const changed = await tx.reportVersion.updateMany({
         where: { id, status: { in: ["SUCCESS", "PARTIAL"] } },
         data: {
@@ -1391,6 +1474,24 @@ export class MonitoringController {
       input(keySchema, key),
       { ...options, groupIds: [], forceRefresh: false },
       query,
+    );
+  }
+
+  @Post("profiles/:id/internal-report")
+  @HttpCode(202)
+  @ApiHeader({ name: "Idempotency-Key", required: true })
+  @ApiInput(internalReportBody)
+  internalReport(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Headers("idempotency-key") key: string,
+    @Body() value: unknown,
+  ) {
+    return this.service.internalReport(
+      request,
+      input(profileId, id),
+      input(keySchema, key),
+      input(internalReportBody, value ?? {}),
     );
   }
 

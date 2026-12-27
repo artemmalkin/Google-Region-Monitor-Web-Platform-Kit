@@ -543,6 +543,17 @@ function ProfileWorkspace({
               />
             )}
             {detail &&
+              panel?.canReadReports &&
+              (panel.canGenerate || panel.canQuickSearch) &&
+              /^[A-Z]{2}$/i.test(detail.config.region?.trim() ?? "") && (
+                <ProfileMonitoring
+                  key={detail.revision + "-internal"}
+                  profile={detail}
+                  internal
+                  onSubmitted={() => changeView("requests")}
+                />
+              )}
+            {detail &&
               hasSource &&
               (panel?.canGenerate || panel?.canQuickSearch) &&
               (detail.visibility !== "SHARED" ||

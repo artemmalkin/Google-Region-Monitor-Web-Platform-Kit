@@ -225,6 +225,7 @@ enum TaskType {
   CUSTOM_QUERY
   SCHEDULED_REPORT
   USER_REPORT
+  INTERNAL_REPORT
 }
 
 enum TaskStatus {
@@ -769,6 +770,7 @@ model RssFeed {
   url              String?
   manual           Boolean      @default(false)
   enabled          Boolean      @default(true)
+  intervalMins     Int?
   nextAt           DateTime     @default(now()) @db.Timestamptz(3)
   checkedAt        DateTime?    @db.Timestamptz(3)
   successAt        DateTime?    @db.Timestamptz(3)

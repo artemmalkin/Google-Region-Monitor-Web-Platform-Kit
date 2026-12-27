@@ -15,7 +15,11 @@ const running = ["RUNNING", "CANCELLING"] as const;
 export type CollectionJob = { taskId: string; attempt: number };
 export type Claim = CollectionJob & { lease: string };
 
-export async function claimCollection(db: PrismaClient, job: CollectionJob) {
+export async function claimCollection(
+  db: PrismaClient,
+  job: CollectionJob,
+  providerEnabled = true,
+) {
   return db.$transaction(async (tx) => {
     await taskLock(tx);
     const task = await tx.task.findUnique({
@@ -25,7 +29,8 @@ export async function claimCollection(db: PrismaClient, job: CollectionJob) {
         revision: { select: { configJson: true } },
       },
     });
-    if (!task) return null;
+    if (!task || (!providerEnabled && task.type !== "INTERNAL_REPORT"))
+      return null;
     const now = new Date();
     const resuming = running.some((status) => status === task.status);
     if (resuming) {
@@ -188,6 +193,7 @@ export async function finishCollection(
 export async function requeueInterruptedCollections(
   db: PrismaClient,
   now = new Date(),
+  providerEnabled = true,
 ) {
   await db.$executeRaw`
     INSERT INTO "TaskDispatch" ("taskId", "availableAt", "failures")
@@ -195,6 +201,7 @@ export async function requeueInterruptedCollections(
     FROM "CollectionRun" r
     JOIN "Task" t on t.id = r."taskId" AND t."attemptNo" = r.attempt
     WHERE r."leaseUntil" <= ${now} AND t.status IN ('RUNNING', 'CANCELLING')
+      AND (${providerEnabled} OR t.type = 'INTERNAL_REPORT')
     ON CONFLICT ("taskId") DO NOTHING
   `;
 }

@@ -615,6 +615,7 @@ const taskTypes: Record<string, string> = {
   CUSTOM_QUERY: "Разовый запрос",
   SCHEDULED_REPORT: "Отчёт по расписанию",
   USER_REPORT: "Личный отчёт",
+  INTERNAL_REPORT: "Внутренний отчёт",
 };
 
 type Job = {

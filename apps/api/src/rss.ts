@@ -24,6 +24,7 @@ import {
   rssFeedTelemetry,
 } from "../../../packages/core/src/rss/status";
 import {
+  defaultRssSettings,
   rssCountryInput,
   rssFeedChange,
   rssFeedInput,
@@ -95,11 +96,16 @@ export class RssController {
         create: { id: rssSettingsId, ...data },
         update: data,
       });
-      if (old && old.intervalMins !== data.intervalMins) {
-        await tx.rssFeed.updateMany({
-          where: { lease: null, successAt: { not: null }, lastError: null },
-          data: { nextAt: new Date() },
-        });
+      if (
+        (old?.intervalMins ?? defaultRssSettings.intervalMins) !==
+        data.intervalMins
+      ) {
+        await tx.$executeRaw`
+          UPDATE "RssFeed"
+          SET "nextAt" = greatest(now(), "successAt" + ${data.intervalMins}::int * interval '1 minute')
+          WHERE enabled AND "intervalMins" IS NULL AND lease IS NULL
+            AND "successAt" IS NOT NULL AND "lastError" IS NULL
+        `;
       }
       await recordAudit(
         tx,
@@ -182,6 +188,7 @@ export class RssController {
             url: true,
             enabled: true,
             manual: true,
+            intervalMins: true,
             ...rssFeedTelemetry,
             _count: { select: { articles: true } },
           },
@@ -200,7 +207,7 @@ export class RssController {
   ) {
     await this.access(request);
     const domain = input(mediaDomain, raw);
-    const { url, enabled } = input(rssFeedInput, value);
+    const { url, enabled, intervalMins } = input(rssFeedInput, value);
     return this.runtime.database.$transaction(async (tx) => {
       await identityLock(tx);
       (await readAccess(tx, request.account.id, request.sessionId)).require(
@@ -211,17 +218,54 @@ export class RssController {
         select: { domain: true },
       });
       if (!source || socialMediaHost(domain)) throw new NotFoundException();
-      const data = { enabled, ...rssFeedChange(url) };
-      await tx.rssFeed.upsert({
+      // Keep interval edits separate from the worker's lease and feed discovery.
+      await tx.$queryRaw`SELECT domain FROM "RssFeed" WHERE domain = ${domain} FOR UPDATE`;
+      const previous = await tx.rssFeed.findUnique({ where: { domain } });
+      const change = rssFeedChange(url);
+      const addressChanged =
+        !previous ||
+        previous.manual !== change.manual ||
+        (change.manual && previous.url !== change.url);
+      const intervalChanged =
+        intervalMins !== undefined && intervalMins !== previous?.intervalMins;
+      let nextAt: Date | undefined;
+      if (!addressChanged && previous && enabled && !previous.lastError) {
+        if (!previous.enabled) nextAt = new Date();
+        else if (intervalChanged && !previous.lease && previous.successAt) {
+          const minutes = intervalMins ?? (await rssSettings(tx)).intervalMins;
+          nextAt = new Date(
+            Math.max(
+              Date.now(),
+              previous.successAt.getTime() + minutes * 60_000,
+            ),
+          );
+        }
+      }
+      const data = {
+        enabled,
+        ...(intervalMins !== undefined && { intervalMins }),
+        ...(addressChanged && change),
+        ...(previous?.enabled && !enabled && { lease: null, phase: null }),
+        ...(nextAt && { nextAt }),
+      };
+      const saved = await tx.rssFeed.upsert({
         where: { domain },
         create: { domain, ...data },
         update: data,
+        select: {
+          domain: true,
+          enabled: true,
+          url: true,
+          manual: true,
+          intervalMins: true,
+        },
       });
       await recordAudit(tx, request.account.id, "rss.feed_updated", domain, {
         enabled,
-        manual: data.manual,
+        manual: saved.manual,
+        intervalMins: saved.intervalMins,
       });
-      return { domain, enabled, url: data.url, manual: data.manual };
+      return saved;
     });
   }
 }

@@ -45,6 +45,6 @@ export function reportOriginAttributes(origin: {
   return {
     "data-grm-source": origin.source,
     "data-grm-query-index": origin.queryIndex,
-    "data-grm-page": origin.source === "rss" ? undefined : origin.page,
+    "data-grm-page": origin.page > 0 ? origin.page : undefined,
   } as const;
 }

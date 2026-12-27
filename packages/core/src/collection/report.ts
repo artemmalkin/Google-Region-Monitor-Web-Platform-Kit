@@ -33,7 +33,7 @@ type Collected = {
   errorCode: string | null;
 };
 type Source = {
-  source: Operation["source"] | "rss";
+  source: Operation["source"] | "rss" | "saved";
   queryIndex: number;
   page: number;
 };
@@ -47,6 +47,9 @@ type Entry = {
   publishedAt?: string;
   media?: MediaResult;
   sources: Source[];
+};
+export type SavedReportItem = Omit<Entry, "sources"> & {
+  queryIndexes: number[];
 };
 type DomainLists = Pick<
   CollectionRequest,
@@ -71,6 +74,7 @@ const sources: Record<Source["source"], string> = {
   ai_mode: "Google Search API · AI Mode",
   scrape: "2Captcha Scrape",
   rss: "RSS",
+  saved: "Сохранённые отчёты",
 };
 
 const messages: Record<string, string> = {
@@ -157,6 +161,7 @@ export function compileReport(
   generatedAt: Date,
   secret = "",
   rss: RssReportItem[] = [],
+  saved?: SavedReportItem[],
 ) {
   const filter = domainFilter(config);
   const resolved = new Map<string, string | null>();
@@ -259,6 +264,33 @@ export function compileReport(
     }
   }
 
+  for (const { queryIndexes, ...article } of saved ?? []) {
+    const url = article.url ?? article.redirectUrl;
+    if (!url || containsSecret(url, secret)) continue;
+    const filterReason = article.url
+      ? filter(new URL(article.url).hostname.replace(/\.$/, ""))
+      : null;
+    const scopes: Source[] = queryIndexes.map((queryIndex) => ({
+      source: "saved",
+      page: 0,
+      queryIndex,
+    }));
+    debugLinks.push(
+      ...scopes.map((scope) => ({
+        ...scope,
+        title: article.title,
+        url: article.url,
+        ...(article.redirectUrl && { redirectUrl: article.redirectUrl }),
+        filterReason,
+      })),
+    );
+    if (filterReason) {
+      filtered += scopes.length;
+      continue;
+    }
+    addEntry(entries, { ...article, sources: scopes }, url);
+  }
+
   for (const article of rss) {
     const destination = containsSecret(article.url, secret)
       ? null
@@ -302,7 +334,12 @@ export function compileReport(
       ).length
     : 0;
   const summary = {
-    ...(rssLinks && { rssLinks }),
+    ...((rssLinks || saved) && { rssLinks }),
+    ...(saved && {
+      savedLinks: [...entries.values()].filter((entry) =>
+        entry.sources.some(({ source }) => source === "saved"),
+      ).length,
+    }),
     requests: operations.length,
     pages: pages.length,
     expectedPages: operations.reduce(
@@ -336,7 +373,7 @@ export function compileReport(
     profileName: cleanName,
     ...(importantKeywords?.length && { importantKeywords }),
     generatedAt: generatedAt.toISOString(),
-    mode: config.mode,
+    mode: saved ? ("internal" as const) : config.mode,
     period: config.period,
     ...(config.dateRange && { dateRange: config.dateRange }),
     options: {
@@ -423,6 +460,14 @@ export function applyGotoDestinations(
     ...(debugLinks && { debugLinks }),
     summary: {
       ...report.summary,
+      ...(report.mode === "internal" && {
+        savedLinks: entries.filter((entry) =>
+          entry.sources.some(({ source }) => source === "saved"),
+        ).length,
+        rssLinks: entries.filter((entry) =>
+          entry.sources.some(({ source }) => source === "rss"),
+        ).length,
+      }),
       links: entries.length,
       filtered: debugLinks
         ? debugLinks.filter((entry) => entry.filterReason).length
@@ -492,8 +537,11 @@ export function renderReport(
     escape(report.queries[index]?.text ?? "");
   const queryLinks = report.queries
     .map((query) =>
-      "rssOnly" in query
-        ? "<li>" + escape(query.text) + " · Только RSS</li>"
+      "rssOnly" in query || report.mode === "internal"
+        ? "<li>" +
+          escape(query.text) +
+          ("rssOnly" in query ? " · Только RSS" : "") +
+          "</li>"
         : '<li><a href="' +
           escape(query.url) +
           '" rel="noopener noreferrer">' +
@@ -528,7 +576,7 @@ export function renderReport(
             attributes(reportOriginAttributes(item)) +
             ">" +
             escape(sources[item.source] ?? item.source) +
-            (item.source === "rss" ? "" : " · стр. " + item.page) +
+            (item.page > 0 ? " · стр. " + item.page : "") +
             (query
               ? ' · <span data-grm-field="query">' + query + "</span>"
               : "") +
@@ -615,10 +663,10 @@ export function renderReport(
 <style>body{margin:2rem auto;max-width:70rem;padding:0 1.2rem;font:1rem/1.5 system-ui,sans-serif;color:#172338}
 a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;border-bottom:1px solid #cbd6e6}article p{margin:.25rem 0}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;text-align:left;border-bottom:1px solid #cbd6e6}main{overflow-wrap:anywhere}mark.important{background:${priorityStyle.backgroundColor};color:${priorityStyle.color};border-bottom:2px solid currentColor}</style></head>
 <body><main><h1>${escape(profileName)} — поисковая выдача</h1>
-<p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${escape(report.mode)}</p>
-<p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · Страниц на запрос ${options.pagesPerQuery} · Регион ${escape(options.region || "—")} · Язык интерфейса ${escape(options.interfaceLang || "—")} · Фильтр языка результатов ${escape(options.resultLanguageFilter || "—")}</p>
+<p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${report.mode === "internal" ? "Внутренний отчёт" : escape(report.mode)}</p>
+<p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · ${report.mode === "internal" ? "" : "Страниц на запрос " + options.pagesPerQuery + " · "}Регион ${escape(options.region || "—")}${report.mode === "internal" ? "" : " · Язык интерфейса " + escape(options.interfaceLang || "—") + " · Фильтр языка результатов " + escape(options.resultLanguageFilter || "—")}</p>
 <p>Разрешённые домены ${escape(options.allowedDomains.join(", ") || "—")} · Исключённые домены ${escape(options.excludedDomains.join(", ") || "—")}</p>
-<p>Страниц ${summary.pages} из ${summary.expectedPages} · Ссылок ${summary.links}${summary.rssLinks ? ` · Из RSS ${summary.rssLinks}` : ""} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
+<p>${report.mode === "internal" ? "" : `Страниц ${summary.pages} из ${summary.expectedPages} · `}Ссылок ${summary.links}${summary.savedLinks !== undefined ? ` · Из сохранённых отчётов ${summary.savedLinks}` : ""}${summary.rssLinks !== undefined ? ` · Из RSS ${summary.rssLinks}` : ""} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
 ${warnings && "<h2>Диагностика</h2><ul>" + warnings + "</ul>"}
 ${answers && "<h2>Ответы Google AI</h2><ul>" + answers + "</ul>"}
 ${queryLinks && "<h2>Поисковые запросы</h2><ul>" + queryLinks + "</ul>"}

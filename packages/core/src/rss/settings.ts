@@ -12,10 +12,11 @@ export const defaultRssSettings = {
   retentionDays: 3,
   timezone: "UTC",
 };
+const rssScanInterval = z.int().min(5).max(10080);
 
 export const rssSettingsInput = z.strictObject({
   enabled: z.boolean(),
-  intervalMins: z.int().min(5).max(10080),
+  intervalMins: rssScanInterval,
   retentionDays: z.int().min(1).max(365),
   timezone: z
     .string()
@@ -32,6 +33,7 @@ export const rssSettingsInput = z.strictObject({
 });
 export const rssFeedInput = z.strictObject({
   enabled: z.boolean(),
+  intervalMins: rssScanInterval.nullable().optional(),
   url: z
     .string()
     .trim()

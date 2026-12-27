@@ -40,6 +40,7 @@ type Feed = {
     url: string | null;
     manual: boolean;
     enabled: boolean;
+    intervalMins?: number | null;
     nextAt: string;
     checkedAt: string | null;
     successAt: string | null;
@@ -63,10 +64,12 @@ type FeedArticle = {
 function FeedEditor({
   row,
   eligible,
+  defaultInterval,
   onSaved,
 }: {
   row: Feed;
   eligible: boolean;
+  defaultInterval?: number;
   onSaved(): void;
 }) {
   const action = useAction();
@@ -95,10 +98,12 @@ function FeedEditor({
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const interval = String(fields.get("intervalMins") ?? "").trim();
     void action.run(async () => {
       await write(path + "/feeds/" + encodeURIComponent(row.domain), "PUT", {
         enabled: fields.has("enabled"),
         url: manual ? String(fields.get("url")) : "",
+        intervalMins: interval ? Number(interval) : null,
       });
       onSaved();
     });
@@ -136,6 +141,16 @@ function FeedEditor({
               <div>
                 <dt>Следующая проверка</dt>
                 <dd>{phase || paused ? "—" : systemDate(rss.nextAt)}</dd>
+              </div>
+              <div>
+                <dt>Интервал сканирования</dt>
+                <dd>
+                  {rss.intervalMins != null
+                    ? rss.intervalMins + " мин. для домена"
+                    : defaultInterval !== undefined
+                      ? defaultInterval + " мин. по общему графику"
+                      : "По общему графику"}
+                </dd>
               </div>
               <div>
                 <dt>Длительность проверки</dt>
@@ -226,6 +241,25 @@ function FeedEditor({
               />
             </label>
           )}
+          <label>
+            Индивидуальный интервал, минут
+            <input
+              type="number"
+              name="intervalMins"
+              min={5}
+              max={10080}
+              step={1}
+              placeholder={
+                defaultInterval !== undefined
+                  ? "Общий: " + defaultInterval
+                  : "Общий интервал"
+              }
+              defaultValue={rss?.intervalMins ?? ""}
+            />
+            <small className="muted">
+              Оставьте поле пустым для общего интервала.
+            </small>
+          </label>
           <div className="check-list">
             <label>
               <input
@@ -469,6 +503,7 @@ export function RssPanel() {
                 <FeedEditor
                   key={row.domain}
                   row={row}
+                  defaultInterval={settings?.intervalMins}
                   eligible={Boolean(
                     settings?.enabled &&
                     data?.countries.some(

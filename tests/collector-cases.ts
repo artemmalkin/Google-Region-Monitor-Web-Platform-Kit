@@ -32,7 +32,7 @@ import {
 import { reconcileTwoCaptcha } from "../packages/core/src/collection/costs";
 import { twoCaptchaHistory } from "../packages/core/src/collection/provider";
 import type { TestContext } from "node:test";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient, TaskType } from "@prisma/client";
 import { Queue, QueueEvents, Worker } from "bullmq";
 import Redis from "ioredis";
 import {
@@ -49,6 +49,7 @@ import {
   type CollectionJob,
 } from "../packages/core/src/collection/store";
 import { collectProfile } from "../packages/core/src/tasks";
+import { deliverPending } from "../packages/core/src/task-outbox";
 
 type Login = { email: string; password: string };
 const secret = "test-provider-key";
@@ -1050,6 +1051,73 @@ export async function testCollector(
       assert.equal(storedFeed.lastHttpStatus, 200);
       assert.equal(storedFeed.lastItemCount, 4);
       assert.equal(typeof storedFeed.lastDurationMs, "number");
+      const feedPath = route + "/feeds/" + feedDomain;
+      const readFeed = () =>
+        db.rssFeed.findUniqueOrThrow({ where: { domain: feedDomain } });
+      const setFeedInterval = (intervalMins: number | null) =>
+        request(feedPath, "PUT", cookie, {
+          enabled: true,
+          url: "",
+          intervalMins,
+        });
+      const intervalAfterCheck = (feed: typeof storedFeed) =>
+        (+feed.nextAt - +feed.checkedAt!) / 60_000;
+      assert.equal(intervalAfterCheck(storedFeed), 60);
+      assert.equal((await setFeedInterval(4)).status, 400);
+      assert.equal((await setFeedInterval(12)).status, 200);
+      const custom = await readFeed();
+      assert.equal(custom.url, address);
+      assert.equal(custom.manual, false);
+      assert.equal(custom.intervalMins, 12);
+      assert.equal(intervalAfterCheck(custom), 12);
+
+      const { enabled, timezone, retentionDays } = state.settings;
+      const setDefault = (intervalMins: number) =>
+        request(route, "PUT", cookie, {
+          enabled,
+          timezone,
+          retentionDays,
+          intervalMins,
+        });
+      assert.equal((await setDefault(90)).status, 200);
+      assert.deepEqual((await readFeed()).nextAt, custom.nextAt);
+
+      const forceDue = () =>
+        db.rssFeed.update({
+          where: { domain: feedDomain },
+          data: { nextAt: new Date(0) },
+        });
+      await forceDue();
+      await refreshRss(db, new AbortController().signal, async (url) => {
+        if (url === address) {
+          const running = await readFeed();
+          assert.ok(running.lease);
+          assert.equal((await setFeedInterval(20)).status, 200);
+          assert.equal((await readFeed()).lease, running.lease);
+        }
+        return fetchFixture(url);
+      });
+      assert.equal(intervalAfterCheck(await readFeed()), 20);
+
+      await forceDue();
+      const retryAt = new Date(Date.now() + 8 * 3_600_000);
+      await refreshRss(db, new AbortController().signal, async (url) => ({
+        ...(await fetchFixture(url)),
+        status: 429,
+        retryAt,
+      }));
+      const retry = await readFeed();
+      assert.equal(retry.lastError, "HTTP_429");
+      assert.deepEqual(retry.nextAt, retryAt);
+      assert.equal((await setFeedInterval(null)).status, 200);
+      assert.deepEqual((await readFeed()).nextAt, retryAt);
+      assert.equal((await readFeed()).intervalMins, null);
+      await forceDue();
+      await scan();
+      assert.equal(intervalAfterCheck(await readFeed()), 90);
+      assert.equal((await setDefault(60)).status, 200);
+      assert.equal(intervalAfterCheck(await readFeed()), 60);
+
       const diagnostics = await request(route + "/status", "GET", cookie);
       assert.equal(diagnostics.status, 200);
       assert.ok((await diagnostics.json()).stages.scheduled >= 1);
@@ -1361,6 +1429,306 @@ export async function testCollector(
         2,
       );
       await db.mediaDomain.delete({ where: { domain: feedDomain } });
+    },
+  );
+
+  await t.test(
+    "internal reports search visible saved articles and the RSS cache without a paid collector",
+    async () => {
+      const creation = await request("profiles", "POST", cookie, {
+        config: {
+          name: "Internal report fixture",
+          region: "BO",
+          queryGroups: [
+            { id: "energy", name: "Energy", queries: ["energy storage"] },
+            { id: "wind", name: "Wind", queries: ["wind turbine"] },
+          ],
+        },
+      });
+      assert.equal(creation.status, 201);
+      const target = await creation.json();
+      const profilePath = "profiles/" + target.id;
+      assert.equal(
+        (await request(profilePath, "PATCH", cookie, { visibility: "SHARED" }))
+          .status,
+        200,
+      );
+      const [owner, other] = await Promise.all([
+        db.user.findUniqueOrThrow({ where: { email: root.email } }),
+        db.user.findUniqueOrThrow({ where: { email: "viewer@example.test" } }),
+      ]);
+      const otherCookie = await login({
+        email: other.email,
+        password: "example-viewer-password",
+      });
+      const now = Date.now();
+      const recent = new Date(now - 5 * 60_000);
+      const older = new Date(now - 3 * 86_400_000);
+      const domain = "internal-report.example.org";
+      const address = (name: string) => "https://" + domain + "/" + name;
+      const entry = (name: string, title: string, publishedAt?: Date) => ({
+        title,
+        url: address(name),
+        display: domain,
+        snippet: "",
+        ...(publishedAt && { publishedAt: publishedAt.toISOString() }),
+        sources: [{ source: "web", queryIndex: 0, page: 1 }],
+      });
+      async function archive(
+        type: TaskType,
+        userId: string,
+        entries: ReturnType<typeof entry>[],
+        generatedAt = recent,
+        profileId = target.id,
+        revision = target.revision,
+      ) {
+        const task = await db.task.create({
+          data: {
+            type,
+            initiatedById: type === "SCHEDULED_REPORT" ? null : userId,
+            profileId,
+            profileRevision: revision,
+            dedupeKey: randomUUID(),
+            priority: 1,
+            requestConfig: { mediaRegionality: false },
+          },
+        });
+        assert.ok(await startTask(db, task.id, 1));
+        await finishTask(
+          db,
+          task.id,
+          1,
+          { kind: "success", content: { entries } },
+          generatedAt,
+        );
+      }
+      await archive("PROFILE_REPORT", owner.id, [
+        entry("both", "Energy storage research", recent),
+        entry("dated-old", "Energy storage research", older),
+      ]);
+      await archive("SCHEDULED_REPORT", owner.id, [
+        entry("archive-only", "Energy storage funding"),
+      ]);
+      await archive(
+        "PROFILE_REPORT",
+        owner.id,
+        [entry("undated-old", "Energy storage archive")],
+        older,
+      );
+      for (let index = 0; index < 5; index++) {
+        await archive("PROFILE_REPORT", owner.id, [
+          entry("non-matching-" + index, "Garden forecasts"),
+        ]);
+      }
+      await archive("USER_REPORT", owner.id, [
+        entry("both", "Energy storage research", recent),
+        entry("mine", "Energy storage project"),
+      ]);
+      await archive("USER_REPORT", other.id, [
+        entry("private", "Energy storage private"),
+      ]);
+      await archive("INTERNAL_REPORT", owner.id, [
+        entry("prior-internal", "Energy storage prior internal"),
+      ]);
+      const chile = await db.profile.findUniqueOrThrow({
+        where: { id: "chile" },
+      });
+      await archive(
+        "USER_REPORT",
+        owner.id,
+        [entry("another-country", "Energy storage elsewhere")],
+        recent,
+        chile.id,
+        chile.currentRevision,
+      );
+
+      await db.mediaDomain.create({
+        data: {
+          domain,
+          country: "BO",
+          kind: "media",
+          rss: { create: { url: address("feed") } },
+        },
+      });
+      await db.rssArticle.createMany({
+        data: [
+          entry("both", "Energy storage research", recent),
+          entry("rss-only", "Energy storage bulletin", recent),
+          entry("rss-wind", "Wind turbine capacity", recent),
+          entry("rss-old", "Energy storage old", older),
+        ].map(({ title, url, publishedAt }) => ({
+          domain,
+          key: randomUUID().replaceAll("-", "").padEnd(64, "0"),
+          title,
+          url,
+          description: "",
+          publishedAt: new Date(publishedAt!),
+        })),
+      });
+      const route = profilePath + "/internal-report";
+      assert.equal(
+        (
+          await request(
+            route,
+            "POST",
+            otherCookie,
+            { groupIds: ["energy"] },
+            "internal-permission",
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await request(
+            route,
+            "POST",
+            cookie,
+            { query: "energy", groupIds: ["wind"] },
+            "internal-invalid",
+          )
+        ).status,
+        400,
+      );
+      const redis = new Redis(redisUrl, { maxRetriesPerRequest: null });
+      const queue = new Queue("internal-report-fixture-" + randomUUID(), {
+        connection: redis,
+      });
+      let providerCalls = 0;
+      async function unexpectedCall(): Promise<never> {
+        providerCalls++;
+        throw new Error("Internal reports must never call the provider");
+      }
+      const process = createCollectionProcessor(
+        db,
+        { submit: unexpectedCall, poll: unexpectedCall },
+        { ...settings, providerEnabled: false },
+      );
+      try {
+        async function makeReport(key: string, body: object) {
+          const submitted = await request(route, "POST", cookie, body, key);
+          assert.equal(submitted.status, 202);
+          const { taskId } = await submitted.json();
+          const replay = await (
+            await request(route, "POST", cookie, body, key)
+          ).json();
+          assert.equal(replay.taskId, taskId);
+          assert.equal(replay.deduplicated, true);
+          assert.equal(await deliverPending(db, queue, new Date(), false), 1);
+          const message = await queue.getJob(taskId + "-1");
+          assert.ok(message);
+          await process(message.data);
+          const version = await db.reportVersion.findUniqueOrThrow({
+            where: { taskId },
+            include: { task: true, report: true },
+          });
+          assert.equal(version.task.type, "INTERNAL_REPORT");
+          assert.equal(
+            collectionRequest.safeParse(version.task.requestConfig).success,
+            false,
+          );
+          assert.equal(version.status, "SUCCESS");
+          assert.equal(version.mediaEnabled, false);
+          assert.equal(version.report.key, "query:" + taskId);
+          assert.equal(
+            await db.collectionOperation.count({ where: { taskId } }),
+            0,
+          );
+          assert.ok(isRenderedReport(version.content));
+          assert.equal(version.content.mode, "internal");
+          assert.equal(version.content.summary.requests, 0);
+          return { ...version, content: version.content };
+        }
+
+        const grouped = await makeReport("internal-group", {
+          period: "day",
+          queryIndexes: [0],
+          profileRevision: target.revision,
+        });
+        assert.deepEqual(
+          grouped.content.queries.map(({ text, groupId }) => ({
+            text,
+            groupId,
+          })),
+          [{ text: "energy storage", groupId: "energy" }],
+        );
+        assert.deepEqual(
+          new Set(grouped.content.entries.map(({ url }) => url)),
+          new Set(["both", "archive-only", "mine", "rss-only"].map(address)),
+        );
+        assert.equal(grouped.content.entries.length, 4);
+        assert.deepEqual(
+          grouped.content.entries
+            .find(({ url }) => url === address("both"))
+            ?.sources.map(({ source }) => source),
+          ["saved", "rss"],
+        );
+        assert.equal(grouped.content.summary.rssLinks, 2);
+        assert.equal(grouped.content.summary.savedLinks, 3);
+        assert.match(grouped.html ?? "", /Внутренний отчёт/);
+        assert.equal(
+          (
+            await request(
+              "reports/" + grouped.id + "/preview",
+              "GET",
+              otherCookie,
+            )
+          ).status,
+          404,
+        );
+
+        const day = recent.toISOString().slice(0, 10);
+        const custom = await makeReport("internal-custom", {
+          query: "wind turbine",
+          period: "custom",
+          dateRange: { from: day, to: day },
+        });
+        assert.deepEqual(
+          custom.content.entries.map(({ url }) => url),
+          [address("rss-wind")],
+        );
+        const mine = await (
+          await request(profilePath + "/my-requests", "GET", cookie)
+        ).json();
+        assert.ok(
+          mine.items.some(
+            ({
+              id,
+              keyword,
+              type,
+            }: {
+              id: string;
+              keyword?: string;
+              type: string;
+            }) =>
+              id === custom.taskId &&
+              type === "INTERNAL_REPORT" &&
+              keyword === "wind turbine",
+          ),
+        );
+
+        const oldDay = older.toISOString().slice(0, 10);
+        const historical = await makeReport("internal-historical", {
+          query: "energy storage",
+          period: "custom",
+          dateRange: { from: oldDay, to: oldDay },
+        });
+        assert.deepEqual(
+          new Set(historical.content.entries.map(({ url }) => url)),
+          new Set(["dated-old", "undated-old"].map(address)),
+        );
+        const empty = await makeReport("internal-empty", {
+          query: '"unmatched orchid phrase"',
+          period: "all",
+        });
+        assert.equal(empty.content.summary.links, 0);
+        assert.equal(providerCalls, 0);
+      } finally {
+        await db.mediaDomain.delete({ where: { domain } });
+        await queue.obliterate({ force: true });
+        await queue.close();
+        redis.disconnect();
+      }
     },
   );
 
