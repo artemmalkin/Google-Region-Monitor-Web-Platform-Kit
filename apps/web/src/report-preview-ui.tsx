@@ -55,6 +55,7 @@ type Preview = {
   live?: boolean;
   keywordHighlightColor?: string | null;
   profileName?: string;
+  profileRegion?: string | null;
   personal?: boolean;
   internal?: boolean;
   canExport?: boolean;
@@ -157,8 +158,8 @@ export function ReportPreview({
   const [excludedText, setExcludedText] = useState("");
   const [allowedDomains, setAllowedDomains] = useState("");
   const [excludedDomains, setExcludedDomains] = useState("");
-  const [mediaFilter, setMediaFilter] = useState("all");
-  const [mediaCountry, setMediaCountry] = useState("");
+  const [chosenMediaFilter, setMediaFilter] = useState<string>();
+  const [mediaCountry, setMediaCountry] = useState<string>();
   const include = parseReportDomains(allowedText)?.join(",");
   const exclude = parseReportDomains(excludedText)?.join(",");
   useEffect(() => {
@@ -179,9 +180,16 @@ export function ReportPreview({
   const [deleting, setDeleting] = useState(false);
   const [changingMedia, setChangingMedia] = useState(false);
   const status = report?.version;
-  const country =
-    mediaCountry || report?.content?.options?.region?.toUpperCase() || "";
+  const region =
+    report?.content?.options?.region?.trim() || report?.profileRegion?.trim();
+  const country = (mediaCountry ?? region ?? "").toUpperCase();
   const eligible = /^[A-Z]{2}$/.test(country);
+  const defaultMediaFilter = eligible && !report?.internal ? "country" : "all";
+  const requestedMediaFilter = chosenMediaFilter ?? defaultMediaFilter;
+  const mediaFilter =
+    eligible || requestedMediaFilter === "pending"
+      ? requestedMediaFilter
+      : "all";
   const viewPath =
     path +
     "?" +
@@ -192,12 +200,10 @@ export function ReportPreview({
       q: keyword,
       ...(allowedDomains && { allowedDomains }),
       ...(excludedDomains && { excludedDomains }),
-      ...(status?.mediaEnabled &&
-        mediaFilter !== "all" &&
-        (eligible || mediaFilter === "pending") && {
-          mediaFilter,
-          ...(eligible && { mediaCountry: country }),
-        }),
+      ...(mediaFilter !== "all" && {
+        mediaFilter,
+        ...(eligible && { mediaCountry: country }),
+      }),
       watch: "background",
     });
   const articlesReady =
@@ -263,10 +269,6 @@ export function ReportPreview({
     setChangingMedia(true);
     try {
       await write("reports/" + id + "/media-regionality", "PUT", { enabled });
-      if (!enabled) {
-        setMediaFilter("all");
-        setPage(1);
-      }
       setReload((count) => count + 1);
       setActionError("");
     } catch (failure) {
@@ -476,44 +478,38 @@ export function ReportPreview({
       {science && (
         <div className="stack report-filters">
           <div className="report-filter-fields">
-            {status?.mediaEnabled && (
-              <>
-                <label>
-                  Страна источника
-                  <select
-                    value={eligible ? country : ""}
-                    onChange={(event) => {
-                      setMediaCountry(event.target.value);
-                      setPage(1);
-                    }}
-                  >
-                    <option value="">Выберите страну</option>
-                    <CountryChoices current={eligible ? country : undefined} />
-                  </select>
-                </label>
-                <label>
-                  Фильтр по стране
-                  <select
-                    value={mediaFilter}
-                    onChange={(event) => {
-                      setMediaFilter(event.target.value);
-                      setPage(1);
-                    }}
-                  >
-                    <option value="all">Все найденные</option>
-                    <option value="country" disabled={!eligible}>
-                      Только ссылки выбранной страны
-                    </option>
-                    <option value="with_pending" disabled={!eligible}>
-                      Ссылки выбранной страны и необработанные
-                    </option>
-                    <option value="pending">
-                      Только необработанные ссылки
-                    </option>
-                  </select>
-                </label>
-              </>
-            )}
+            <label>
+              Страна источника
+              <select
+                value={eligible ? country : ""}
+                onChange={(event) => {
+                  setMediaCountry(event.target.value);
+                  setPage(1);
+                }}
+              >
+                <option value="">Выберите страну</option>
+                <CountryChoices current={eligible ? country : undefined} />
+              </select>
+            </label>
+            <label>
+              Фильтр по стране
+              <select
+                value={mediaFilter}
+                onChange={(event) => {
+                  setMediaFilter(event.target.value);
+                  setPage(1);
+                }}
+              >
+                <option value="all">Все найденные</option>
+                <option value="country" disabled={!eligible}>
+                  Только ссылки выбранной страны
+                </option>
+                <option value="with_pending" disabled={!eligible}>
+                  Ссылки выбранной страны и необработанные
+                </option>
+                <option value="pending">Только необработанные ссылки</option>
+              </select>
+            </label>
             <label>
               Поиск по заголовкам и аннотациям
               <input

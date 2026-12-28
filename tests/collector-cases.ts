@@ -1666,14 +1666,36 @@ export async function testCollector(
         assert.equal(grouped.content.summary.rssLinks, 2);
         assert.equal(grouped.content.summary.savedLinks, 3);
         assert.match(grouped.html ?? "", /Внутренний отчёт/);
+        const previewPath = "reports/" + grouped.id + "/preview";
+        for (const [country, total] of [
+          ["BO", 4],
+          ["BR", 0],
+        ] as const) {
+          const response = await request(
+            previewPath +
+              "?items=25&mediaFilter=country&mediaCountry=" +
+              country,
+            "GET",
+            cookie,
+          );
+          assert.equal(response.status, 200);
+          const preview = await response.json();
+          assert.equal(preview.internal, true);
+          assert.equal(preview.version.mediaEnabled, false);
+          assert.equal(preview.version.canClassifyMedia, false);
+          assert.equal(preview.profileRegion, "BO");
+          assert.equal(preview.pageInfo.total, total);
+          if (total) {
+            assert.deepEqual(
+              preview.content.entries.map(
+                (entry: { media: { country: string } }) => entry.media.country,
+              ),
+              ["BO", "BO", "BO", "BO"],
+            );
+          }
+        }
         assert.equal(
-          (
-            await request(
-              "reports/" + grouped.id + "/preview",
-              "GET",
-              otherCookie,
-            )
-          ).status,
+          (await request(previewPath, "GET", otherCookie)).status,
           404,
         );
 
@@ -3469,14 +3491,6 @@ export async function testCollector(
       });
       assert.equal(version.mediaEnabled, false);
       const report = "reports/" + version.id;
-      assert.equal(
-        (
-          await request(report + "/media-regionality", "PUT", cookie, {
-            enabled: true,
-          })
-        ).status,
-        200,
-      );
       const admin = "admin/media-regionality";
       assert.equal(
         (
@@ -3526,6 +3540,7 @@ export async function testCollector(
         return await response.json();
       }
       const media = await filtered("country");
+      assert.equal(media.version.mediaEnabled, false);
       assert.equal(media.pageInfo.total, 3);
       assert.deepEqual(
         media.content.entries.map((entry: { media: unknown }) => entry.media),
@@ -3568,6 +3583,14 @@ export async function testCollector(
       assert.equal(changed.pageInfo.total, 2);
       assert.ok(changed.content);
 
+      assert.equal(
+        (
+          await request(report + "/media-regionality", "PUT", cookie, {
+            enabled: true,
+          })
+        ).status,
+        200,
+      );
       assert.equal(
         (
           await request(admin, "PUT", cookie, {

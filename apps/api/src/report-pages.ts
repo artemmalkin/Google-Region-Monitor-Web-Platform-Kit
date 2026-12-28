@@ -169,6 +169,7 @@ function mediaJoin(when: Prisma.Sql) {
     ) AS site
     LEFT JOIN "MediaDomain" cache ON cache.domain = site.host
     WHERE ${when}
+    OFFSET 0
   ) AS assessment ON true`;
 }
 
@@ -205,13 +206,12 @@ export async function reportPage(
   const byMedia = range.mediaFilter !== "all";
   const publisher = source.live
     ? Prisma.sql`SELECT preview AS content, "taskId", "taskId"::text || '.' || "liveRevision"::text AS cursor,
-        false AS "mediaEnabled", NULL::jsonb AS "mediaResults"
+        NULL::jsonb AS "mediaResults"
         FROM "CollectionRun" WHERE "taskId" = ${source.id}::uuid`
     : Prisma.sql`SELECT content, "taskId", id::text || CASE WHEN "gotoRevision" = 0 THEN ''
         ELSE '.' || "gotoRevision"::text END ||
-        CASE WHEN "mediaEnabled" OR "mediaRevision" > 0 THEN '.m' || "mediaRevision"::text || '.' ||
-          COALESCE((SELECT "cacheRevision"::text FROM "MediaSettings" WHERE id = 'media-regionality'), '0')
-          ELSE '' END AS cursor, "mediaEnabled", "mediaResults"
+        CASE WHEN "mediaEnabled" OR "mediaRevision" > 0 THEN '.m' || "mediaRevision"::text ELSE '' END AS cursor,
+        "mediaResults"
         FROM "ReportVersion" WHERE id = ${source.id}::uuid`;
   const queryFilter = range.queries.length
     ? Prisma.sql`
@@ -250,11 +250,12 @@ export async function reportPage(
   const excludedFilter = range.excludedDomains.length
     ? Prisma.sql`AND NOT ${matchesDomain(range.excludedDomains)}`
     : Prisma.empty;
+  const media = Prisma.sql`COALESCE(assessment.media, NULLIF(item.entry->'media', 'null'::jsonb))`;
   const mediaMatch = range.mediaCountry
-    ? Prisma.sql`(item.entry->'media'->>'kind' IS DISTINCT FROM 'social' AND
-      item.entry->'media'->>'country' IN (${Prisma.join(countryCodes(range.mediaCountry))}))`
+    ? Prisma.sql`((${media})->>'kind' IS DISTINCT FROM 'social' AND
+      (${media})->>'country' IN (${Prisma.join(countryCodes(range.mediaCountry))}))`
     : Prisma.sql`false`;
-  const pending = Prisma.sql`(item.entry->'media' IS NULL)`;
+  const pending = Prisma.sql`(${media} IS NULL)`;
   const mediaFilter =
     range.mediaFilter === "pending"
       ? Prisma.sql`AND ${pending}`
@@ -264,20 +265,13 @@ export async function reportPage(
           ? Prisma.sql`AND (${mediaMatch} OR ${pending})`
           : Prisma.empty;
   const filtered = hasFilters
-    ? Prisma.sql`SELECT content, cursor, "mediaEnabled", "mediaResults", COALESCE((
-        SELECT jsonb_agg(item.entry ORDER BY item.position)
+    ? Prisma.sql`SELECT content, cursor, "mediaResults", COALESCE((
+        SELECT jsonb_agg(${byMedia ? annotatedArticle : Prisma.sql`item.entry`} ORDER BY item.position)
         FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
         ${hostColumn}
+        ${byMedia ? mediaJoin(Prisma.sql`true`) : Prisma.empty}
         WHERE true ${queryFilter} ${keywordFilter} ${allowedFilter} ${excludedFilter} ${mediaFilter}
-      ), '[]'::jsonb) AS entries FROM annotated`
-    : Prisma.sql`SELECT * FROM annotated`;
-  const annotated = byMedia
-    ? Prisma.sql`SELECT content, cursor, "mediaEnabled", "mediaResults",
-        CASE WHEN "mediaEnabled" THEN COALESCE((
-          SELECT jsonb_agg(${annotatedArticle} ORDER BY item.position)
-          FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
-          ${mediaJoin(Prisma.sql`"mediaEnabled"`)}
-        ), '[]'::jsonb) ELSE entries END AS entries FROM source_data`
+        ), '[]'::jsonb) AS entries FROM source_data`
     : Prisma.sql`SELECT * FROM source_data`;
   const start = range.batch
     ? Prisma.sql`CASE WHEN unchanged THEN LEAST(total, ${following}::int) ELSE 0 END`
@@ -310,14 +304,18 @@ export async function reportPage(
         append: boolean;
         articles: Prisma.JsonValue[];
         queryGroups: Prisma.JsonValue | null;
+        profileRegion: string | null;
         total: number;
         page: number;
       }[]
     >`
       WITH doc AS (${publisher}), source_data AS ${byMedia ? Prisma.sql`MATERIALIZED` : Prisma.empty} (
-        SELECT content, cursor, "mediaEnabled", "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
+        SELECT content, cursor || COALESCE((
+          SELECT '.c' || "cacheRevision"::text FROM "MediaSettings"
+          WHERE id = 'media-regionality' AND "cacheRevision" > 0
+        ), '') AS cursor, "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
           THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
-      ), annotated AS (${annotated}),
+      ),
       data AS ${hasFilters ? Prisma.sql`MATERIALIZED` : Prisma.empty} (${filtered}), totals AS (
         SELECT *, jsonb_array_length(entries) AS total, cursor = ${known}::text AS unchanged FROM data
       ),
@@ -330,21 +328,23 @@ export async function reportPage(
       SELECT CASE WHEN NOT unchanged AND jsonb_typeof(content) = 'object'
         THEN content - 'entries' - 'debugLinks' END AS content,
         cursor, unchanged, append, total, page,
-        CASE WHEN NOT unchanged THEN (
-          SELECT revision."configJson"->'queryGroups'
-          FROM doc JOIN "Task" task ON task.id = doc."taskId"
-          JOIN "ProfileRevision" revision ON revision."profileId" = task."profileId"
-            AND revision.revision = task."profileRevision"
-        ) END AS "queryGroups",
+        profile."queryGroups", profile."profileRegion",
         COALESCE((
           SELECT jsonb_agg(
             CASE WHEN unchanged AND NOT append
               THEN jsonb_build_array(item.entry->>'url', item.entry->>'redirectUrl', item.entry->>'visitAlias')
               ELSE ${byMedia ? Prisma.sql`item.entry` : annotatedArticle} END ORDER BY item.position)
           ${pageItems}
-          ${byMedia ? Prisma.empty : mediaJoin(Prisma.sql`"mediaEnabled" AND (NOT unchanged OR append)`)}
+          ${byMedia ? Prisma.empty : mediaJoin(Prisma.sql`NOT unchanged OR append`)}
         ), '[]'::jsonb) AS articles
-      FROM bounds
+      FROM bounds LEFT JOIN LATERAL (
+        SELECT revision."configJson"->'queryGroups' AS "queryGroups",
+               revision."configJson"->>'region' AS "profileRegion"
+        FROM doc JOIN "Task" task ON task.id = doc."taskId"
+        JOIN "ProfileRevision" revision ON revision."profileId" = task."profileId"
+          AND revision.revision = task."profileRevision"
+        WHERE NOT bounds.unchanged
+      ) AS profile ON true
     `,
   ]);
   if (!row) return null;
@@ -386,6 +386,7 @@ export async function reportPage(
       ? policy.importantKeywordColor
       : null,
     ...(!row.unchanged && {
+      profileRegion: row.profileRegion,
       content:
         row.content === null
           ? null
