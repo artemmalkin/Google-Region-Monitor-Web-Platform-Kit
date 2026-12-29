@@ -2,6 +2,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { publicLink } from "../collection/links";
 import { rssCountries } from "./countries";
 import { rssSettings } from "./refresh";
+import { gdeltMonitorId } from "./gdelt";
 
 export async function rssActivity(db: PrismaClient) {
   const [settings, countries] = await Promise.all([
@@ -28,37 +29,63 @@ export async function rssActivity(db: PrismaClient) {
     WHERE d.kind = 'media' AND d.country IS NOT NULL
     GROUP BY 1
   `;
-  const [articles, latest, recent] = await Promise.all([
-    db.rssArticle.count(),
-    db.rssFeed.aggregate({ _max: { successAt: true } }),
-    db.rssFeed.findMany({
-      take: 12,
-      where: {
-        source: { kind: "media" },
-        OR: [{ lastError: { not: null } }, { lease: { not: null } }],
-      },
-      orderBy: [
-        { scanStartedAt: { sort: "desc", nulls: "last" } },
-        { domain: "asc" },
-      ],
-      select: {
-        domain: true,
-        phase: true,
-        scanStartedAt: true,
-        checkedAt: true,
-        lastError: true,
-        nextAt: true,
-        enabled: true,
-        lease: true,
-        source: { select: { country: true } },
-      },
-    }),
-  ]);
+  const [articles, latest, recent, gdeltArticles, gdeltMonitor] =
+    await Promise.all([
+      db.rssArticle.count(),
+      db.rssFeed.aggregate({ _max: { successAt: true } }),
+      db.rssFeed.findMany({
+        take: 12,
+        where: {
+          source: { kind: "media" },
+          OR: [{ lastError: { not: null } }, { lease: { not: null } }],
+        },
+        orderBy: [
+          { scanStartedAt: { sort: "desc", nulls: "last" } },
+          { domain: "asc" },
+        ],
+        select: {
+          domain: true,
+          phase: true,
+          scanStartedAt: true,
+          checkedAt: true,
+          lastError: true,
+          nextAt: true,
+          enabled: true,
+          lease: true,
+          source: { select: { country: true } },
+        },
+      }),
+      db.gdeltArticle.count(),
+      db.gdeltMonitor.findUnique({
+        where: { id: gdeltMonitorId },
+        select: {
+          files: true,
+          missingFiles: true,
+          lastMatches: true,
+          lastDomains: true,
+          nextMinute: true,
+          startedAt: true,
+          processedAt: true,
+          nextAt: true,
+          lastError: true,
+          lease: true,
+        },
+      }),
+    ]);
   const now = Date.now();
   return {
     enabled: settings.enabled,
     enabledCountries: enabled.length,
     articles,
+    gdelt: {
+      enabled: settings.gdeltEnabled,
+      articles: gdeltArticles,
+      progress: gdeltMonitor && {
+        ...gdeltMonitor,
+        lease: undefined,
+        processing: Boolean(gdeltMonitor.lease && +gdeltMonitor.nextAt > now),
+      },
+    },
     latestSuccess: latest._max.successAt,
     stages: Object.fromEntries(
       stages.map(({ status, count }) => [status, count]),

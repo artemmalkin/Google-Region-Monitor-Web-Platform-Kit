@@ -5,6 +5,7 @@ import { rssCountries } from "./countries";
 import { socialMediaHost } from "../media-regionality";
 import { fetchFeed, type FeedRequest, type FeedResponse } from "./network";
 import { linkedFeeds, parseFeed, type ParsedFeed, type RssItem } from "./parse";
+import { aggregatedFeed } from "./aggregator";
 import {
   defaultRssSettings,
   rssRetentionStart,
@@ -114,7 +115,10 @@ async function loadFeed(
       throw new FeedError("HTTP_" + response.status);
     }
   }
-  if (!response && (source.manual || source.failures < 2))
+  if (
+    !response &&
+    (source.manual || (source.failures < 2 && !source.usingAggregator))
+  )
     throw new FeedError("RSS_NETWORK");
   return discover(source.domain, request, signal);
 }
@@ -149,12 +153,90 @@ async function collectFeedArticles(
   return { response, items };
 }
 
+async function collectDomainFeeds(
+  source: RssFeed,
+  request: FeedRequest,
+  signal: AbortSignal,
+  fallback: boolean,
+) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
+  const configured = [source.url, ...source.additionalUrls];
+  const items: RssItem[] = [];
+  const errors: Record<string, string> = {};
+  const failedUrls: string[] = [];
+  let firstFailure: FeedError | undefined;
+  let primary: FeedResponse | undefined;
+  let response: FeedResponse | undefined;
+  let allFresh = true;
+  for (let start = 0; start < configured.length; start += 2) {
+    await Promise.all(
+      configured.slice(start, start + 2).map(async (url, offset) => {
+        const isPrimary = start + offset === 0;
+        try {
+          const result = await collectFeedArticles(
+            isPrimary
+              ? source
+              : {
+                  ...source,
+                  url,
+                  manual: true,
+                  etag: null,
+                  lastModified: null,
+                },
+            request,
+            deadline,
+          );
+          if (isPrimary) primary = result.response;
+          response ??= result.response;
+          if (result.response.status === 304) allFresh = false;
+          else items.push(...result.items);
+        } catch (error) {
+          const failure =
+            error instanceof FeedError
+              ? error
+              : new FeedError("RSS_REFRESH_FAILED");
+          if (isPrimary || !firstFailure) firstFailure = failure;
+          errors[url ?? "discovery"] = failure.code;
+          if (url) failedUrls.push(url);
+          allFresh = false;
+        }
+      }),
+    );
+  }
+  const backup =
+    fallback && firstFailure && !signal.aborted
+      ? await aggregatedFeed(
+          source.domain,
+          failedUrls,
+          request,
+          AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        )
+      : [];
+  const usingAggregator = backup.length > 0;
+  if (!response && !usingAggregator)
+    throw firstFailure ?? new FeedError("RSS_TIMEOUT");
+  return {
+    primary,
+    status:
+      primary?.status === 304 && items.length
+        ? 200
+        : (primary?.status ?? response?.status ?? 200),
+    changed: allFresh || items.length > 0 || usingAggregator,
+    items: [...backup, ...items],
+    preserveDates: !allFresh,
+    errors,
+    usingAggregator,
+    retryAt: firstFailure?.retryAt,
+  };
+}
+
 async function storeItems(
   tx: Prisma.TransactionClient,
   source: RssFeed,
   articles: RssItem[],
   cutoff: Date,
   scannedAt: Date,
+  preserveDates: boolean,
 ) {
   const { domain, undatedFirstSeen } = source;
   const unique = new Map<string, RssItem>();
@@ -181,7 +263,15 @@ async function storeItems(
     !Array.isArray(undatedFirstSeen)
       ? undatedFirstSeen
       : {};
-  const firstSeen: Record<string, number> = {};
+  const firstSeen: Record<string, number> = preserveDates
+    ? Object.fromEntries(
+        Object.entries(previous)
+          .filter(
+            (entry): entry is [string, number] => typeof entry[1] === "number",
+          )
+          .slice(-18000),
+      )
+    : {};
   const rows = [];
   const expiredKeys = [];
   const latest = scannedAt.getTime() + 300_000;
@@ -255,6 +345,7 @@ export async function refreshRss(
     settings.timezone,
   );
   await db.rssArticle.deleteMany({ where: { publishedAt: { lt: cutoff } } });
+  await db.gdeltArticle.deleteMany({ where: { detectedAt: { lt: cutoff } } });
   if (!settings.enabled || signal.aborted) return;
   const countries = (await rssCountries(db))
     .filter(({ enabled }) => enabled)
@@ -287,11 +378,20 @@ export async function refreshRss(
       try {
         if (socialMediaHost(source.domain))
           throw new FeedError("FEED_NOT_FOUND");
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(50_000)]);
-        const { response, items } = await collectFeedArticles(
+        const {
+          primary,
+          status,
+          changed,
+          items,
+          preserveDates,
+          errors,
+          usingAggregator,
+          retryAt,
+        } = await collectDomainFeeds(
           source,
           request,
-          deadline,
+          signal,
+          settings.aggregatorFallback,
         );
         if (signal.aborted) return;
         const phase = await db.rssFeed.updateMany({
@@ -306,26 +406,33 @@ export async function refreshRss(
           const saved = await tx.rssFeed.updateMany({
             where,
             data: {
-              url: source.manual ? source.url : response.url,
+              url: source.manual ? source.url : (primary?.url ?? source.url),
+              endpointErrors: errors,
+              usingAggregator,
               lease: null,
               phase: null,
               lastDurationMs: elapsed(),
-              lastHttpStatus: response.status,
-              ...(response.status !== 304 && { lastItemCount: items.length }),
+              lastHttpStatus: status,
+              ...(changed && { lastItemCount: items.length }),
               checkedAt: now,
               successAt: now,
               lastError: null,
               failures: 0,
-              nextAt: new Date(now.getTime() + interval),
+              nextAt: new Date(
+                Math.max(now.getTime() + interval, retryAt?.getTime() ?? 0),
+              ),
               etag:
-                response.etag ?? (response.status === 304 ? source.etag : null),
+                primary?.etag ??
+                (!primary || primary.status === 304 ? source.etag : null),
               lastModified:
-                response.lastModified ??
-                (response.status === 304 ? source.lastModified : null),
+                primary?.lastModified ??
+                (!primary || primary.status === 304
+                  ? source.lastModified
+                  : null),
             },
           });
-          if (saved.count && response.status !== 304)
-            await storeItems(tx, source, items, cutoff, now);
+          if (saved.count && changed)
+            await storeItems(tx, source, items, cutoff, now, preserveDates);
         });
       } catch (error) {
         if (signal.aborted) return;
@@ -359,6 +466,7 @@ export async function refreshRss(
               checkedAt: now,
               failures: { increment: 1 },
               lastError: failure.code,
+              usingAggregator: false,
               nextAt: new Date(
                 Math.max(
                   now.getTime() + backoff,

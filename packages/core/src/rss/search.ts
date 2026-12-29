@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import type { ReportCollectionRequest } from "../collection/plan";
+import { gdeltCountry } from "./countries";
 import { articleSearchText } from "./keywords";
 import { compileRssQuery } from "./query";
 import {
@@ -16,7 +17,26 @@ export type RssReportItem = {
   publishedAt: Date;
   country: string;
   queryIndexes: number[];
+  source?: "gdelt";
 };
+
+type CachedArticle = Pick<RssReportItem, "title" | "description" | "url"> & {
+  domain: string;
+  key: string;
+};
+
+async function* cachedPages<T extends CachedArticle>(
+  read: (cursor: { domain: string; key: string } | undefined) => Promise<T[]>,
+) {
+  let cursor: { domain: string; key: string } | undefined;
+  for (;;) {
+    const page = await read(cursor);
+    yield* page;
+    const last = page.at(-1);
+    if (!last || page.length < 500) return;
+    cursor = { domain: last.domain, key: last.key };
+  }
+}
 
 export async function collectRssReportItems(
   db: PrismaClient,
@@ -29,7 +49,6 @@ export async function collectRssReportItems(
   const settings =
     (await db.rssSettings.findUnique({ where: { id: rssSettingsId } })) ??
     defaultRssSettings;
-  if (!settings.enabled && !readWhilePaused) return [];
   const window = rssSearchWindow(
     config.period,
     config.dateRange,
@@ -41,52 +60,110 @@ export async function collectRssReportItems(
     settings.retentionDays,
     settings.timezone,
   );
-  const where = {
-    feed: { enabled: true, source: { kind: "media", country } },
-    publishedAt: {
-      ...window,
-      gte: window.gte && window.gte > retained ? window.gte : retained,
-    },
+  const dates = {
+    ...window,
+    gte: window.gte && window.gte > retained ? window.gte : retained,
   };
   const queries = [
     ...config.queries.map(({ text }) => text),
     ...(config.rssKeywords ?? []),
   ].map((text) => compileRssQuery(text, config));
   const results: { item: RssReportItem; score: number }[] = [];
-  let cursor: { domain: string; key: string } | undefined;
-  for (;;) {
-    const page = await db.rssArticle.findMany({
-      where,
-      take: 500,
-      ...(cursor && { skip: 1, cursor: { domain_key: cursor } }),
-      orderBy: [{ publishedAt: "desc" }, { domain: "asc" }, { key: "asc" }],
-      select: {
-        domain: true,
-        key: true,
-        url: true,
-        title: true,
-        description: true,
-        publishedAt: true,
+  function add(
+    row: CachedArticle,
+    publishedAt: Date,
+    rules: typeof queries,
+    source?: RssReportItem["source"],
+    context?: string,
+  ) {
+    const { title, description, url } = row;
+    const searchable = articleSearchText(
+      {
+        title,
+        description: context
+          ? description + " zzgrmfragmentzz " + context
+          : description,
+        url,
       },
-    });
-    for (const { title, description, url, publishedAt } of page) {
-      const article = { title, description, url, publishedAt };
-      const searchable = articleSearchText(article, config);
-      const queryIndexes: number[] = [];
-      let score = 0;
-      for (const [index, match] of queries.entries()) {
-        const relevance = match(searchable);
-        if (relevance > 0) {
-          queryIndexes.push(index);
-          score = Math.max(score, relevance);
-        }
+      config,
+    );
+    let score = 0;
+    const queryIndexes: number[] = [];
+    for (const [index, match] of rules.entries()) {
+      const relevance = match(searchable);
+      if (relevance > 0) {
+        queryIndexes.push(index);
+        score = Math.max(score, relevance);
       }
-      if (queryIndexes.length)
-        results.push({ item: { ...article, country, queryIndexes }, score });
     }
-    const last = page.at(-1);
-    if (!last || page.length < 500)
-      return results.sort((a, b) => b.score - a.score).map(({ item }) => item);
-    cursor = { domain: last.domain, key: last.key };
+    if (queryIndexes.length)
+      results.push({
+        item: {
+          title,
+          description,
+          url,
+          publishedAt,
+          country,
+          queryIndexes,
+          ...(source && { source }),
+        },
+        score,
+      });
   }
+  if (settings.enabled || readWhilePaused) {
+    for await (const row of cachedPages((cursor) =>
+      db.rssArticle.findMany({
+        where: {
+          feed: { enabled: true, source: { kind: "media", country } },
+          publishedAt: dates,
+        },
+        take: 500,
+        ...(cursor && { skip: 1, cursor: { domain_key: cursor } }),
+        orderBy: [{ publishedAt: "desc" }, { domain: "asc" }, { key: "asc" }],
+        select: {
+          domain: true,
+          key: true,
+          url: true,
+          title: true,
+          description: true,
+          publishedAt: true,
+        },
+      }),
+    ))
+      add(row, row.publishedAt, queries);
+  }
+  if (settings.gdeltEnabled || readWhilePaused) {
+    const rules = [
+      ...queries,
+      ...(config.gdeltKeywords ?? []).map((text) =>
+        compileRssQuery(text, config),
+      ),
+    ];
+    const canonical = gdeltCountry(country);
+    const countries = [
+      ...new Set([country, canonical, ...(canonical === "GB" ? ["UK"] : [])]),
+    ];
+    for await (const row of cachedPages((cursor) =>
+      db.gdeltArticle.findMany({
+        where: {
+          source: { kind: "media", country: { in: countries } },
+          detectedAt: dates,
+        },
+        take: 500,
+        ...(cursor && { skip: 1, cursor: { domain_key: cursor } }),
+        orderBy: [{ detectedAt: "desc" }, { domain: "asc" }, { key: "asc" }],
+        select: {
+          domain: true,
+          key: true,
+          url: true,
+          title: true,
+          description: true,
+          context: true,
+          detectedAt: true,
+        },
+      }),
+    ))
+      add(row, row.detectedAt, rules, "gdelt", row.context);
+  }
+  return results.sort((a, b) => b.score - a.score).map(({ item }) => item);
 }

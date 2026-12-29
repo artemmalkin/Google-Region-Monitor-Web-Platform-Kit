@@ -11,6 +11,8 @@ export const defaultRssSettings = {
   intervalMins: 60,
   retentionDays: 3,
   timezone: "UTC",
+  aggregatorFallback: true,
+  gdeltEnabled: false,
 };
 const rssScanInterval = z.int().min(5).max(10080);
 
@@ -18,6 +20,8 @@ export const rssSettingsInput = z.strictObject({
   enabled: z.boolean(),
   intervalMins: rssScanInterval,
   retentionDays: z.int().min(1).max(365),
+  aggregatorFallback: z.boolean().optional(),
+  gdeltEnabled: z.boolean().optional(),
   timezone: z
     .string()
     .min(1)
@@ -31,22 +35,40 @@ export const rssSettingsInput = z.strictObject({
       }
     }),
 });
-export const rssFeedInput = z.strictObject({
-  enabled: z.boolean(),
-  intervalMins: rssScanInterval.nullable().optional(),
-  url: z
-    .string()
-    .trim()
-    .max(4096)
-    .refine((url) => !url || Boolean(publicLink(url))),
-});
+export const rssUrlInput = z
+  .string()
+  .trim()
+  .max(4096)
+  .refine((url) => Boolean(publicLink(url)));
+export const rssUrlsInput = z
+  .array(rssUrlInput)
+  .max(10)
+  .transform((urls) => [
+    ...new Set(
+      urls.map((url) => {
+        const parsed = new URL(url);
+        parsed.hash = "";
+        return parsed.href;
+      }),
+    ),
+  ]);
 
-export function rssFeedChange(url: string | null) {
-  const address = url ? new URL(url) : null;
-  if (address) address.hash = "";
+export const rssFeedInput = z
+  .strictObject({
+    enabled: z.boolean(),
+    intervalMins: rssScanInterval.nullable().optional(),
+    url: z.union([rssUrlInput, z.literal("")]).optional(),
+    urls: rssUrlsInput.optional(),
+  })
+  .refine(({ url, urls }) => (url === undefined) !== (urls === undefined));
+
+export function rssFeedChange(urls: string[]) {
   return {
-    manual: Boolean(url),
-    url: address?.href ?? null,
+    manual: urls.length > 0,
+    url: urls[0] ?? null,
+    additionalUrls: urls.slice(1),
+    endpointErrors: {},
+    usingAggregator: false,
     nextAt: new Date(),
     lastError: null,
     failures: 0,

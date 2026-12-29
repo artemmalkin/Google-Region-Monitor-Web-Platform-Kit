@@ -736,6 +736,7 @@ model MediaRequestLog {
 model MediaDomain {
   domain    String    @id
   rss       RssFeed?
+  gdelt     GdeltArticle[]
   country   String?   @db.Char(2)
   kind      String
   updatedAt DateTime  @updatedAt @db.Timestamptz(3)
@@ -762,12 +763,17 @@ model RssSettings {
   intervalMins  Int     @default(60)
   retentionDays Int     @default(3)
   timezone      String  @default("UTC")
+  aggregatorFallback Boolean @default(true)
+  gdeltEnabled       Boolean @default(false)
 }
 
 model RssFeed {
   domain           String       @id
   source           MediaDomain  @relation(fields: [domain], references: [domain], onDelete: Cascade)
   url              String?
+  additionalUrls   String[]     @default([])
+  endpointErrors   Json         @default("{}")
+  usingAggregator  Boolean     @default(false)
   manual           Boolean      @default(false)
   enabled          Boolean      @default(true)
   intervalMins     Int?
@@ -807,4 +813,33 @@ model RssArticle {
 model RssCountry {
   country String  @id @db.Char(2)
   enabled Boolean
+}
+
+model GdeltArticle {
+  domain       String
+  source       MediaDomain @relation(fields: [domain], references: [domain], onDelete: Cascade)
+  key          String      @db.Char(64)
+  url          String
+  title        String
+  description  String
+  context      String
+  detectedAt   DateTime    @db.Timestamptz(3)
+
+  @@id([domain, key])
+  @@index([detectedAt])
+  @@index([domain, detectedAt])
+}
+
+model GdeltMonitor {
+  id              String    @id
+  nextMinute      DateTime  @db.Timestamptz(3)
+  nextAt          DateTime  @default(now()) @db.Timestamptz(3)
+  lease           String?   @db.Uuid
+  startedAt       DateTime? @db.Timestamptz(3)
+  processedAt     DateTime? @db.Timestamptz(3)
+  lastError       String?
+  files           Int       @default(0)
+  missingFiles    Int       @default(0)
+  lastMatches     Int       @default(0)
+  lastDomains     Int       @default(0)
 }

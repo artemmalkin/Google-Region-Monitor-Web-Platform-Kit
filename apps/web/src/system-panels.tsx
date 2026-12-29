@@ -321,6 +321,20 @@ type RssActivity = {
   enabledCountries: number;
   articles: number;
   latestSuccess: string | null;
+  gdelt: {
+    enabled: boolean;
+    articles: number;
+    progress: {
+      files: number;
+      missingFiles: number;
+      lastMatches: number;
+      lastDomains: number;
+      nextMinute: string;
+      processedAt: string | null;
+      lastError: string | null;
+      processing: boolean;
+    } | null;
+  };
   stages: Record<string, number>;
   recent: {
     domain: string;
@@ -359,6 +373,37 @@ export function RssActivityContents() {
           ),
         ]}
       />
+      <details className="system-detail">
+        <summary>
+          GDELT Web NGrams · {data.gdelt.enabled ? "Включено" : "Выключено"}
+        </summary>
+        <Metrics
+          items={[
+            ["Статей в кэше GDELT", data.gdelt.articles],
+            ["Обработано файлов", data.gdelt.progress?.files ?? 0],
+            ["Минут без файла", data.gdelt.progress?.missingFiles ?? 0],
+            ["Минута в очереди", systemDate(data.gdelt.progress?.nextMinute)],
+            [
+              "Последний успешно разобранный файл",
+              systemDate(data.gdelt.progress?.processedAt),
+            ],
+            [
+              "Совпадений в последнем файле",
+              data.gdelt.progress?.lastMatches ?? 0,
+            ],
+            [
+              "Добавлено доменов из последнего файла",
+              data.gdelt.progress?.lastDomains ?? 0,
+            ],
+            [
+              "Состояние",
+              data.gdelt.progress?.processing
+                ? "Обработка файла"
+                : (data.gdelt.progress?.lastError ?? "Ожидание"),
+            ],
+          ]}
+        />
+      </details>
       {data.recent.length > 0 && (
         <details className="system-detail">
           <summary>Текущие проверки и последние проблемы</summary>

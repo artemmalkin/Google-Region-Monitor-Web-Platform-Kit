@@ -35,7 +35,7 @@ type Configuration = {
 };
 type Domain = {
   domain: string;
-  rss?: { url: string | null } | null;
+  rss?: { url: string | null; additionalUrls?: string[] } | null;
   kind: string;
   country: string | null;
   dueAt: string | null;
@@ -483,7 +483,11 @@ function CacheRow({ row, onSaved }: { row: Domain; onSaved(): void }) {
         }}
       >
         <strong>{row.domain}</strong>
-        {row.rss?.url && <small className="muted">RSS · {row.rss.url}</small>}
+        {row.rss?.url && (
+          <small className="muted">
+            RSS · {[row.rss.url, ...(row.rss.additionalUrls ?? [])].join(" · ")}
+          </small>
+        )}
         <div className="field-grid">
           <label>
             Страна
@@ -540,12 +544,16 @@ class DomainInputError extends Error {}
 function DomainForms({ onSaved }: { onSaved(): void }) {
   const action = useAction();
   const [result, setResult] = useState<DomainSaveResult>();
+  const [importSource, setImportSource] = useState("file");
 
   function submit(event: FormEvent<HTMLFormElement>, bulk: boolean) {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
-    const rssUrl = String(fields.get("rssUrl") ?? "").trim();
+    const rssUrls = String(fields.get("rssUrls") ?? "")
+      .split(/\r?\n/)
+      .map((url) => url.trim())
+      .filter(Boolean);
     setResult(undefined);
     void action.run(
       async () => {
@@ -561,13 +569,13 @@ function DomainForms({ onSaved }: { onSaved(): void }) {
                   domain: fields.get("domain"),
                   country: fields.get("country"),
                   replace: fields.has("replace"),
-                  rssUrl: rssUrl || undefined,
+                  rssUrls: rssUrls.length ? rssUrls : undefined,
                 }),
           },
         );
         if (!response.ok) {
           if (response.status === 413)
-            throw new DomainInputError("Выберите файл до 2 МБ.");
+            throw new DomainInputError("JSON должен занимать до 2 МБ.");
           if (response.status === 400) {
             const details = await response.json().catch(() => undefined);
             if (typeof details?.message === "string")
@@ -614,12 +622,12 @@ function DomainForms({ onSaved }: { onSaved(): void }) {
               </select>
             </label>
             <label>
-              RSS-лента, если известна
-              <input
-                type="url"
-                name="rssUrl"
+              RSS-ленты, по одному адресу в строке
+              <textarea
+                name="rssUrls"
+                rows={3}
                 placeholder="https://news.example.com/rss"
-                maxLength={4096}
+                maxLength={41000}
               />
             </label>
           </div>
@@ -639,7 +647,7 @@ function DomainForms({ onSaved }: { onSaved(): void }) {
         <form className="stack" onSubmit={(event) => submit(event, true)}>
           <p className="muted">
             До 1 000 доменов и 2 МБ. Укажите код страны из двух букв. Поле
-            rssUrl необязательно.
+            rssUrls необязательно и принимает до 10 адресов на домен.
           </p>
           <pre className="domain-import-example">
             {JSON.stringify(
@@ -647,7 +655,10 @@ function DomainForms({ onSaved }: { onSaved(): void }) {
                 {
                   domain: "news.example.com",
                   country: "BR",
-                  rssUrl: "https://news.example.com/rss",
+                  rssUrls: [
+                    "https://news.example.com/rss",
+                    "https://news.example.com/politics/rss",
+                  ],
                 },
                 { domain: "press.example.com", country: "BO" },
               ],
@@ -657,6 +668,30 @@ function DomainForms({ onSaved }: { onSaved(): void }) {
           </pre>
           <div className="field-grid">
             <label>
+              Источник JSON
+              <select
+                value={importSource}
+                onChange={(event) => setImportSource(event.target.value)}
+              >
+                <option value="file">Загрузить файл</option>
+                <option value="text">Вставить текст</option>
+              </select>
+            </label>
+            <label>
+              Если домен уже в базе
+              <select name="mode" defaultValue="keep">
+                <option value="keep">Оставить запись как есть</option>
+                <option value="replace">Обновить запись из JSON</option>
+              </select>
+            </label>
+          </div>
+          {importSource === "text" ? (
+            <label>
+              Текст JSON
+              <textarea name="json" rows={8} spellCheck={false} required />
+            </label>
+          ) : (
+            <label>
               Файл JSON
               <input
                 type="file"
@@ -665,17 +700,10 @@ function DomainForms({ onSaved }: { onSaved(): void }) {
                 required
               />
             </label>
-            <label>
-              Если домен уже в базе
-              <select name="mode" defaultValue="keep">
-                <option value="keep">Оставить запись как есть</option>
-                <option value="replace">Обновить запись из файла</option>
-              </select>
-            </label>
-          </div>
+          )}
           <small className="muted">
-            При обновлении без поля rssUrl текущая лента сохраняется. Значение
-            null включает автоматический поиск ленты.
+            При обновлении без поля rssUrls текущие ленты сохраняются. Пустой
+            массив включает автоматический поиск.
           </small>
           <button type="submit" disabled={action.busy}>
             Импортировать домены

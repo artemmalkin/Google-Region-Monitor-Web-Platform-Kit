@@ -26,6 +26,8 @@ type Settings = {
   intervalMins: number;
   retentionDays: number;
   timezone: string;
+  aggregatorFallback: boolean;
+  gdeltEnabled: boolean;
 };
 type Country = {
   country: string;
@@ -38,6 +40,9 @@ type Feed = {
   country: string;
   rss: {
     url: string | null;
+    additionalUrls: string[];
+    endpointErrors: Record<string, string>;
+    usingAggregator: boolean;
     manual: boolean;
     enabled: boolean;
     intervalMins?: number | null;
@@ -102,7 +107,12 @@ function FeedEditor({
     void action.run(async () => {
       await write(path + "/feeds/" + encodeURIComponent(row.domain), "PUT", {
         enabled: fields.has("enabled"),
-        url: manual ? String(fields.get("url")) : "",
+        urls: manual
+          ? String(fields.get("urls"))
+              .split(/\r?\n/)
+              .map((url) => url.trim())
+              .filter(Boolean)
+          : [],
         intervalMins: interval ? Number(interval) : null,
       });
       onSaved();
@@ -118,10 +128,31 @@ function FeedEditor({
           {row.domain} · {countryName(row.country)}
           <small className="muted"> · {status}</small>
         </summary>
-        {row.rss?.url && (
-          <a href={row.rss.url} target="_blank" rel="noreferrer">
-            {row.rss.url}
-          </a>
+        {rss &&
+          [rss.url, ...rss.additionalUrls].map(
+            (url) =>
+              url && (
+                <span key={url}>
+                  <a href={url} target="_blank" rel="noreferrer">
+                    {url}
+                  </a>
+                  {rss.endpointErrors[url] &&
+                    " · " +
+                      (rssErrors[rss.endpointErrors[url]] ??
+                        rss.endpointErrors[url])}
+                </span>
+              ),
+          )}
+        {rss?.usingAggregator && (
+          <small className="muted">
+            Последние данные получены из кэша Feedly.
+          </small>
+        )}
+        {rss?.endpointErrors.discovery && (
+          <small className="muted">
+            {rssErrors[rss.endpointErrors.discovery] ??
+              rss.endpointErrors.discovery}
+          </small>
         )}
         {rss && (
           <>
@@ -230,13 +261,19 @@ function FeedEditor({
           </label>
           {manual && (
             <label>
-              URL ленты
-              <input
-                name="url"
-                type="url"
+              URL лент, по одному адресу в строке
+              <textarea
+                name="urls"
+                rows={4}
                 placeholder="https://example.org/rss.xml"
-                maxLength={4096}
-                defaultValue={row.rss?.url ?? ""}
+                maxLength={41000}
+                defaultValue={
+                  rss
+                    ? [rss.url, ...rss.additionalUrls]
+                        .filter(Boolean)
+                        .join("\n")
+                    : ""
+                }
                 required
               />
             </label>
@@ -358,6 +395,8 @@ export function RssPanel() {
     void action.run(async () => {
       await write(path, "PUT", {
         enabled: fields.has("enabled"),
+        aggregatorFallback: fields.has("aggregatorFallback"),
+        gdeltEnabled: fields.has("gdeltEnabled"),
         intervalMins: Number(fields.get("intervalMins")),
         retentionDays: Number(fields.get("retentionDays")),
         timezone: fields.get("timezone"),
@@ -390,6 +429,22 @@ export function RssPanel() {
                     defaultChecked={settings.enabled}
                   />{" "}
                   Включить RSS
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    name="aggregatorFallback"
+                    defaultChecked={settings.aggregatorFallback}
+                  />{" "}
+                  Искать недоступные ленты в Feedly
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    name="gdeltEnabled"
+                    defaultChecked={settings.gdeltEnabled}
+                  />{" "}
+                  Включить GDELT Web NGrams
                 </label>
               </div>
               <div className="field-grid">

@@ -22,6 +22,7 @@ const archivedArticle = z.object({
   display: z.string().default(""),
   redirectUrl: z.string().nullish(),
   publishedAt: z.string().nullish(),
+  detectedAt: z.string().nullish(),
   visitAlias: z.string().optional(),
   media: mediaResult.optional().catch(undefined),
 });
@@ -74,7 +75,10 @@ async function savedReportItems(
         const published = data.publishedAt ? new Date(data.publishedAt) : null;
         const publishedAt =
           published && Number.isFinite(published.getTime()) ? published : null;
-        const date = publishedAt ?? version.generatedAt;
+        const detected = data.detectedAt ? new Date(data.detectedAt) : null;
+        const detectedAt =
+          detected && Number.isFinite(+detected) ? detected : null;
+        const date = publishedAt ?? detectedAt ?? version.generatedAt;
         if (
           (dates.gte && date < dates.gte) ||
           (dates.lt && date >= dates.lt) ||
@@ -102,6 +106,7 @@ async function savedReportItems(
             ...new Set([...previous.queryIndexes, ...matches]),
           ];
           previous.publishedAt ??= publishedAt?.toISOString();
+          previous.detectedAt ??= detectedAt?.toISOString();
           previous.media ??= data.media;
           if (!previous.snippet) previous.snippet = data.snippet;
           continue;
@@ -115,6 +120,7 @@ async function savedReportItems(
           visitAlias: data.visitAlias,
           media: data.media,
           publishedAt: publishedAt?.toISOString(),
+          detectedAt: detectedAt?.toISOString(),
           queryIndexes: matches,
         });
       }

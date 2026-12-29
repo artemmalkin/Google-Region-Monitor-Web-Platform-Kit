@@ -30,6 +30,7 @@ import {
   rssFeedInput,
   rssSettingsId,
   rssSettingsInput,
+  rssUrlsInput,
 } from "../../../packages/core/src/rss/settings";
 import { readAccess } from "./access";
 import { ApiInput, input } from "./inputs";
@@ -186,6 +187,9 @@ export class RssController {
         rss: {
           select: {
             url: true,
+            additionalUrls: true,
+            endpointErrors: true,
+            usingAggregator: true,
             enabled: true,
             manual: true,
             intervalMins: true,
@@ -207,7 +211,7 @@ export class RssController {
   ) {
     await this.access(request);
     const domain = input(mediaDomain, raw);
-    const { url, enabled, intervalMins } = input(rssFeedInput, value);
+    const { url, urls, enabled, intervalMins } = input(rssFeedInput, value);
     return this.runtime.database.$transaction(async (tx) => {
       await identityLock(tx);
       (await readAccess(tx, request.account.id, request.sessionId)).require(
@@ -221,11 +225,18 @@ export class RssController {
       // Keep interval edits separate from the worker's lease and feed discovery.
       await tx.$queryRaw`SELECT domain FROM "RssFeed" WHERE domain = ${domain} FOR UPDATE`;
       const previous = await tx.rssFeed.findUnique({ where: { domain } });
-      const change = rssFeedChange(url);
+      const change = rssFeedChange(
+        urls ?? rssUrlsInput.parse(url ? [url] : []),
+      );
       const addressChanged =
         !previous ||
         previous.manual !== change.manual ||
-        (change.manual && previous.url !== change.url);
+        (change.manual &&
+          (previous.url !== change.url ||
+            previous.additionalUrls.length !== change.additionalUrls.length ||
+            previous.additionalUrls.some(
+              (address, index) => address !== change.additionalUrls[index],
+            )));
       const intervalChanged =
         intervalMins !== undefined && intervalMins !== previous?.intervalMins;
       let nextAt: Date | undefined;
@@ -256,6 +267,7 @@ export class RssController {
           domain: true,
           enabled: true,
           url: true,
+          additionalUrls: true,
           manual: true,
           intervalMins: true,
         },

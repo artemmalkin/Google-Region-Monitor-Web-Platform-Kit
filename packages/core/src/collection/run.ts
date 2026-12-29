@@ -301,7 +301,18 @@ export function createCollectionProcessor(
             );
             const importantKeywords =
               rssKeywordsInput.safeParse(profile.importantKeywords).data ?? [];
-            const reportConfig = { ...config, rssKeywords, importantKeywords };
+            const rssTerms = new Set([...originals, ...rssKeywords]);
+            const gdeltKeywords = personalReportTypes.includes(task.type)
+              ? []
+              : [...new Set(importantKeywords)].filter(
+                  (text) => !rssTerms.has(text),
+                );
+            const reportConfig = {
+              ...config,
+              rssKeywords,
+              importantKeywords,
+              gdeltKeywords,
+            };
             const rss = await collectRssReportItems(
               db,
               reportConfig,

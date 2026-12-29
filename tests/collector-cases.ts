@@ -1,4 +1,8 @@
 import { refreshRss } from "../packages/core/src/rss/refresh";
+import { refreshGdelt, gdeltMonitorId } from "../packages/core/src/rss/gdelt";
+import { gdeltFile } from "../packages/core/src/rss/gdelt-stream";
+import { collectRssReportItems } from "../packages/core/src/rss/search";
+import { gzipSync } from "node:zlib";
 import { randomToken, tokenHash } from "../packages/core/src/identity";
 import { finishTask, startTask } from "../packages/core/src/tasks";
 import assert from "node:assert/strict";
@@ -3302,9 +3306,10 @@ export async function testCollector(
         country: "br",
         rssUrl: "https://import-only.example.org/feed#news",
       };
-      async function upload(rows: unknown, mode: string) {
+      async function upload(rows: unknown, mode: string, paste = false) {
         const body = new FormData();
-        body.set("file", new Blob([JSON.stringify(rows)]), "domains.json");
+        if (paste) body.set("json", JSON.stringify(rows));
+        else body.set("file", new Blob([JSON.stringify(rows)]), "domains.json");
         body.set("mode", mode);
         return fetch(base + "/api/v1/" + cache + "/import", {
           method: "POST",
@@ -3355,12 +3360,316 @@ export async function testCollector(
         (await list()).rss.url,
         "https://import-only.example.org/feed",
       );
+      const rssUrls = [
+        "https://import-only.example.org/category/feed",
+        "https://import-only.example.org/world.xml",
+      ];
+      assert.deepEqual(
+        await (
+          await upload(
+            [
+              {
+                ...replacement,
+                rssUrls: [...rssUrls, rssUrls[0] + "#duplicate"],
+              },
+            ],
+            "replace",
+            true,
+          )
+        ).json(),
+        { added: 0, updated: 1, skipped: 0 },
+      );
+      assert.equal((await list()).rss.url, rssUrls[0]);
+      assert.deepEqual((await list()).rss.additionalUrls, rssUrls.slice(1));
       assert.equal(
         (await upload([{ ...replacement, rssUrl: null }], "replace")).status,
         200,
       );
       assert.equal((await list()).rss.url, null);
       await db.mediaDomain.delete({ where: { domain } });
+    },
+  );
+
+  await t.test(
+    "RSS scans multiple feeds and uses the public aggregator only for unavailable feeds",
+    async () => {
+      const domain = "multi-feed.example.org";
+      const url = "https://" + domain;
+      const feeds = [url + "/live.xml", url + "/missing.xml"];
+      const previous = await db.rssSettings.findUniqueOrThrow({
+        where: { id: "rss" },
+      });
+      await db.rssSettings.update({
+        where: { id: "rss" },
+        data: { enabled: true, aggregatorFallback: true },
+      });
+      await db.mediaDomain.create({
+        data: { domain, country: "BO", kind: "media" },
+      });
+      try {
+        assert.equal(
+          (
+            await request("admin/rss/feeds/" + domain, "PUT", cookie, {
+              enabled: true,
+              urls: feeds,
+            })
+          ).status,
+          200,
+        );
+        // Prioritize this fixture in the domain scanner's bounded queue.
+        await db.rssFeed.update({
+          where: { domain },
+          data: { nextAt: new Date(0) },
+        });
+        const requested: string[] = [];
+        await refreshRss(db, new AbortController().signal, async (address) => {
+          requested.push(address);
+          const baseResponse = {
+            url: address,
+            links: "",
+            etag: null,
+            lastModified: null,
+            retryAt: null,
+          };
+          if (address === feeds[0])
+            return {
+              ...baseResponse,
+              status: 200,
+              body:
+                "<rss><channel><item><title>Direct article</title><link>" +
+                url +
+                "/direct</link></item></channel></rss>",
+            };
+          if (address.startsWith("https://feedly.com/v3/search/feeds"))
+            return {
+              ...baseResponse,
+              status: 200,
+              body: JSON.stringify({ results: [] }),
+            };
+          if (
+            address.startsWith("https://feedly.com/v3/streams/contents") &&
+            new URL(address).searchParams.get("streamId") === "feed/" + feeds[1]
+          )
+            return {
+              ...baseResponse,
+              status: 200,
+              body: JSON.stringify({
+                items: [
+                  {
+                    title: "Cached in aggregator",
+                    originId: url + "/cached",
+                    published: Date.now() - 10_000,
+                  },
+                  {
+                    title: "Another publisher",
+                    originId: "https://other.example.net/cached",
+                  },
+                ],
+              }),
+            };
+          return { ...baseResponse, status: 404, body: "" };
+        });
+        for (const feed of feeds) assert.ok(requested.includes(feed));
+        assert.equal(
+          requested.some((address) =>
+            address.includes(encodeURIComponent("feed/" + feeds[0])),
+          ),
+          false,
+        );
+        const saved = await db.rssFeed.findUniqueOrThrow({ where: { domain } });
+        assert.equal(saved.usingAggregator, true);
+        assert.deepEqual(saved.endpointErrors, { [feeds[1]]: "HTTP_404" });
+        assert.deepEqual(
+          (
+            await db.rssArticle.findMany({
+              where: { domain },
+              orderBy: { url: "asc" },
+            })
+          ).map(({ url }) => url),
+          [url + "/cached", url + "/direct"],
+        );
+      } finally {
+        await db.mediaDomain.delete({ where: { domain } });
+        await db.rssSettings.update({
+          where: { id: "rss" },
+          data: {
+            enabled: previous.enabled,
+            aggregatorFallback: previous.aggregatorFallback,
+          },
+        });
+      }
+    },
+  );
+
+  await t.test(
+    "GDELT scans minute files and includes matching media in reports by country",
+    async () => {
+      const config = {
+        name: "Web NGrams profile",
+        region: "BO",
+        queryGroups: [
+          { id: "gdelt", name: "Web NGrams", queries: ["zirconium"] },
+        ],
+        rssKeywords: ["neodymium"],
+        importantKeywords: ["ytterbium"],
+      };
+      const profileResponse = await request("profiles", "POST", cookie, {
+        config,
+      });
+      assert.equal(profileResponse.status, 201);
+      const profile = await profileResponse.json();
+      const known = "gdelt-known.example.org";
+      const discovered = "gdelt-discovered.bo";
+      const endpoint = "admin/rss";
+      const previous = (await (await request(endpoint, "GET", cookie)).json())
+        .settings;
+      const settings = {
+        enabled: previous.enabled,
+        retentionDays: previous.retentionDays,
+        timezone: previous.timezone,
+        intervalMins: previous.intervalMins,
+        aggregatorFallback: previous.aggregatorFallback,
+      };
+      await db.mediaDomain.create({
+        data: { domain: known, country: "BO", kind: "media" },
+      });
+      try {
+        assert.equal(
+          (
+            await request(endpoint, "PUT", cookie, {
+              ...settings,
+              gdeltEnabled: true,
+            })
+          ).status,
+          200,
+        );
+        const now = new Date();
+        const minute = new Date(
+          Math.floor((Date.now() - 10 * 60_000) / 60_000) * 60_000,
+        );
+        await db.gdeltMonitor.create({
+          data: { id: gdeltMonitorId, nextMinute: minute, nextAt: new Date(0) },
+        });
+        function record(domain: string, slug: string, ngram: string, type = 1) {
+          return {
+            type,
+            pos: 0,
+            url: "https://" + domain + "/" + slug,
+            ngram,
+            pre: "",
+            post: "",
+          };
+        }
+        const rows = [
+          record(known, "regular-query", "zirconium"),
+          record(known, "rss-query", "neodymium"),
+          record(discovered, "important-query", "ytterbium"),
+          record(discovered, "unrelated", "irrelevant"),
+          record("gdelt-unknown.example.org", "no-country", "ytterbium"),
+          record("gdelt-unlisted.bo", "unrelated", "irrelevant"),
+          record("pinterest.com.br", "social-media", "ytterbium"),
+          record("gdelt-inactive-country.de", "inactive", "ytterbium"),
+        ];
+        const signal = new AbortController().signal;
+        await refreshGdelt(
+          db,
+          signal,
+          async (url) => {
+            assert.equal(url, gdeltFile(minute));
+            return new Response(
+              Uint8Array.from(
+                gzipSync(rows.map((row) => JSON.stringify(row)).join("\n")),
+              ),
+            );
+          },
+          async () => {
+            throw new Error("publisher page unavailable");
+          },
+          now,
+        );
+        const check = await db.gdeltMonitor.findUniqueOrThrow({
+          where: { id: gdeltMonitorId },
+        });
+        assert.equal(check.lastError, null);
+        assert.equal(check.files, 1);
+        assert.equal(check.lastMatches, 3);
+        assert.equal(check.lastDomains, 1);
+        assert.equal(
+          (
+            await db.mediaDomain.findUniqueOrThrow({
+              where: { domain: discovered },
+            })
+          ).country,
+          "BO",
+        );
+        assert.equal(
+          await db.mediaDomain.count({
+            where: {
+              domain: {
+                in: [
+                  "gdelt-unknown.example.org",
+                  "gdelt-unlisted.bo",
+                  "pinterest.com.br",
+                  "gdelt-inactive-country.de",
+                ],
+              },
+            },
+          }),
+          0,
+        );
+        const reportConfig = {
+          ...collectionRequest.parse({
+            region: "BO",
+            mode: "google_api",
+            period: "day",
+            queries: [{ text: "zirconium", groupId: null }],
+          }),
+          rssKeywords: config.rssKeywords,
+          gdeltKeywords: config.importantKeywords,
+        };
+        const items = await collectRssReportItems(db, reportConfig, now);
+        assert.deepEqual(
+          items
+            .filter(({ source }) => source === "gdelt")
+            .map(({ queryIndexes }) => queryIndexes[0])
+            .sort(),
+          [0, 1, 2],
+        );
+        const compiled = compileReport(
+          config.name,
+          reportConfig,
+          [],
+          now,
+          "",
+          items,
+        );
+        assert.equal(compiled.summary.gdeltLinks, 3);
+        assert.match(renderReport(compiled.content), /GDELT Web NGrams/);
+        const other = await collectRssReportItems(
+          db,
+          { ...reportConfig, region: "BR" },
+          now,
+        );
+        assert.equal(
+          other.some(({ source }) => source === "gdelt"),
+          false,
+        );
+        const status = await (
+          await request(endpoint + "/status", "GET", cookie)
+        ).json();
+        assert.equal(status.gdelt.articles, 3);
+        assert.equal(status.gdelt.progress.files, 1);
+      } finally {
+        await db.gdeltMonitor.deleteMany({ where: { id: gdeltMonitorId } });
+        await db.mediaDomain.deleteMany({
+          where: { domain: { in: [known, discovered] } },
+        });
+        await request(endpoint, "PUT", cookie, {
+          ...settings,
+          gdeltEnabled: previous.gdeltEnabled,
+        });
+        await request("profiles/" + profile.id, "DELETE", cookie);
+      }
     },
   );
 

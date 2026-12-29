@@ -43,7 +43,10 @@ import {
   socialMediaHost,
 } from "../../../packages/core/src/media-regionality";
 import { publicLink } from "../../../packages/core/src/collection/links";
-import { rssFeedChange } from "../../../packages/core/src/rss/settings";
+import {
+  rssFeedChange,
+  rssUrlsInput,
+} from "../../../packages/core/src/rss/settings";
 import { TransferProblem } from "../../../packages/core/src/transfer-file";
 import { readAccess } from "./access";
 import { ApiInput, input, uuid } from "./inputs";
@@ -75,25 +78,28 @@ const domainRow = z.strictObject({
     ),
   country: z.string().trim().toUpperCase().pipe(mediaCountry),
   rssUrl: rssAddress,
+  rssUrls: rssUrlsInput.optional(),
 });
 const domainInput = domainRow.extend({ replace: z.boolean().default(false) });
 const importRows = z.array(z.unknown()).min(1).max(maxDomainImportRows);
 
 function readDomainRows(buffer: Buffer) {
+  if (buffer.length > maxDomainImportBytes)
+    throw new TransferProblem("file", "JSON должен занимать до 2 МБ.");
   let json: unknown;
   try {
     json = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
   } catch {
     throw new TransferProblem(
       "file",
-      "Файл должен содержать корректный JSON в кодировке UTF-8.",
+      "Введите корректный JSON или выберите файл JSON в кодировке UTF-8.",
     );
   }
   const parsed = importRows.safeParse(json);
   if (!parsed.success)
     throw new TransferProblem(
       "file",
-      "В файле должен быть массив от 1 до 1000 доменов.",
+      "JSON должен содержать массив от 1 до 1000 доменов.",
     );
   const seen = new Set<string>();
   return parsed.data.map((value, index) => {
@@ -101,12 +107,12 @@ function readDomainRows(buffer: Buffer) {
     if (!row.success)
       throw new TransferProblem(
         "file",
-        `Запись № ${index + 1}. Проверьте домен, код страны и адрес RSS.`,
+        `Запись № ${index + 1}. Проверьте домен, код страны и адреса RSS.`,
       );
     if (seen.has(row.data.domain))
       throw new TransferProblem(
         "file",
-        `Запись № ${index + 1}. Домен повторяется в файле.`,
+        `Запись № ${index + 1}. Домен повторяется в JSON.`,
       );
     seen.add(row.data.domain);
     return row.data;
@@ -429,7 +435,7 @@ export class MediaRegionalityController {
       ...paging(start),
       select: {
         domain: true,
-        rss: { select: { url: true } },
+        rss: { select: { url: true, additionalUrls: true } },
         kind: true,
         country: true,
         dueAt: true,
@@ -460,8 +466,8 @@ export class MediaRegionalityController {
       limits: {
         fileSize: maxDomainImportBytes,
         files: 1,
-        fields: 1,
-        fieldSize: 16,
+        fields: 2,
+        fieldSize: maxDomainImportBytes + 1,
       },
     }),
   )
@@ -471,14 +477,21 @@ export class MediaRegionalityController {
     @UploadedFile() upload?: { buffer: Buffer },
   ) {
     await this.access(request);
-    const { mode } = input(
-      z.strictObject({ mode: z.enum(["keep", "replace"]) }),
+    const { mode, json } = input(
+      z.strictObject({
+        mode: z.enum(["keep", "replace"]),
+        json: z.string().trim().optional(),
+      }),
       value,
     );
-    if (!upload) throw new TransferProblem("file", "Выберите файл JSON.");
+    if (Boolean(upload) === Boolean(json))
+      throw new TransferProblem(
+        "file",
+        "Выберите файл или вставьте текст JSON.",
+      );
     return this.saveDomains(
       request,
-      readDomainRows(upload.buffer),
+      readDomainRows(upload?.buffer ?? Buffer.from(json ?? "", "utf8")),
       mode === "replace",
     );
   }
@@ -504,7 +517,7 @@ export class MediaRegionalityController {
           ).map(({ domain }) => domain),
         );
         const result = { added: 0, updated: 0, skipped: 0 };
-        for (const { domain, country, rssUrl } of rows) {
+        for (const { domain, country, rssUrl, rssUrls } of rows) {
           const exists = existing.has(domain);
           if (exists && !replace) {
             result.skipped++;
@@ -522,8 +535,10 @@ export class MediaRegionalityController {
               lastError: null,
             },
           });
-          if (rssUrl !== undefined) {
-            const feed = rssFeedChange(rssUrl);
+          if (rssUrls !== undefined || rssUrl !== undefined) {
+            const feed = rssFeedChange(
+              rssUrls ?? rssUrlsInput.parse(rssUrl ? [rssUrl] : []),
+            );
             await tx.rssFeed.upsert({
               where: { domain },
               create: { domain, ...feed },

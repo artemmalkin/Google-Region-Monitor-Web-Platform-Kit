@@ -1,5 +1,11 @@
 import type { PrismaClient } from "@prisma/client";
 
+export function gdeltCountry(code: string) {
+  return /^[A-Z]{2}$/.test(code)
+    ? (new Intl.Locale("und-" + code).region ?? code)
+    : "";
+}
+
 export async function rssCountries(db: PrismaClient) {
   const [profiles, overrides] = await Promise.all([
     db.$queryRaw<{ country: string }[]>`
