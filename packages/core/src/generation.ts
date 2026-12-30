@@ -123,6 +123,8 @@ export class GenerationError extends Error {
     readonly code:
       | "INVALID_PROFILE"
       | "UNKNOWN_QUERY_GROUP"
+      | "PROFILE_QUERIES_CHANGED"
+      | "NO_BASE_REPORT"
       | "NO_QUERIES"
       | "QUEUE_LIMIT"
       | "KEY_CONFLICT",

@@ -11,6 +11,15 @@ import {
   prepareGeneration,
   type GenerationOptions,
 } from "./generation";
+import {
+  appendSupplementalReport,
+  isRenderedReport,
+} from "./collection/report";
+import {
+  latestGlobalReport,
+  lockedGlobalReport,
+  updateAugmentedReport,
+} from "./collection/report-augmentation";
 
 export const collectionQueue = "grm-collection";
 export const collectProfile = "collect-profile";
@@ -34,9 +43,13 @@ export const personalReportTypes: TaskType[] = [
   "USER_REPORT",
   "INTERNAL_REPORT",
 ];
-export const reportRoutingSources: readonly TaskType[] = [
+export const globalReportTypes: TaskType[] = [
   "PROFILE_REPORT",
   "SCHEDULED_REPORT",
+];
+export const reportRoutingSources: readonly TaskType[] = [
+  ...globalReportTypes,
+  "SUPPLEMENTAL_REPORT",
   "CUSTOM_QUERY",
   "USER_REPORT",
 ];
@@ -47,6 +60,7 @@ type Request = (
   | { quickQuery?: never; initiatedById?: string }
 ) & {
   global?: boolean;
+  supplemental?: boolean;
   internal?: true;
   profileId: string;
   profileRevision: number;
@@ -112,15 +126,22 @@ export async function enqueueProfile(
     }
   }
 
-  const type = request.internal
-    ? "INTERNAL_REPORT"
-    : request.quickQuery
-      ? "CUSTOM_QUERY"
-      : request.initiatedById
-        ? request.global
-          ? "PROFILE_REPORT"
-          : "USER_REPORT"
-        : "SCHEDULED_REPORT";
+  if (
+    request.supplemental &&
+    !(await latestGlobalReport(tx, request.profileId))
+  )
+    throw new GenerationError("NO_BASE_REPORT");
+  const type = request.supplemental
+    ? "SUPPLEMENTAL_REPORT"
+    : request.internal
+      ? "INTERNAL_REPORT"
+      : request.quickQuery
+        ? "CUSTOM_QUERY"
+        : request.initiatedById
+          ? request.global
+            ? "PROFILE_REPORT"
+            : "USER_REPORT"
+          : "SCHEDULED_REPORT";
   const requestConfig = {
     ...prepareGeneration(
       request.profileConfig,
@@ -137,6 +158,7 @@ export async function enqueueProfile(
     request.profileId,
     request.profileRevision,
     { ...requestConfig, queryIndexes: undefined, overrides: undefined },
+    ...(request.supplemental ? [type] : []),
     ...(request.initiatedById && !request.global
       ? [type, request.initiatedById]
       : []),
@@ -366,9 +388,12 @@ async function saveVersion(
     outcome.kind !== "failure"
   )
     return;
-  const key = personalReportTypes.includes(task.type)
-    ? "query:" + task.id
-    : "profile:" + task.profileId;
+  const key =
+    task.type === "SUPPLEMENTAL_REPORT"
+      ? "supplement:" + task.id
+      : personalReportTypes.includes(task.type)
+        ? "query:" + task.id
+        : "profile:" + task.profileId;
   const report = await tx.report.upsert({
     where: { key },
     create: { key, profileId: task.profileId, nextVersion: 2 },
@@ -410,6 +435,32 @@ async function saveVersion(
       summary: outcome.kind === "failure" ? undefined : outcome.summary,
     },
   });
+  if (
+    task.type === "SUPPLEMENTAL_REPORT" &&
+    outcome.kind !== "failure" &&
+    isRenderedReport(outcome.content)
+  ) {
+    const target = await lockedGlobalReport(tx, task.profileId);
+    if (target && isRenderedReport(target.content)) {
+      const merged = appendSupplementalReport(target.content, outcome.content);
+      if (merged !== target.content)
+        await updateAugmentedReport(tx, target, merged, {
+          ...(merged.summary.unresolved > target.content.summary.unresolved && {
+            gotoIndexed: false,
+          }),
+        });
+    } else {
+      const slots = await tx.scheduleRun.findMany({
+        where: { taskId: task.id },
+        select: { scheduleId: true, scheduledAt: true },
+      });
+      for (const slot of slots)
+        await tx.profileSchedule.updateMany({
+          where: { id: slot.scheduleId, lastRunAt: slot.scheduledAt },
+          data: { lastError: "NO_BASE_REPORT" },
+        });
+    }
+  }
   if (outcome.kind === "success") {
     await tx.report.update({
       where: { id: report.id },

@@ -168,7 +168,7 @@ model Profile {
   revisions ProfileRevision[]
 
   tasks    Task[]
-  schedule ProfileSchedule?
+  schedules ProfileSchedule[]
   reports  Report[]
 
   @@index([profileType, visibility, isActive])
@@ -226,6 +226,7 @@ enum TaskType {
   SCHEDULED_REPORT
   USER_REPORT
   INTERNAL_REPORT
+  SUPPLEMENTAL_REPORT
 }
 
 enum TaskStatus {
@@ -352,7 +353,8 @@ model TaskAttempt {
 
 model ProfileSchedule {
   id            String         @id
-  profileId     String?        @unique
+  profileId     String?
+  supplemental  Boolean        @default(false)
   policy        SchedulePolicy
   kind          ScheduleKind
   cron          String?
@@ -373,6 +375,7 @@ model ProfileSchedule {
   runs          ScheduleRun[]
 
   @@index([policy, nextRunAt])
+  @@index([profileId])
 }
 
 model ScheduleRun {
@@ -845,6 +848,14 @@ model RoutedArticle {
   @@id([domain, key])
   @@index([detectedAt])
   @@index([domain, detectedAt])
+}
+
+model ReportCacheUpdate {
+  domain    String   @id
+  revision  BigInt   @default(1)
+  queuedAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([queuedAt, domain])
 }
 
 model GdeltMonitor {

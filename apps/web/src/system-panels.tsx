@@ -700,6 +700,7 @@ const taskTypes: Record<string, string> = {
   PROFILE_REPORT: "Общий отчёт",
   CUSTOM_QUERY: "Разовый запрос",
   SCHEDULED_REPORT: "Отчёт по расписанию",
+  SUPPLEMENTAL_REPORT: "Дополняющий запуск",
   USER_REPORT: "Личный отчёт",
   INTERNAL_REPORT: "Внутренний отчёт",
 };

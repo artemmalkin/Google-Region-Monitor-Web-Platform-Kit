@@ -10,6 +10,7 @@ import {
   startTask,
 } from "../packages/core/src/tasks";
 import { scheduleDueProfiles } from "../packages/core/src/scheduler";
+import { testReportSupplements } from "./report-supplement-cases";
 import {
   yesterdayTodayPeriod,
   yesterdayTodayRange,
@@ -496,5 +497,13 @@ export async function testMonitoring(
       assert.equal(schedule.lastRunAt?.getTime(), now.getTime());
       assert.equal(schedule.nextRunAt?.getTime(), now.getTime() + 3_600_000);
     },
+  );
+
+  await t.test(
+    "scheduled supplements and important cache hits extend the current global version",
+    () =>
+      testReportSupplements(db, (path, method, body) =>
+        request(path, method, rootCookie, body),
+      ),
   );
 }

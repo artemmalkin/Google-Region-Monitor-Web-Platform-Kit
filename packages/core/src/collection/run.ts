@@ -292,28 +292,28 @@ export function createCollectionProcessor(
             });
             const profile = object(task.revision.configJson);
             const generatedAt = new Date();
-            const addedKeywords = personalReportTypes.includes(task.type)
-              ? []
-              : (rssKeywordsInput.safeParse(profile.rssKeywords).data ?? []);
+            const profileKeywords =
+              task.type !== "SUPPLEMENTAL_REPORT" &&
+              !personalReportTypes.includes(task.type);
+            const importantKeywords =
+              rssKeywordsInput.safeParse(profile.importantKeywords).data ?? [];
+            const addedKeywords = profileKeywords
+              ? [
+                  ...(rssKeywordsInput.safeParse(profile.rssKeywords).data ??
+                    []),
+                  ...importantKeywords,
+                ]
+              : [];
             const originals = new Set(
               config.queries.map(({ text }) => text.trim()),
             );
             const rssKeywords = [...new Set(addedKeywords)].filter(
               (text) => !originals.has(text),
             );
-            const importantKeywords =
-              rssKeywordsInput.safeParse(profile.importantKeywords).data ?? [];
-            const rssTerms = new Set([...originals, ...rssKeywords]);
-            const gdeltKeywords = personalReportTypes.includes(task.type)
-              ? []
-              : [...new Set(importantKeywords)].filter(
-                  (text) => !rssTerms.has(text),
-                );
             const reportConfig = {
               ...config,
               rssKeywords,
               importantKeywords,
-              gdeltKeywords,
             };
             const rss = await collectRssReportItems(
               db,
@@ -341,7 +341,7 @@ export function createCollectionProcessor(
               db,
               config,
               generatedAt,
-              personalReportTypes.includes(task.type) ? undefined : profile,
+              profileKeywords ? profile : undefined,
             ).catch(() => {
               console.error(
                 "Could not read the routed article cache for the report.",

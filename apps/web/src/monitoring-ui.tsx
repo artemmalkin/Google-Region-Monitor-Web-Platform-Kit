@@ -720,6 +720,11 @@ export function Tasks() {
                 {task.type === "SCHEDULED_REPORT" && (
                   <span className="muted">Запуск по расписанию</span>
                 )}
+                {task.type === "SUPPLEMENTAL_REPORT" && (
+                  <span className="muted">
+                    Дополняющий запуск по расписанию
+                  </span>
+                )}
               </div>
               {task.canReadReport &&
                 (task.status === "RUNNING" ||

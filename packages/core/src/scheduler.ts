@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { profileLock } from "./access";
-import { GenerationError } from "./generation";
+import { GenerationError, prepareGeneration } from "./generation";
 import {
   nextSchedule,
   scheduledGenerationOptions,
@@ -11,6 +11,7 @@ import { enqueueProfile, taskLock } from "./tasks";
 
 export const globalScheduleId = "global";
 export const profileScheduleId = (id: string) => "profile:" + id;
+export const supplementalScheduleId = (id: string) => "supplement:" + id;
 
 export async function scheduleDueProfiles(db: PrismaClient, now = new Date()) {
   const due = {
@@ -45,7 +46,9 @@ export async function scheduleDueProfiles(db: PrismaClient, now = new Date()) {
             : {
                 isActive: true,
                 profileType: "STANDARD",
-                OR: [{ schedule: null }, { schedule: { policy: "INHERIT" } }],
+                schedules: {
+                  none: { supplemental: false, policy: { not: "INHERIT" } },
+                },
               },
           select: { id: true, currentRevision: true },
           orderBy: { id: "asc" },
@@ -91,7 +94,41 @@ export async function scheduleDueProfiles(db: PrismaClient, now = new Date()) {
             });
             try {
               if (!revision) throw new GenerationError("INVALID_PROFILE");
+              if (
+                schedule.supplemental &&
+                requested.queryIndexes &&
+                options.data.profileRevision !== profile.currentRevision
+              ) {
+                const previous =
+                  options.data.profileRevision &&
+                  (await tx.profileRevision.findUnique({
+                    where: {
+                      profileId_revision: {
+                        profileId: profile.id,
+                        revision: options.data.profileRevision,
+                      },
+                    },
+                    select: { configJson: true },
+                  }));
+                try {
+                  if (
+                    !previous ||
+                    JSON.stringify(
+                      prepareGeneration(previous.configJson, requested).queries,
+                    ) !==
+                      JSON.stringify(
+                        prepareGeneration(revision.configJson, requested)
+                          .queries,
+                      )
+                  )
+                    throw new GenerationError("PROFILE_QUERIES_CHANGED");
+                } catch (error) {
+                  if (!(error instanceof GenerationError)) throw error;
+                  throw new GenerationError("PROFILE_QUERIES_CHANGED");
+                }
+              }
               const result = await enqueueProfile(tx, {
+                supplemental: schedule.supplemental,
                 profileId: profile.id,
                 profileRevision: profile.currentRevision,
                 profileConfig: revision.configJson,

@@ -3,6 +3,7 @@ import {
   watchReportGoto,
 } from "../../../packages/core/src/goto-queue";
 import { optionalOffset, pageResult, paging } from "./pagination";
+import { randomUUID } from "node:crypto";
 import {
   Body,
   ConflictException,
@@ -41,6 +42,7 @@ import {
   GenerationError,
   hashGeneration,
   normalizedOptions,
+  prepareGeneration,
 } from "../../../packages/core/src/generation";
 import {
   nextSchedule,
@@ -50,10 +52,12 @@ import {
 import {
   globalScheduleId,
   profileScheduleId,
+  supplementalScheduleId,
 } from "../../../packages/core/src/scheduler";
 import {
   cancelTask,
   enqueueProfile,
+  globalReportTypes,
   personalReportTypes,
   reportRendererVersion,
   taskLock,
@@ -642,7 +646,9 @@ export class MonitoringService {
       requireGeneration(access, task.profileId, options);
       return submitProfile(tx, {
         global:
-          task.type === "PROFILE_REPORT" || task.type === "SCHEDULED_REPORT",
+          globalReportTypes.includes(task.type) ||
+          task.type === "SUPPLEMENTAL_REPORT",
+        supplemental: task.type === "SUPPLEMENTAL_REPORT",
         profileId: task.profileId,
         profileRevision: task.profileRevision,
         profileConfig: task.revision.configJson,
@@ -761,7 +767,7 @@ export class MonitoringService {
     await visibleProfile(db, access, user, id);
     access.require("reports.view", "profile:" + id);
     return this.previewFor(
-      { profileId: id, type: { notIn: personalReportTypes } },
+      { profileId: id, type: { in: globalReportTypes } },
       { report: { key: "profile:" + id } },
       known,
       request.sessionId,
@@ -1373,10 +1379,17 @@ export class MonitoringService {
     request: SessionRequest,
     id: string | null,
     body: z.infer<typeof scheduleBody>,
+    supplement?: string | null,
   ) {
     return this.mutate(request, async (tx, access) => {
       access.require("admin.schedules.manage");
-      const key = id ? profileScheduleId(id) : globalScheduleId;
+      const supplemental = supplement !== undefined;
+      const key = supplemental
+        ? supplementalScheduleId(supplement ?? randomUUID())
+        : id
+          ? profileScheduleId(id)
+          : globalScheduleId;
+      let options = body.options;
       if (id) {
         const profile = await visibleProfile(
           tx,
@@ -1386,9 +1399,49 @@ export class MonitoringService {
         );
         if (
           !profile.isActive ||
-          (profile.profileType !== "STANDARD" && body.policy === "INHERIT")
+          ((supplemental || profile.profileType !== "STANDARD") &&
+            body.policy === "INHERIT")
         )
           throw new BadRequestException();
+        if (
+          supplement &&
+          !(await tx.profileSchedule.findFirst({
+            where: { id: key, profileId: id, supplemental: true },
+            select: { id: true },
+          }))
+        )
+          throw new NotFoundException();
+        if (supplemental && body.policy === "CUSTOM") {
+          const revision = await tx.profileRevision.findUniqueOrThrow({
+            where: {
+              profileId_revision: {
+                profileId: id,
+                revision: profile.currentRevision,
+              },
+            },
+            select: { configJson: true },
+          });
+          if (
+            options.queryIndexes &&
+            options.profileRevision !== undefined &&
+            options.profileRevision !== profile.currentRevision
+          )
+            throw new ConflictException(
+              "Профиль обновился. Заново выберите запросы.",
+            );
+          try {
+            prepareGeneration(
+              revision.configJson,
+              scheduledGenerationOptions(options, new Date(), body.timezone),
+            );
+          } catch (error) {
+            if (!(error instanceof GenerationError)) throw error;
+            throw new BadRequestException(
+              "Проверьте выбранные запросы профиля.",
+            );
+          }
+          options = { ...options, profileRevision: profile.currentRevision };
+        }
       } else if (body.policy === "INHERIT") {
         throw new BadRequestException();
       }
@@ -1414,13 +1467,13 @@ export class MonitoringService {
       const data = {
         ...rule,
         policy: body.policy,
-        settings: body.options,
+        settings: options,
         nextRunAt,
         lastError: null,
       };
       const result = await tx.profileSchedule.upsert({
         where: { id: key },
-        create: { id: key, profileId: id, ...data },
+        create: { id: key, profileId: id, supplemental, ...data },
         update: data,
       });
       await recordAudit(tx, request.account.id, "schedule.updated", key, {
@@ -1787,6 +1840,37 @@ export class MonitoringController {
       request,
       input(profileId, id),
       input(scheduleBody, value),
+    );
+  }
+
+  @Post("admin/schedules/profiles/:id/supplements")
+  @ApiInput(scheduleBody)
+  addSupplement(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Body() value: unknown,
+  ) {
+    return this.service.schedule(
+      request,
+      input(profileId, id),
+      input(scheduleBody, value),
+      null,
+    );
+  }
+
+  @Put("admin/schedules/profiles/:id/supplements/:supplement")
+  @ApiInput(scheduleBody)
+  editSupplement(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Param("supplement") supplement: string,
+    @Body() value: unknown,
+  ) {
+    return this.service.schedule(
+      request,
+      input(profileId, id),
+      input(scheduleBody, value),
+      input(uuid, supplement),
     );
   }
 }

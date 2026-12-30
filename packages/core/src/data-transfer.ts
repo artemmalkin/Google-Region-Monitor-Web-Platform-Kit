@@ -490,7 +490,11 @@ export async function importData(
             })),
           );
           if (settings.goto) await writeGotoPolicy(tx, settings.goto);
-          await writeRows(tx, schedule, settings.schedules);
+          await writeRows(
+            tx,
+            schedule,
+            settings.schedules.map((row) => ({ supplemental: false, ...row })),
+          );
           if (settings.dailyLinks) {
             await dailyLinkLock(tx);
             await tx.dailyLinkPolicy.upsert({

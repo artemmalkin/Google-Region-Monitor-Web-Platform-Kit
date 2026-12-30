@@ -25,10 +25,13 @@ type Options = {
   searchType?: string;
   withAi?: boolean;
   groupIds?: string[];
+  queryIndexes?: number[];
+  profileRevision?: number;
 };
 type Schedule = {
   id: string;
   profileId: string | null;
+  supplemental: boolean;
   policy: "CUSTOM" | "DISABLED" | "INHERIT";
   kind: "CRON" | "INTERVAL";
   cron: string | null;
@@ -68,6 +71,9 @@ const errorLabels: Record<string, string> = {
   INVALID_SCHEDULE_SETTINGS: "Некорректные настройки расписания",
   PROFILE_INACTIVE: "Профиль в архиве",
   MISSED_WINDOW: "Пропущено окно запуска",
+  NO_BASE_REPORT: "У профиля пока нет общего отчёта для дополнения",
+  PROFILE_QUERIES_CHANGED:
+    "Профиль обновился. Заново выберите запросы дополнения",
 };
 
 function showTime(value: string, timeZone: string) {
@@ -200,17 +206,25 @@ function ScheduleForm({
   global,
   provider,
   onSaved,
+  supplemental = false,
 }: {
   profile?: Choice;
   schedule?: Schedule;
   global?: Schedule;
   provider: ScheduleData["provider"];
   onSaved(result: Schedule): void;
+  supplemental?: boolean;
 }) {
-  const allowsInherit = profile?.profileType === "STANDARD";
+  const allowsInherit = !supplemental && profile?.profileType === "STANDARD";
   const [policy, setPolicy] = useState(
     schedule?.policy ??
-      (allowsInherit ? "INHERIT" : profile ? "DISABLED" : "CUSTOM"),
+      (supplemental
+        ? "CUSTOM"
+        : allowsInherit
+          ? "INHERIT"
+          : profile
+            ? "DISABLED"
+            : "CUSTOM"),
   );
   const [initial] = useState(() => readRhythm(schedule));
   const [rhythm, setRhythm] = useState(initial.rhythm);
@@ -223,6 +237,50 @@ function ScheduleForm({
   );
   const [selectedGroups, setSelectedGroups] = useState(
     schedule?.settings.groupIds ?? [],
+  );
+  const [selectedQueries, setSelectedQueries] = useState(
+    schedule?.settings.queryIndexes,
+  );
+  const [queryProfile, setQueryProfile] = useState<ProfileDetail>();
+  const [queryError, setQueryError] = useState("");
+  const profileId = profile?.id;
+  useEffect(() => {
+    if (!supplemental || !profileId) return;
+    const controller = new AbortController();
+    void api<ProfileDetail>("profiles/" + encodeURIComponent(profileId), {
+      signal: controller.signal,
+    })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setQueryProfile(result);
+        if (
+          schedule?.settings.queryIndexes &&
+          schedule.settings.profileRevision !== result.revision
+        )
+          setSelectedQueries([]);
+      })
+      .catch((failure) => {
+        if (!controller.signal.aborted) setQueryError(messageFor(failure));
+      });
+    return () => controller.abort();
+  }, [
+    supplemental,
+    profileId,
+    schedule?.settings.profileRevision,
+    schedule?.settings.queryIndexes,
+  ]);
+  let nextQuery = 0;
+  const groupQueries = queryProfile?.config.queryGroups;
+  const queryGroups = (
+    groupQueries?.length
+      ? groupQueries
+      : [{ name: "Запросы", queries: queryProfile?.config.queries ?? [] }]
+  ).map(({ name, queries }) => ({
+    name,
+    items: queries.map((text) => ({ index: nextQuery++, text })),
+  }));
+  const availableQueryIndexes = queryGroups.flatMap(({ items }) =>
+    items.filter(({ text }) => text.trim()).map(({ index }) => index),
   );
   const [notice, setNotice] = useState("");
   const [validation, setValidation] = useState("");
@@ -243,6 +301,16 @@ function ScheduleForm({
     };
     setNotice("");
     setValidation("");
+    if (
+      custom &&
+      supplemental &&
+      (!queryProfile ||
+        !availableQueryIndexes.length ||
+        selectedQueries?.length === 0)
+    ) {
+      setValidation("Выберите хотя бы один запрос для дополнения.");
+      return;
+    }
     if (custom && rhythm === "days" && !days.length) {
       setValidation("Выберите хотя бы один день недели.");
       return;
@@ -298,21 +366,33 @@ function ScheduleForm({
           maxPages: Number(text("maxPages")),
           searchType: mode === "2captcha_scrape" ? "web" : searchType,
           withAi: data.has("withAi"),
-          groupIds:
-            !profile && data.has("legacyGroups")
+          groupIds: supplemental
+            ? []
+            : !profile && data.has("legacyGroups")
               ? text("legacyGroups")
                   .split(/[\n,]+/)
                   .map((part) => part.trim())
                   .filter(Boolean)
               : selectedGroups,
+          ...(supplemental && {
+            queryIndexes: selectedQueries,
+            profileRevision: queryProfile?.revision,
+          }),
         }
       : (schedule?.settings ?? {});
     void action.run(async () => {
+      const path = profile
+        ? "admin/schedules/profiles/" + encodeURIComponent(profile.id)
+        : "admin/schedules/global";
+      const supplementPath = supplemental
+        ? "/supplements" +
+          (schedule
+            ? "/" + encodeURIComponent(schedule.id.slice("supplement:".length))
+            : "")
+        : "";
       const result = await write<Schedule>(
-        profile
-          ? "admin/schedules/profiles/" + encodeURIComponent(profile.id)
-          : "admin/schedules/global",
-        "PUT",
+        path + supplementPath,
+        supplemental && !schedule ? "POST" : "PUT",
         {
           ...timing,
           policy,
@@ -340,11 +420,17 @@ function ScheduleForm({
   return (
     <form className="panel stack schedule-form" onSubmit={submit}>
       <div className="schedule-heading">
-        <h2>{profile?.name ?? "Общее расписание"}</h2>
+        <h2>
+          {supplemental
+            ? `Дополнение общего отчёта · ${profile?.name}`
+            : (profile?.name ?? "Общее расписание")}
+        </h2>
         <p className="muted">
-          {profile
-            ? "Выберите, когда обновлять общий отчёт этого профиля."
-            : "Действует для активных стандартных профилей, которые используют общее расписание."}
+          {supplemental
+            ? "Этот запуск добавляет новые статьи в последний общий отчёт профиля."
+            : profile
+              ? "Выберите, когда обновлять общий отчёт этого профиля."
+              : "Действует для активных стандартных профилей, которые используют общее расписание."}
         </p>
       </div>
       <fieldset className="stack compact schedule-step">
@@ -541,6 +627,62 @@ function ScheduleForm({
                 />
               </label>
             </div>
+            {supplemental && (
+              <fieldset className="stack compact">
+                <legend>Запросы для дополнения</legend>
+                <ErrorNotice>{queryError}</ErrorNotice>
+                {!queryProfile && !queryError && (
+                  <p role="status">Загружаем запросы…</p>
+                )}
+                {queryProfile && (
+                  <>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="outline"
+                        onClick={() => setSelectedQueries(undefined)}
+                      >
+                        Выбрать все
+                      </button>
+                      <button
+                        type="button"
+                        className="outline"
+                        onClick={() => setSelectedQueries([])}
+                      >
+                        Снять все
+                      </button>
+                    </div>
+                    {queryGroups.map(({ name, items }, index) => (
+                      <fieldset className="check-list" key={index}>
+                        <legend>{name}</legend>
+                        {items
+                          .filter(({ text }) => text.trim())
+                          .map(({ index, text }) => (
+                            <label key={index}>
+                              <input
+                                type="checkbox"
+                                checked={
+                                  selectedQueries?.includes(index) ?? true
+                                }
+                                onChange={(event) => {
+                                  const active =
+                                    selectedQueries ?? availableQueryIndexes;
+                                  setSelectedQueries(
+                                    event.target.checked
+                                      ? [...active, index]
+                                      : active.filter((item) => item !== index),
+                                  );
+                                }}
+                              />
+                              {text}
+                            </label>
+                          ))}
+                      </fieldset>
+                    ))}
+                  </>
+                )}
+              </fieldset>
+            )}
           </fieldset>
           <details className="schedule-details">
             <summary>Дополнительные настройки</summary>
@@ -559,13 +701,14 @@ function ScheduleForm({
                     </label>
                   </div>
                 )}
-              {profile ? (
+              {profile && !supplemental ? (
                 <QueryGroups
                   profileId={profile.id}
                   selected={selectedGroups}
                   onChange={setSelectedGroups}
                 />
               ) : (
+                !supplemental &&
                 (schedule?.settings.groupIds?.length ?? 0) > 0 && (
                   <label>
                     Ограничение по группам запросов (ID)
@@ -643,6 +786,7 @@ function ScheduleForm({
 export function Schedules() {
   const [data, setData] = useState<ScheduleData>();
   const [selected, setSelected] = useState("");
+  const [selectedSupplement, setSelectedSupplement] = useState("");
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
@@ -662,9 +806,17 @@ export function Schedules() {
   }, [attempt]);
 
   const profile = data?.profiles.find((item) => item.id === selected);
-  const schedule = data?.schedules.find(
-    (item) => item.profileId === (profile?.id ?? null),
-  );
+  const supplemental = Boolean(profile && selectedSupplement);
+  const supplements =
+    data?.schedules.filter(
+      (item) => item.supplemental && item.profileId === profile?.id,
+    ) ?? [];
+  const schedule = supplemental
+    ? supplements.find((item) => item.id === selectedSupplement)
+    : data?.schedules.find(
+        (item) =>
+          !item.supplemental && item.profileId === (profile?.id ?? null),
+      );
   return (
     <main className="catalog schedule-page">
       <div className="page-heading">
@@ -686,7 +838,10 @@ export function Schedules() {
             <select
               aria-label="Какое расписание настроить"
               value={selected}
-              onChange={(event) => setSelected(event.target.value)}
+              onChange={(event) => {
+                setSelected(event.target.value);
+                setSelectedSupplement("");
+              }}
             >
               <option value="">Общее расписание</option>
               {data.profiles.map((item) => (
@@ -696,13 +851,31 @@ export function Schedules() {
               ))}
             </select>
           </label>
+          {profile && (
+            <label className="panel schedule-target">
+              Запуск профиля
+              <select
+                value={selectedSupplement}
+                onChange={(event) => setSelectedSupplement(event.target.value)}
+              >
+                <option value="">Основной общий отчёт</option>
+                {supplements.map((item, index) => (
+                  <option key={item.id} value={item.id}>
+                    {`Дополнение ${index + 1}${item.nextRunAt ? " · " + showTime(item.nextRunAt, item.timezone) : item.policy === "DISABLED" ? " · выключено" : ""}`}
+                  </option>
+                ))}
+                <option value="new">Добавить дополняющий запуск</option>
+              </select>
+            </label>
+          )}
           <ScheduleForm
-            key={selected + "." + attempt}
+            key={selected + "." + selectedSupplement + "." + attempt}
             profile={profile}
             schedule={schedule}
             global={data.schedules.find((item) => !item.profileId)}
             provider={data.provider}
-            onSaved={(result) =>
+            supplemental={supplemental}
+            onSaved={(result) => {
               setData(
                 (current) =>
                   current && {
@@ -714,8 +887,9 @@ export function Schedules() {
                       result,
                     ],
                   },
-              )
-            }
+              );
+              if (result.supplemental) setSelectedSupplement(result.id);
+            }}
           />
         </div>
       )}

@@ -36,6 +36,7 @@ type Source = {
   source: Operation["source"] | "rss" | "gdelt" | "saved" | "routed";
   queryIndex: number;
   page: number;
+  supplemental?: true;
 };
 type Entry = {
   title: string;
@@ -72,8 +73,12 @@ export type Compilation = Omit<
   queries: (
     | CompiledContent["queries"][number]
     | { text: string; groupId: null; routedOnly: true }
+    | { text: string; groupId: null; cacheOnly: true }
   )[];
-  summary: CompiledContent["summary"] & { routedLinks?: number };
+  summary: CompiledContent["summary"] & {
+    routedLinks?: number;
+    supplementalLinks?: number;
+  };
 };
 export type RoutedReportItem = {
   title: string;
@@ -82,6 +87,7 @@ export type RoutedReportItem = {
   detectedAt: Date;
   country: string;
   matches: string[];
+  source?: "rss" | "gdelt";
 };
 const sources: Record<Source["source"], string> = {
   web: "Google Search API · Web",
@@ -162,10 +168,11 @@ function addEntry(entries: Map<string, Entry>, entry: Entry, fallback: string) {
   for (const origin of entry.sources) {
     if (
       !existing.sources.some(
-        ({ queryIndex, source, page }) =>
+        ({ queryIndex, source, page, supplemental }) =>
           queryIndex === origin.queryIndex &&
           source === origin.source &&
-          page === origin.page,
+          page === origin.page &&
+          supplemental === origin.supplemental,
       )
     )
       existing.sources.push(origin);
@@ -464,6 +471,7 @@ export function appendRoutedArticles(
       : publicLink(article.url);
     if (!url || filter(url.hostname.replace(/\.$/, ""))) continue;
     const previous = entries.get(url.href);
+    const source = article.source ?? "routed";
     const origins: Source[] = [];
     for (const term of article.matches) {
       const text = secret ? term.replaceAll(secret, "[скрыто]") : term;
@@ -471,16 +479,20 @@ export function appendRoutedArticles(
       if (index === undefined) {
         index = queries.length;
         byQuery.set(text.trim(), index);
-        queries.push({ text, groupId: null, routedOnly: true });
+        queries.push(
+          source === "routed"
+            ? { text, groupId: null, routedOnly: true }
+            : { text, groupId: null, cacheOnly: true },
+        );
       }
       if (
         previous?.sources.some(
-          ({ source, queryIndex }) =>
-            source === "routed" && queryIndex === index,
+          (existing) =>
+            existing.source === source && existing.queryIndex === index,
         )
       )
         continue;
-      const origin: Source = { source: "routed", queryIndex: index, page: 0 };
+      const origin: Source = { source, queryIndex: index, page: 0 };
       origins.push(origin);
       debugLinks?.push({
         ...origin,
@@ -498,7 +510,9 @@ export function appendRoutedArticles(
         display: url.hostname,
         title: article.title,
         snippet: article.snippet,
-        detectedAt: article.detectedAt.toISOString(),
+        ...(source === "rss"
+          ? { publishedAt: article.detectedAt.toISOString() }
+          : { detectedAt: article.detectedAt.toISOString() }),
         media: { country: article.country, kind: "media" },
         sources: origins,
       },
@@ -515,13 +529,109 @@ export function appendRoutedArticles(
       ...report.options,
       resultLangs: report.options.resultLanguageFilter,
     }),
-    summary: {
-      ...report.summary,
-      links: rows.length,
-      routedLinks: rows.filter(({ sources }) =>
-        sources.some(({ source }) => source === "routed"),
-      ).length,
-    },
+    summary: augmentedSummary(report.summary, rows),
+  };
+}
+
+function augmentedSummary(summary: Compilation["summary"], entries: Entry[]) {
+  const count = (type: Source["source"]) =>
+    entries.filter(({ sources }) =>
+      sources.some(({ source }) => source === type),
+    ).length;
+  const rssLinks = count("rss");
+  const gdeltLinks = count("gdelt");
+  const routedLinks = count("routed");
+  const supplementalLinks = entries.filter(({ sources }) =>
+    sources.some(({ supplemental }) => supplemental),
+  ).length;
+  return {
+    ...summary,
+    links: entries.length,
+    unresolved: entries.filter(({ redirectUrl }) => redirectUrl).length,
+    ...((rssLinks || summary.rssLinks !== undefined) && { rssLinks }),
+    ...((gdeltLinks || summary.gdeltLinks !== undefined) && { gdeltLinks }),
+    ...((routedLinks || summary.routedLinks !== undefined) && { routedLinks }),
+    ...((supplementalLinks || summary.supplementalLinks !== undefined) && {
+      supplementalLinks,
+    }),
+  };
+}
+
+export function appendSupplementalReport(
+  report: Compilation,
+  supplement: Compilation,
+): Compilation {
+  const filter = domainFilter(report.options);
+  const entries = new Map<string, Entry>();
+  report.entries.forEach((entry, index) =>
+    addEntry(entries, entry, String(index)),
+  );
+  const queries = [...report.queries];
+  const queryKey = (query: Compilation["queries"][number]) =>
+    JSON.stringify([query.text.trim(), query.groupId]);
+  const byQuery = new Map(
+    queries.map((query, index) => [queryKey(query), index]),
+  );
+  const debugLinks = report.debugLinks && [...report.debugLinks];
+  let changed = false;
+  for (const article of supplement.entries) {
+    const direct = article.url ? publicLink(article.url) : null;
+    const redirect =
+      !direct && article.redirectUrl
+        ? gotoLink(article.redirectUrl, "https://www.google.com")
+        : null;
+    const url = direct?.href || redirect?.href;
+    if (
+      !url ||
+      entries.has(url) ||
+      (direct && filter(direct.hostname.replace(/\.$/, "")))
+    )
+      continue;
+    const sources = article.sources.flatMap((source): Source[] => {
+      const query = supplement.queries[source.queryIndex];
+      if (!query) return [];
+      const key = queryKey(query);
+      let index = byQuery.get(key);
+      if (index === undefined) {
+        index = queries.length;
+        queries.push(query);
+        byQuery.set(key, index);
+      }
+      return [{ ...source, queryIndex: index, supplemental: true }];
+    });
+    if (!sources.length) continue;
+    changed = true;
+    addEntry(
+      entries,
+      {
+        ...article,
+        sources,
+        ...(!article.detectedAt &&
+          !article.publishedAt && { detectedAt: supplement.generatedAt }),
+      },
+      url,
+    );
+    debugLinks?.push(
+      ...sources.map((source) => ({
+        ...source,
+        title: article.title,
+        url: article.url,
+        ...(article.redirectUrl && { redirectUrl: article.redirectUrl }),
+        filterReason: null,
+      })),
+    );
+  }
+  if (!changed) return report;
+  const rows = [...entries.values()];
+  return {
+    ...report,
+    queries,
+    ...(debugLinks && { debugLinks }),
+    entries: rankReportEntries(rows, report.importantKeywords, {
+      ...report.options,
+      resultLangs: report.options.resultLanguageFilter,
+    }),
+    summary: augmentedSummary(report.summary, rows),
   };
 }
 
@@ -576,17 +686,7 @@ export function applyGotoDestinations(
     entries,
     ...(debugLinks && { debugLinks }),
     summary: {
-      ...report.summary,
-      ...(report.summary.gdeltLinks !== undefined && {
-        gdeltLinks: entries.filter((entry) =>
-          entry.sources.some(({ source }) => source === "gdelt"),
-        ).length,
-      }),
-      ...(report.summary.routedLinks !== undefined && {
-        routedLinks: entries.filter(({ sources }) =>
-          sources.some(({ source }) => source === "routed"),
-        ).length,
-      }),
+      ...augmentedSummary(report.summary, entries),
       ...(report.mode === "internal" && {
         savedLinks: entries.filter((entry) =>
           entry.sources.some(({ source }) => source === "saved"),
@@ -669,13 +769,15 @@ export function renderReport(
           escape(query.text) +
           ("routedOnly" in query
             ? " · Перенос из отчётов"
-            : "gdeltOnly" in query
-              ? " · GDELT"
-              : "rssOnly" in query
-                ? summary.gdeltLinks === undefined
-                  ? " · Только RSS"
-                  : " · RSS и GDELT"
-                : "") +
+            : "cacheOnly" in query
+              ? " · Из кэша"
+              : "gdeltOnly" in query
+                ? " · GDELT"
+                : "rssOnly" in query
+                  ? summary.gdeltLinks === undefined
+                    ? " · Только RSS"
+                    : " · RSS и GDELT"
+                  : "") +
           "</li>"
         : '<li><a href="' +
           escape(query.url) +
@@ -711,6 +813,7 @@ export function renderReport(
             attributes(reportOriginAttributes(item)) +
             ">" +
             escape(sources[item.source] ?? item.source) +
+            (item.supplemental ? " · Дополняющий запуск" : "") +
             (item.page > 0 ? " · стр. " + item.page : "") +
             (query
               ? ' · <span data-grm-field="query">' + query + "</span>"
@@ -804,7 +907,7 @@ a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;bor
 <p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${report.mode === "internal" ? "Внутренний отчёт" : escape(report.mode)}</p>
 <p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · ${report.mode === "internal" ? "" : "Страниц на запрос " + options.pagesPerQuery + " · "}Регион ${escape(options.region || "—")}${report.mode === "internal" ? "" : " · Язык интерфейса " + escape(options.interfaceLang || "—") + " · Фильтр языка результатов " + escape(options.resultLanguageFilter || "—")}</p>
 <p>Разрешённые домены ${escape(options.allowedDomains.join(", ") || "—")} · Исключённые домены ${escape(options.excludedDomains.join(", ") || "—")}</p>
-<p>${report.mode === "internal" ? "" : `Страниц ${summary.pages} из ${summary.expectedPages} · `}Ссылок ${summary.links}${summary.savedLinks !== undefined ? ` · Из сохранённых отчётов ${summary.savedLinks}` : ""}${summary.rssLinks !== undefined ? ` · Из RSS ${summary.rssLinks}` : ""}${summary.gdeltLinks !== undefined ? ` · Из GDELT ${summary.gdeltLinks}` : ""}${summary.routedLinks !== undefined ? ` · Из других отчётов ${summary.routedLinks}` : ""} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
+<p>${report.mode === "internal" ? "" : `Страниц ${summary.pages} из ${summary.expectedPages} · `}Ссылок ${summary.links}${summary.savedLinks !== undefined ? ` · Из сохранённых отчётов ${summary.savedLinks}` : ""}${summary.rssLinks !== undefined ? ` · Из RSS ${summary.rssLinks}` : ""}${summary.gdeltLinks !== undefined ? ` · Из GDELT ${summary.gdeltLinks}` : ""}${summary.routedLinks !== undefined ? ` · Из других отчётов ${summary.routedLinks}` : ""}${summary.supplementalLinks !== undefined ? ` · Дополняющие запуски ${summary.supplementalLinks}` : ""} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
 ${warnings && "<h2>Диагностика</h2><ul>" + warnings + "</ul>"}
 ${answers && "<h2>Ответы Google AI</h2><ul>" + answers + "</ul>"}
 ${queryLinks && "<h2>Поисковые запросы</h2><ul>" + queryLinks + "</ul>"}

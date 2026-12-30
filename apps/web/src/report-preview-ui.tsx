@@ -48,7 +48,12 @@ type ReportArticle = {
   publishedAt?: string;
   detectedAt?: string;
   media?: { kind: string; country: string | null };
-  sources: { source: string; queryIndex: number; page: number }[];
+  sources: {
+    source: string;
+    queryIndex: number;
+    page: number;
+    supplemental?: true;
+  }[];
 };
 
 type Preview = {
@@ -83,6 +88,7 @@ type Preview = {
       rssLinks?: number;
       gdeltLinks?: number;
       routedLinks?: number;
+      supplementalLinks?: number;
       savedLinks?: number;
     };
     queries?: {
@@ -93,6 +99,7 @@ type Preview = {
       rssOnly?: boolean;
       gdeltOnly?: boolean;
       routedOnly?: boolean;
+      cacheOnly?: boolean;
     }[];
     importantKeywords?: string[];
     period?: string;
@@ -479,6 +486,9 @@ export function ReportPreview({
             : ""}
           {report.content.summary.routedLinks !== undefined
             ? ` · Из других отчётов ${report.content.summary.routedLinks}`
+            : ""}
+          {report.content.summary.supplementalLinks !== undefined
+            ? ` · Дополняющие запуски ${report.content.summary.supplementalLinks}`
             : ""}{" "}
           · Без конечного адреса {report.content.summary.unresolved}
         </p>
@@ -653,17 +663,21 @@ export function ReportPreview({
                           </label>
                           {query.rssOnly ||
                           query.gdeltOnly ||
-                          query.routedOnly ? (
+                          query.routedOnly ||
+                          query.cacheOnly ? (
                             <span>
                               {query.text}{" "}
                               <small className="muted">
                                 {query.routedOnly
                                   ? "· Перенос из отчётов"
-                                  : query.gdeltOnly
-                                    ? "· GDELT"
-                                    : science.summary?.gdeltLinks === undefined
-                                      ? "· Только RSS"
-                                      : "· RSS и GDELT"}
+                                  : query.cacheOnly
+                                    ? "· Из кэша"
+                                    : query.gdeltOnly
+                                      ? "· GDELT"
+                                      : science.summary?.gdeltLinks ===
+                                          undefined
+                                        ? "· Только RSS"
+                                        : "· RSS и GDELT"}
                               </small>
                             </span>
                           ) : report?.internal ? (
@@ -913,6 +927,7 @@ export function ReportPreview({
                         >
                           {sourceIndex > 0 && " / "}
                           {labels[row.source] ?? row.source}
+                          {row.supplemental && " · Дополняющий запуск"}
                           {row.page > 0 && " · стр. " + row.page}
                           {query && (
                             <>
