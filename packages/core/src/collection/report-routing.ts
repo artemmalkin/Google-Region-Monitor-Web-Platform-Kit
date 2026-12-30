@@ -4,6 +4,7 @@ import { gdeltCountry } from "../rss/countries";
 import { rssSettings } from "../rss/refresh";
 import { rssRetentionStart, rssSearchWindow } from "../rss/settings";
 import {
+  personalReportTypes,
   reportRendererVersion,
   reportRoutingSources,
   taskLock,
@@ -172,12 +173,14 @@ export async function routeNextReport(
         });
         for (const row of registered) media.set(row.domain, row);
       }
+      const fromPersonal = personalReportTypes.includes(source.taskType);
       const destinations = await tx.$queryRaw<
         { id: string; config: Prisma.JsonValue }[]
       >`
       SELECT p.id, r."configJson" AS config FROM "Profile" p
       JOIN "ProfileRevision" r ON r."profileId" = p.id AND r.revision = p."currentRevision"
-      WHERE p."isActive" AND p."deletedAt" IS NULL AND p.id <> ${source.profileId}
+      WHERE p."isActive" AND p."deletedAt" IS NULL
+        AND (${fromPersonal} OR p.id <> ${source.profileId})
     `;
       const byCountry = new Map<
         string,
@@ -186,7 +189,13 @@ export async function routeNextReport(
       for (const destination of destinations) {
         const config = routingProfile(destination.config);
         const region = gdeltCountry(config.region);
-        if (!region || region === country || !config.terms.length) continue;
+        const sameProfile = destination.id === source.profileId;
+        if (
+          !region ||
+          !config.terms.length ||
+          (!sameProfile && region === country)
+        )
+          continue;
         const targets = byCountry.get(region) ?? [];
         targets.push({
           id: destination.id,

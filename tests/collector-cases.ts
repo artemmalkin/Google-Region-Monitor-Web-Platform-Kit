@@ -3772,7 +3772,7 @@ export async function testCollector(
   );
 
   await t.test(
-    "foreign articles from global and personal searches update the destination report and cache without copying private queries",
+    "articles reach the correct global report across countries or within a personal search's profile without copying private queries",
     () => testCrossCountryRouting(db, root.email),
   );
 

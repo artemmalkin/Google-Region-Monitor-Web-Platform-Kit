@@ -126,7 +126,7 @@ const labels: Record<string, string> = {
   scrape: "Scrape",
   rss: "RSS",
   gdelt: "GDELT Web NGrams",
-  routed: "Из отчёта другой страны",
+  routed: "Из другого отчёта",
   saved: "Сохранённые отчёты",
 };
 
@@ -478,7 +478,7 @@ export function ReportPreview({
             ? ` · Из GDELT ${report.content.summary.gdeltLinks}`
             : ""}
           {report.content.summary.routedLinks !== undefined
-            ? ` · Из отчётов других стран ${report.content.summary.routedLinks}`
+            ? ` · Из других отчётов ${report.content.summary.routedLinks}`
             : ""}{" "}
           · Без конечного адреса {report.content.summary.unresolved}
         </p>
@@ -658,7 +658,7 @@ export function ReportPreview({
                               {query.text}{" "}
                               <small className="muted">
                                 {query.routedOnly
-                                  ? "· Перенос между странами"
+                                  ? "· Перенос из отчётов"
                                   : query.gdeltOnly
                                     ? "· GDELT"
                                     : science.summary?.gdeltLinks === undefined

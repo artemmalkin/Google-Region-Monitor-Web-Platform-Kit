@@ -91,7 +91,7 @@ const sources: Record<Source["source"], string> = {
   rss: "RSS",
   gdelt: "GDELT Web NGrams",
   saved: "Сохранённые отчёты",
-  routed: "Из отчёта другой страны",
+  routed: "Из другого отчёта",
 };
 
 const messages: Record<string, string> = {
@@ -668,7 +668,7 @@ export function renderReport(
         ? "<li>" +
           escape(query.text) +
           ("routedOnly" in query
-            ? " · Перенос между странами"
+            ? " · Перенос из отчётов"
             : "gdeltOnly" in query
               ? " · GDELT"
               : "rssOnly" in query
@@ -804,7 +804,7 @@ a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;bor
 <p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${report.mode === "internal" ? "Внутренний отчёт" : escape(report.mode)}</p>
 <p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · ${report.mode === "internal" ? "" : "Страниц на запрос " + options.pagesPerQuery + " · "}Регион ${escape(options.region || "—")}${report.mode === "internal" ? "" : " · Язык интерфейса " + escape(options.interfaceLang || "—") + " · Фильтр языка результатов " + escape(options.resultLanguageFilter || "—")}</p>
 <p>Разрешённые домены ${escape(options.allowedDomains.join(", ") || "—")} · Исключённые домены ${escape(options.excludedDomains.join(", ") || "—")}</p>
-<p>${report.mode === "internal" ? "" : `Страниц ${summary.pages} из ${summary.expectedPages} · `}Ссылок ${summary.links}${summary.savedLinks !== undefined ? ` · Из сохранённых отчётов ${summary.savedLinks}` : ""}${summary.rssLinks !== undefined ? ` · Из RSS ${summary.rssLinks}` : ""}${summary.gdeltLinks !== undefined ? ` · Из GDELT ${summary.gdeltLinks}` : ""}${summary.routedLinks !== undefined ? ` · Из отчётов других стран ${summary.routedLinks}` : ""} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
+<p>${report.mode === "internal" ? "" : `Страниц ${summary.pages} из ${summary.expectedPages} · `}Ссылок ${summary.links}${summary.savedLinks !== undefined ? ` · Из сохранённых отчётов ${summary.savedLinks}` : ""}${summary.rssLinks !== undefined ? ` · Из RSS ${summary.rssLinks}` : ""}${summary.gdeltLinks !== undefined ? ` · Из GDELT ${summary.gdeltLinks}` : ""}${summary.routedLinks !== undefined ? ` · Из других отчётов ${summary.routedLinks}` : ""} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
 ${warnings && "<h2>Диагностика</h2><ul>" + warnings + "</ul>"}
 ${answers && "<h2>Ответы Google AI</h2><ul>" + answers + "</ul>"}
 ${queryLinks && "<h2>Поисковые запросы</h2><ul>" + queryLinks + "</ul>"}

@@ -26,6 +26,7 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     name: "Routing origin fixture",
     region: "MY",
     queries: ["domestic"],
+    rssKeywords: ["tungsten"],
   };
   const [target, origin] = await Promise.all(
     [destination, originConfig].map((configJson) =>
@@ -49,6 +50,8 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
   const yesterday = new Date(+now - 86_400_000).toISOString().slice(0, 10);
   const domain = "routing-fixture.example.org";
   const url = "https://www." + domain + "/";
+  const localDomain = "same-profile-routing.example.org";
+  const localUrl = "https://www." + localDomain + "/";
   const previousTimezone = (
     await db.rssSettings.findUniqueOrThrow({ where: { id: "rss" } })
   ).timezone;
@@ -60,8 +63,11 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     where: { routingPending: true },
     data: { routingPending: false },
   });
-  await db.mediaDomain.create({
-    data: { domain, country: "BD", kind: "media" },
+  await db.mediaDomain.createMany({
+    data: [
+      { domain, country: "BD", kind: "media" },
+      { domain: localDomain, country: "MY", kind: "media" },
+    ],
   });
   const requestFor = (region: string, text: string, date = day) =>
     collectionRequest.parse({
@@ -180,7 +186,7 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
         .text,
       "ytterbium",
     );
-    assert.match(latest.html ?? "", /Из отчёта другой страны/);
+    assert.match(latest.html ?? "", /Из другого отчёта/);
     assert.ok(latest.gotoRevision > saved.gotoRevision);
 
     const redirect = "https://www.google.com/goto?url=routing-fixture-article";
@@ -313,8 +319,93 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
       "",
     );
     assert.equal(internal.summary.routedLinks, 1);
+
+    const shared = await save(origin, "MY", "11:35", day, {
+      title: "Domestic story already present",
+      url: localUrl + "already-present",
+    });
+    await save(
+      origin,
+      "MY",
+      "11:40",
+      day,
+      {
+        title: "Tungsten supply",
+        url: localUrl + "local-search",
+      },
+      "USER_REPORT",
+    );
+    assert.equal(await run(), true);
+    assert.equal(
+      await db.routedArticle.count({ where: { domain: localDomain } }),
+      0,
+    );
+    assert.equal(await run(), true);
+
+    const sharedAfter = await db.reportVersion.findUniqueOrThrow({
+      where: { id: shared.id },
+    });
+    assert.ok(isRenderedReport(sharedAfter.content));
+    assert.equal(sharedAfter.content.summary.links, 2);
+    assert.equal(sharedAfter.content.summary.routedLinks, 1);
+    const localArticle = sharedAfter.content.entries.find(
+      ({ url }) => url === localUrl + "local-search",
+    );
+    assert.ok(localArticle);
+    assert.equal(
+      sharedAfter.content.queries[localArticle.sources[0].queryIndex].text,
+      "tungsten",
+    );
+    assert.equal(localArticle.media?.country, "MY");
+    assert.ok(sharedAfter.gotoRevision > shared.gotoRevision);
+    assert.doesNotMatch(
+      JSON.stringify(sharedAfter.content),
+      new RegExp(personalTerms),
+    );
+
+    await save(
+      origin,
+      "MY",
+      "11:45",
+      day,
+      {
+        title: "Tungsten supply",
+        url: localUrl + "local-search",
+      },
+      "CUSTOM_QUERY",
+    );
+    await save(
+      origin,
+      "MY",
+      "11:50",
+      day,
+      {
+        title: "Unrelated story",
+        url: localUrl + "unrelated",
+      },
+      "USER_REPORT",
+    );
+    assert.equal(await run(), true);
+    assert.equal(await run(), true);
+    assert.equal(await run(), false);
+    const deduplicated = await db.reportVersion.findUniqueOrThrow({
+      where: { id: shared.id },
+    });
+    assert.deepEqual(deduplicated.content, sharedAfter.content);
+    const localCache = await collectRoutedArticles(
+      db,
+      requestFor("MY", "domestic"),
+      now,
+      originConfig,
+    );
+    assert.deepEqual(
+      localCache.map(({ url }) => url),
+      [localUrl + "local-search"],
+    );
   } finally {
-    await db.mediaDomain.delete({ where: { domain } });
+    await db.mediaDomain.deleteMany({
+      where: { domain: { in: [domain, localDomain] } },
+    });
     await db.rssSettings.update({
       where: { id: "rss" },
       data: { timezone: previousTimezone },
