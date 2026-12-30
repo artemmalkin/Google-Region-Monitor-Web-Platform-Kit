@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { load } from "cheerio";
@@ -22,10 +21,10 @@ import { fetchFeed, type FeedRequest } from "./network";
 import { rssSettings } from "./refresh";
 import { rssRetentionStart } from "./settings";
 
-export const gdeltMonitorId = "web-ngrams";
-const lag = 10 * gdeltMinuteMs;
-const initialLookback = 25 * gdeltMinuteMs;
-const timeoutMs = 4 * gdeltMinuteMs;
+import { claimGdeltFile, finishGdeltFile, gdeltMonitorId } from "./gdelt-queue";
+
+export { gdeltMonitorId } from "./gdelt-queue";
+
 type Download = (url: string, signal: AbortSignal) => Promise<Response>;
 
 const download: Download = (url, signal) =>
@@ -162,33 +161,12 @@ export async function refreshGdelt(
       .map(({ country }) => gdeltCountry(country)),
   );
   if (!countries.size) return;
-  const latest = new Date(
-    Math.floor((+now - lag) / gdeltMinuteMs) * gdeltMinuteMs,
-  );
-  const earliest = new Date(
-    Math.floor((+now - initialLookback) / gdeltMinuteMs) * gdeltMinuteMs,
-  );
-  const lease = randomUUID();
-  await db.gdeltMonitor.upsert({
-    where: { id: gdeltMonitorId },
-    create: { id: gdeltMonitorId, nextMinute: earliest },
-    update: {},
-  });
-  const [job] = await db.$queryRaw<{ minute: Date }[]>`
-    UPDATE "GdeltMonitor" SET lease = ${lease}::uuid, "startedAt" = ${now},
-      "nextAt" = ${new Date(+now + timeoutMs + gdeltMinuteMs)},
-      "nextMinute" = greatest("nextMinute", ${cutoff})
-    WHERE id = ${gdeltMonitorId} AND "nextMinute" <= ${latest} AND "nextAt" <= ${now}
-    RETURNING "nextMinute" AS minute
-  `;
-  if (!job) return;
-  const where = { id: gdeltMonitorId, lease };
+  const job = await claimGdeltFile(db, now, cutoff);
+  if (!job) return false;
+  const { lease } = job;
   const cancellation = new AbortController();
-  const deadline = AbortSignal.any([
-    signal,
-    cancellation.signal,
-    AbortSignal.timeout(timeoutMs),
-  ]);
+  const timeout = AbortSignal.timeout(job.timeoutMs);
+  const deadline = AbortSignal.any([signal, cancellation.signal, timeout]);
   let lastMatches = 0;
   let lastDomains = 0;
   try {
@@ -196,20 +174,31 @@ export async function refreshGdelt(
     if (response.status === 404) {
       // GDELT publishes in bursts. Many minute timestamps have no file.
       await response.body?.cancel();
-      await db.gdeltMonitor.updateMany({
-        where,
-        data: {
-          lease: null,
-          nextAt: now,
-          nextMinute: new Date(+job.minute + gdeltMinuteMs),
-          lastError: null,
-          missingFiles: { increment: 1 },
-        },
-      });
-      return;
+      await finishGdeltFile(db, job, { kind: "missing" }, new Date());
+      return true;
     }
     if (!response.ok || !response.body) {
       await response.body?.cancel();
+      if (response.status === 429 || response.status === 503) {
+        const retryAfter = response.headers.get("retry-after") ?? "";
+        const delay = /^\d+$/.test(retryAfter)
+          ? Number(retryAfter) * 1000
+          : Date.parse(retryAfter) - Date.now();
+        const pauseUntil = new Date(
+          Date.now() +
+            Math.min(
+              60 * gdeltMinuteMs,
+              Math.max(gdeltMinuteMs, Number.isFinite(delay) ? delay : 0),
+            ),
+        );
+        await finishGdeltFile(
+          db,
+          job,
+          { kind: "error", error: "HTTP_" + response.status, pauseUntil },
+          new Date(),
+        );
+        return true;
+      }
       throw new GdeltError("HTTP_" + response.status);
     }
     const [profiles, sources] = await Promise.all([
@@ -224,25 +213,37 @@ export async function refreshGdelt(
     ]);
     const known = new Map(sources.map((source) => [source.domain, source]));
     const hits: GdeltHit[] = [];
-    let metadataLimit = 36;
+    let metadataLimit = job.retry ? 0 : 36;
+    let metadataDeadline: AbortSignal | undefined;
     const body = Readable.fromWeb(
       response.body as import("node:stream/web").ReadableStream<Uint8Array>,
     );
     async function flush() {
       if (!hits.length) return;
       deadline.throwIfAborted();
+      if (metadataLimit > 0)
+        metadataDeadline ??= AbortSignal.any([
+          deadline,
+          AbortSignal.timeout(12_000),
+        ]);
       for (
         let start = 0;
-        start < hits.length && metadataLimit > 0;
+        start < hits.length &&
+        metadataLimit > 0 &&
+        metadataDeadline &&
+        !metadataDeadline.aborted;
         start += 4
       ) {
+        const metadataSignal = metadataDeadline;
         const batch = hits.slice(start, start + Math.min(metadataLimit, 4));
         metadataLimit -= batch.length;
         hits.splice(
           start,
           batch.length,
           ...(await Promise.all(
-            batch.map((article) => enrich(article, pageRequest, deadline)),
+            batch.map((article) =>
+              enrich(article, pageRequest, metadataSignal),
+            ),
           )),
         );
       }
@@ -287,30 +288,23 @@ export async function refreshGdelt(
       },
     );
     await flush();
-    await db.gdeltMonitor.updateMany({
-      where,
-      data: {
-        lease: null,
-        nextAt: now,
-        nextMinute: new Date(+job.minute + gdeltMinuteMs),
-        processedAt: new Date(),
-        lastError: null,
-        files: { increment: 1 },
-        lastMatches,
-        lastDomains,
-      },
-    });
+    await finishGdeltFile(
+      db,
+      job,
+      { kind: "success", matches: lastMatches, domains: lastDomains },
+      new Date(),
+    );
   } catch (failure) {
-    await db.gdeltMonitor.updateMany({
-      where,
-      data: {
-        lease: null,
-        nextAt: new Date(+now + gdeltMinuteMs),
-        lastError:
-          failure instanceof GdeltError ? failure.message : "READ_FAILED",
-      },
-    });
+    const error = timeout.aborted
+      ? "FILE_TIMEOUT"
+      : signal.aborted
+        ? "WORKER_INTERRUPTED"
+        : failure instanceof GdeltError
+          ? failure.message
+          : "READ_FAILED";
+    await finishGdeltFile(db, job, { kind: "error", error }, new Date());
   } finally {
     cancellation.abort();
   }
+  return true;
 }

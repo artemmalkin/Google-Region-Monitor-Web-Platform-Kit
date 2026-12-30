@@ -324,14 +324,19 @@ type RssActivity = {
   gdelt: {
     enabled: boolean;
     articles: number;
+    deferred: number;
     progress: {
       files: number;
       missingFiles: number;
       lastMatches: number;
       lastDomains: number;
       nextMinute: string;
+      currentMinute: string | null;
       processedAt: string | null;
+      lastFileMinute: string | null;
+      lastFailedMinute: string | null;
       lastError: string | null;
+      backlogMinutes: number;
       processing: boolean;
     } | null;
   };
@@ -347,6 +352,15 @@ type RssActivity = {
   }[];
 };
 
+const gdeltErrors: Record<string, string> = {
+  FILE_TIMEOUT: "Истекло время обработки файла",
+  DOWNLOAD_INTERRUPTED: "Чтение файла прервано",
+  WORKER_INTERRUPTED: "Попытка прервана обработчиком",
+  FILE_TOO_LARGE: "Превышен размер файла",
+  INVALID_NGRAM: "Файл не прошёл проверку формата",
+  READ_FAILED: "Ошибка чтения или разбора файла",
+};
+
 export function RssActivityContents() {
   const snapshot = useSnapshot<RssActivity>("admin/rss/status", 10_000);
   const data = snapshot?.data;
@@ -356,6 +370,7 @@ export function RssActivityContents() {
     ) : (
       <p role="status">Загружаем состояние RSS…</p>
     );
+  const { progress, deferred } = data.gdelt;
   return (
     <div className="stack compact">
       <ErrorNotice>{snapshot.error}</ErrorNotice>
@@ -382,11 +397,39 @@ export function RssActivityContents() {
             ["Статей в кэше GDELT", data.gdelt.articles],
             ["Обработано файлов", data.gdelt.progress?.files ?? 0],
             ["Минут без файла", data.gdelt.progress?.missingFiles ?? 0],
-            ["Минута в очереди", systemDate(data.gdelt.progress?.nextMinute)],
             [
-              "Последний успешно разобранный файл",
-              systemDate(data.gdelt.progress?.processedAt),
+              "Следующая минута в основной очереди",
+              systemDate(progress?.nextMinute),
             ],
+            [
+              "Отставание основной очереди",
+              progress && `${progress.backlogMinutes} мин.`,
+            ],
+            ["Отложено для повторной попытки", deferred],
+            [
+              "Сейчас разбирается файл за",
+              systemDate(progress?.processing ? progress.currentMinute : null),
+            ],
+            [
+              "Минута последнего разобранного файла",
+              systemDate(progress?.lastFileMinute),
+            ],
+            [
+              "Когда завершился последний разбор",
+              systemDate(progress?.processedAt),
+            ],
+            ...(progress?.lastError
+              ? [
+                  [
+                    "Последняя ошибка",
+                    gdeltErrors[progress.lastError] ?? progress.lastError,
+                  ] as [string, string],
+                  [
+                    "Минута файла с ошибкой",
+                    systemDate(progress.lastFailedMinute),
+                  ] as [string, string],
+                ]
+              : []),
             [
               "Совпадений в последнем файле",
               data.gdelt.progress?.lastMatches ?? 0,
@@ -397,9 +440,7 @@ export function RssActivityContents() {
             ],
             [
               "Состояние",
-              data.gdelt.progress?.processing
-                ? "Обработка файла"
-                : (data.gdelt.progress?.lastError ?? "Ожидание"),
+              progress?.processing ? "Обработка файла" : "Ожидание",
             ],
           ]}
         />

@@ -2,7 +2,8 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { publicLink } from "../collection/links";
 import { rssCountries } from "./countries";
 import { rssSettings } from "./refresh";
-import { gdeltMonitorId } from "./gdelt";
+import { gdeltLagMs, gdeltMonitorId } from "./gdelt-queue";
+import { gdeltMinuteMs } from "./gdelt-stream";
 
 export async function rssActivity(db: PrismaClient) {
   const [settings, countries] = await Promise.all([
@@ -29,7 +30,7 @@ export async function rssActivity(db: PrismaClient) {
     WHERE d.kind = 'media' AND d.country IS NOT NULL
     GROUP BY 1
   `;
-  const [articles, latest, recent, gdeltArticles, gdeltMonitor] =
+  const [articles, latest, recent, gdeltArticles, gdeltMonitor, gdeltDeferred] =
     await Promise.all([
       db.rssArticle.count(),
       db.rssFeed.aggregate({ _max: { successAt: true } }),
@@ -64,13 +65,17 @@ export async function rssActivity(db: PrismaClient) {
           lastMatches: true,
           lastDomains: true,
           nextMinute: true,
+          currentMinute: true,
           startedAt: true,
           processedAt: true,
+          lastFileMinute: true,
+          lastFailedMinute: true,
           nextAt: true,
           lastError: true,
           lease: true,
         },
       }),
+      db.gdeltRetryFile.count(),
     ]);
   const now = Date.now();
   return {
@@ -80,10 +85,17 @@ export async function rssActivity(db: PrismaClient) {
     gdelt: {
       enabled: settings.gdeltEnabled,
       articles: gdeltArticles,
+      deferred: gdeltDeferred,
       progress: gdeltMonitor && {
         ...gdeltMonitor,
         lease: undefined,
         processing: Boolean(gdeltMonitor.lease && +gdeltMonitor.nextAt > now),
+        backlogMinutes: Math.max(
+          0,
+          Math.floor(
+            (now - gdeltLagMs - +gdeltMonitor.nextMinute) / gdeltMinuteMs,
+          ),
+        ),
       },
     },
     latestSuccess: latest._max.successAt,

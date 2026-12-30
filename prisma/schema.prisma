@@ -850,13 +850,25 @@ model RoutedArticle {
 model GdeltMonitor {
   id              String    @id
   nextMinute      DateTime  @db.Timestamptz(3)
+  currentMinute   DateTime? @db.Timestamptz(3)
   nextAt          DateTime  @default(now()) @db.Timestamptz(3)
   lease           String?   @db.Uuid
   startedAt       DateTime? @db.Timestamptz(3)
   processedAt     DateTime? @db.Timestamptz(3)
+  lastFileMinute  DateTime? @db.Timestamptz(3)
+  lastFailedMinute DateTime? @db.Timestamptz(3)
   lastError       String?
   files           Int       @default(0)
   missingFiles    Int       @default(0)
   lastMatches     Int       @default(0)
   lastDomains     Int       @default(0)
+}
+
+model GdeltRetryFile {
+  minute   DateTime @id @db.Timestamptz(3)
+  attempts Int      @default(1)
+  nextAt   DateTime @db.Timestamptz(3)
+  error    String
+
+  @@index([nextAt, minute])
 }

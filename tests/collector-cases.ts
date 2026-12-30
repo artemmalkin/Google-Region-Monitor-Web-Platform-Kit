@@ -1,4 +1,8 @@
 import { refreshRss } from "../packages/core/src/rss/refresh";
+import {
+  claimGdeltFile,
+  finishGdeltFile,
+} from "../packages/core/src/rss/gdelt-queue";
 import { testCrossCountryRouting } from "./report-routing-cases";
 import { refreshGdelt, gdeltMonitorId } from "../packages/core/src/rss/gdelt";
 import { gdeltFile } from "../packages/core/src/rss/gdelt-stream";
@@ -3670,6 +3674,99 @@ export async function testCollector(
           gdeltEnabled: previous.gdeltEnabled,
         });
         await request("profiles/" + profile.id, "DELETE", cookie);
+      }
+    },
+  );
+
+  await t.test(
+    "GDELT defers an interrupted minute without blocking newer files and retries it later",
+    async () => {
+      const step = 60_000;
+      const now = new Date(Math.floor(Date.now() / step) * step);
+      const cutoff = new Date(+now - 86_400_000);
+      const minute = new Date(+now - 12 * step);
+      await db.gdeltMonitor.create({
+        data: { id: gdeltMonitorId, nextMinute: minute, nextAt: now },
+      });
+      const read = () =>
+        db.gdeltMonitor.findUniqueOrThrow({ where: { id: gdeltMonitorId } });
+      const at = (delta: number) => new Date(+now + delta * step);
+      try {
+        const blocked = await claimGdeltFile(db, now, cutoff);
+        assert.ok(blocked);
+        assert.deepEqual(blocked.minute, minute);
+        await finishGdeltFile(
+          db,
+          blocked,
+          { kind: "error", error: "FILE_TIMEOUT" },
+          now,
+        );
+        const deferred = await db.gdeltRetryFile.findUniqueOrThrow({
+          where: { minute },
+        });
+        assert.deepEqual(deferred.nextAt, at(5));
+        assert.deepEqual((await read()).nextMinute, at(-11));
+
+        const newer = await claimGdeltFile(db, now, cutoff);
+        assert.ok(newer);
+        assert.deepEqual(newer.minute, at(-11));
+        await finishGdeltFile(
+          db,
+          newer,
+          { kind: "success", matches: 3, domains: 0 },
+          now,
+        );
+        const state = await read();
+        assert.deepEqual(state.lastFileMinute, at(-11));
+        assert.deepEqual(state.processedAt, now);
+        assert.deepEqual(state.lastFailedMinute, minute);
+        const status = await (
+          await request("admin/rss/status", "GET", cookie)
+        ).json();
+        assert.equal(status.gdelt.deferred, 1);
+        assert.equal(status.gdelt.progress.lastError, "FILE_TIMEOUT");
+
+        const abandoned = await claimGdeltFile(db, now, cutoff);
+        assert.ok(abandoned);
+        const next = await claimGdeltFile(db, at(5), cutoff);
+        assert.ok(next);
+        assert.deepEqual(next.minute, at(-9));
+        assert.equal(
+          (
+            await db.gdeltRetryFile.findUniqueOrThrow({
+              where: { minute: abandoned.minute },
+            })
+          ).error,
+          "WORKER_INTERRUPTED",
+        );
+        await finishGdeltFile(
+          db,
+          abandoned,
+          { kind: "success", matches: 99, domains: 0 },
+          at(5),
+        );
+        assert.equal((await read()).files, 1);
+        await finishGdeltFile(db, next, { kind: "missing" }, at(5));
+        for (let offset = -8; offset <= -5; offset++) {
+          const current = await claimGdeltFile(db, at(5), cutoff);
+          assert.ok(current);
+          assert.deepEqual(current.minute, at(offset));
+          await finishGdeltFile(db, current, { kind: "missing" }, at(5));
+        }
+        const retry = await claimGdeltFile(db, at(5), cutoff);
+        assert.ok(retry?.retry);
+        assert.deepEqual(retry.minute, minute);
+        await finishGdeltFile(
+          db,
+          retry,
+          { kind: "success", matches: 2, domains: 0 },
+          at(5),
+        );
+        assert.deepEqual((await read()).nextMinute, at(-4));
+        assert.equal(await db.gdeltRetryFile.count(), 1);
+      } finally {
+        await db.gdeltRetryFile.deleteMany();
+        await db.gdeltMonitor.deleteMany({ where: { id: gdeltMonitorId } });
       }
     },
   );
