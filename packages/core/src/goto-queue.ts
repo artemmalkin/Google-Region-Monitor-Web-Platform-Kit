@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Prisma, type PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient, type TaskType } from "@prisma/client";
 import { directLink, gotoKey, gotoLink } from "./collection/links";
 import {
   applyGotoDestinations,
@@ -8,7 +8,7 @@ import {
 } from "./collection/report";
 import { gotoLock, readGotoPolicy, type GotoPolicy } from "./goto-policy";
 import { dayCutoff } from "./report-retention";
-import { reportRendererVersion } from "./tasks";
+import { reportRendererVersion, reportRoutingSources } from "./tasks";
 
 const leaseMs = 30_000;
 
@@ -109,12 +109,13 @@ async function synchronizeReportGoto(
           gotoIndexed: boolean;
           gotoRevision: number;
           gotoWatchedUntil: Date | null;
-          global: boolean;
+          taskType: TaskType;
         }[]
       >`
       SELECT content, "rendererVersion", "gotoIndexed", "gotoRevision", "gotoWatchedUntil",
-        EXISTS (SELECT 1 FROM "Task" t WHERE t.id = v."taskId" AND t.type IN ('PROFILE_REPORT', 'SCHEDULED_REPORT')) AS global
-      FROM "ReportVersion" v WHERE id = ${report.id}::uuid FOR UPDATE
+        t.type AS "taskType"
+      FROM "ReportVersion" v JOIN "Task" t ON t.id = v."taskId"
+      WHERE v.id = ${report.id}::uuid FOR UPDATE OF v
     `;
       if (!current) return report.gotoRevision;
       if (!isRenderedReport(current.content)) {
@@ -165,7 +166,8 @@ async function synchronizeReportGoto(
       if (targets.size || current.rendererVersion === "html-v1") {
         const content = applyGotoDestinations(current.content, targets);
         update.gotoRevision = { increment: 1 };
-        if (targets.size && current.global) update.routingPending = true;
+        if (targets.size && reportRoutingSources.includes(current.taskType))
+          update.routingPending = true;
         update.content = content as Prisma.InputJsonObject;
         update.summary = content.summary;
         if (current.rendererVersion) {

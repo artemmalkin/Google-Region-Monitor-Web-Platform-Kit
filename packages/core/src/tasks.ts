@@ -34,6 +34,12 @@ export const personalReportTypes: TaskType[] = [
   "USER_REPORT",
   "INTERNAL_REPORT",
 ];
+export const reportRoutingSources: readonly TaskType[] = [
+  "PROFILE_REPORT",
+  "SCHEDULED_REPORT",
+  "CUSTOM_QUERY",
+  "USER_REPORT",
+];
 export const reportRendererVersion = "html-v4";
 
 type Request = (
@@ -386,7 +392,7 @@ async function saveVersion(
       version: report.nextVersion - 1,
       generatedAt: now,
       routingPending:
-        outcome.kind !== "failure" && !personalReportTypes.includes(task.type),
+        outcome.kind !== "failure" && reportRoutingSources.includes(task.type),
       mediaEnabled,
       mediaDueAt: mediaEnabled ? now : null,
       status:

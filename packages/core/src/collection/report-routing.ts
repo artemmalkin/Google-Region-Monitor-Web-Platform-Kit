@@ -1,9 +1,13 @@
-import { Prisma, type PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient, type TaskType } from "@prisma/client";
 import { mediaAddress } from "../media-regionality";
 import { gdeltCountry } from "../rss/countries";
 import { rssSettings } from "../rss/refresh";
 import { rssRetentionStart, rssSearchWindow } from "../rss/settings";
-import { reportRendererVersion, taskLock } from "../tasks";
+import {
+  reportRendererVersion,
+  reportRoutingSources,
+  taskLock,
+} from "../tasks";
 import { containsSecret, gotoKey, publicLink } from "./links";
 import {
   appendRoutedArticles,
@@ -105,15 +109,15 @@ export async function routeNextReport(
           content: Prisma.JsonValue;
           generatedAt: Date;
           taskId: string;
+          taskType: TaskType;
           profileId: string;
           profileConfig: Prisma.JsonValue;
         }[]
       >`
-      SELECT v.content, v."generatedAt", v."taskId", t."profileId", r."configJson" AS "profileConfig"
+      SELECT v.content, v."generatedAt", v."taskId", t.type AS "taskType", t."profileId", r."configJson" AS "profileConfig"
       FROM "ReportVersion" v JOIN "Task" t ON t.id = v."taskId"
       JOIN "ProfileRevision" r ON r."profileId" = t."profileId" AND r.revision = t."profileRevision"
       WHERE v.id = ${due.id}::uuid AND v."routingPending"
-        AND t.type IN ('PROFILE_REPORT', 'SCHEDULED_REPORT')
       FOR UPDATE OF v
     `;
       if (!source) return;
@@ -121,7 +125,11 @@ export async function routeNextReport(
         where: { id: due.id },
         data: { routingPending: false },
       });
-      if (!isRenderedReport(source.content)) return;
+      if (
+        !reportRoutingSources.includes(source.taskType) ||
+        !isRenderedReport(source.content)
+      )
+        return;
       const origin = routingProfile(source.profileConfig);
       const country = gdeltCountry(
         source.content.options.region?.trim().toUpperCase() || origin.region,

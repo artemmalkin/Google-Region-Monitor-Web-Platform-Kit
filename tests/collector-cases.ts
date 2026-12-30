@@ -3772,7 +3772,7 @@ export async function testCollector(
   );
 
   await t.test(
-    "foreign articles update the current global report within its period and feed the shared cache",
+    "foreign articles from global and personal searches update the destination report and cache without copying private queries",
     () => testCrossCountryRouting(db, root.email),
   );
 

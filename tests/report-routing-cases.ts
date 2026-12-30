@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import type { PrismaClient, TaskType } from "@prisma/client";
 import { collectionRequest } from "../packages/core/src/collection/plan";
 import {
   compileReport,
@@ -14,6 +14,7 @@ import { updateReportGoto } from "../packages/core/src/goto-queue";
 import { finishTask, startTask } from "../packages/core/src/tasks";
 
 export async function testCrossCountryRouting(db: PrismaClient, email: string) {
+  const personalTerms = "private-search-terms-fixture";
   const destination = {
     name: "Routing destination fixture",
     region: "BD",
@@ -76,15 +77,18 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     at: string,
     date = day,
     article?: { title: string; url: string | null; redirect?: string },
+    type: TaskType = "PROFILE_REPORT",
   ) {
-    const config = requestFor(
-      region,
-      region === "BD" ? "zirconium" : "domestic",
-      date,
-    );
+    const text =
+      type === "USER_REPORT" || type === "CUSTOM_QUERY"
+        ? personalTerms
+        : region === "BD"
+          ? "zirconium"
+          : "domestic";
+    const config = requestFor(region, text, date);
     const task = await db.task.create({
       data: {
-        type: "PROFILE_REPORT",
+        type,
         initiatedById: user.id,
         profileId: profile.id,
         profileRevision: 1,
@@ -100,7 +104,7 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
       queryIndex: 0,
       firstPage: 1,
       lastPage: 1,
-      url: "https://www.google.com/search?q=fixture",
+      url: "https://www.google.com/search?" + new URLSearchParams({ q: text }),
       withAi: false,
     };
     const result = article && {
@@ -180,11 +184,18 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     assert.ok(latest.gotoRevision > saved.gotoRevision);
 
     const redirect = "https://www.google.com/goto?url=routing-fixture-article";
-    const wrapped = await save(origin, "MY", "10:30", day, {
-      title: "Zirconium bulletin",
-      url: null,
-      redirect,
-    });
+    const wrapped = await save(
+      origin,
+      "MY",
+      "10:30",
+      day,
+      {
+        title: "Zirconium bulletin",
+        url: null,
+        redirect,
+      },
+      "CUSTOM_QUERY",
+    );
     await run();
     await updateReportGoto(db, wrapped, true, now);
     await db.gotoResolution.updateMany({
@@ -202,11 +213,65 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     assert.ok(isRenderedReport(updated.content));
     assert.equal(updated.content.summary.routedLinks, 2);
 
-    const closed = await save(target, "BD", "11:00", yesterday);
-    await save(origin, "MY", "11:30", day, {
-      title: "Neodymium news",
-      url: url + "out-of-period",
+    const userReport = await save(
+      origin,
+      "MY",
+      "10:45",
+      day,
+      {
+        title: "Ytterbium field note",
+        url: url + "personal",
+      },
+      "USER_REPORT",
+    );
+    assert.ok(isRenderedReport(userReport.content));
+    assert.equal(userReport.content.queries[0].text, personalTerms);
+    assert.equal(await run(), true);
+    const publicReport = await db.reportVersion.findUniqueOrThrow({
+      where: { id: saved.id },
     });
+    assert.ok(isRenderedReport(publicReport.content));
+    assert.equal(publicReport.content.summary.routedLinks, 3);
+    const publicArticle = publicReport.content.entries.find(
+      (entry) => entry.url === url + "personal",
+    );
+    assert.equal(publicArticle?.title, "Ytterbium field note");
+    assert.equal(
+      publicReport.content.queries[publicArticle.sources[0].queryIndex].text,
+      "ytterbium",
+    );
+    assert.ok(
+      publicReport.content.entries.some(
+        (entry) => entry.url === url + "resolved",
+      ),
+    );
+    assert.doesNotMatch(
+      JSON.stringify(publicReport.content),
+      new RegExp(personalTerms),
+    );
+    assert.doesNotMatch(publicReport.html ?? "", new RegExp(personalTerms));
+    for (const privateReport of [wrapped, userReport]) {
+      const ownerReport = await db.report.findUniqueOrThrow({
+        where: { id: privateReport.reportId },
+      });
+      assert.equal(ownerReport.key, "query:" + privateReport.taskId);
+      assert.ok(
+        !JSON.stringify(publicReport.content).includes(privateReport.taskId),
+      );
+    }
+
+    const closed = await save(target, "BD", "11:00", yesterday);
+    await save(
+      origin,
+      "MY",
+      "11:30",
+      day,
+      {
+        title: "Neodymium news",
+        url: url + "out-of-period",
+      },
+      "USER_REPORT",
+    );
     await run();
     await run();
     const closedAfter = await db.reportVersion.findUniqueOrThrow({
@@ -221,7 +286,11 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     );
     assert.deepEqual(
       new Set(fresh.map(({ url }) => url)),
-      new Set(["late", "resolved", "out-of-period"].map((path) => url + path)),
+      new Set(
+        ["late", "resolved", "personal", "out-of-period"].map(
+          (path) => url + path,
+        ),
+      ),
     );
     const personal = await collectRoutedArticles(
       db,
