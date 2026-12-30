@@ -33,7 +33,7 @@ type Collected = {
   errorCode: string | null;
 };
 type Source = {
-  source: Operation["source"] | "rss" | "gdelt" | "saved";
+  source: Operation["source"] | "rss" | "gdelt" | "saved" | "routed";
   queryIndex: number;
   page: number;
 };
@@ -63,11 +63,25 @@ type DebugLink = Source & {
   redirectUrl?: string;
   filterReason: FilterReason | null;
 };
-type Compilation = Omit<
-  ReturnType<typeof compileReport>["content"],
-  "debugLinks"
+type CompiledContent = ReturnType<typeof compileReport>["content"];
+export type Compilation = Omit<
+  CompiledContent,
+  "debugLinks" | "queries" | "summary"
 > & {
   debugLinks?: DebugLink[];
+  queries: (
+    | CompiledContent["queries"][number]
+    | { text: string; groupId: null; routedOnly: true }
+  )[];
+  summary: CompiledContent["summary"] & { routedLinks?: number };
+};
+export type RoutedReportItem = {
+  title: string;
+  snippet: string;
+  url: string;
+  detectedAt: Date;
+  country: string;
+  matches: string[];
 };
 const sources: Record<Source["source"], string> = {
   web: "Google Search API · Web",
@@ -77,6 +91,7 @@ const sources: Record<Source["source"], string> = {
   rss: "RSS",
   gdelt: "GDELT Web NGrams",
   saved: "Сохранённые отчёты",
+  routed: "Из отчёта другой страны",
 };
 
 const messages: Record<string, string> = {
@@ -119,7 +134,7 @@ function matches(host: string, rules: string[]) {
   return rules.some((rule) => host === rule || host.endsWith("." + rule));
 }
 
-function domainFilter(config: DomainLists) {
+export function domainFilter(config: DomainLists) {
   const exclude = config.excludedDomains.map(domainRule).filter(Boolean);
   const allow = config.allowedDomains.map(domainRule).filter(Boolean);
   const requiresAllowedDomain = config.allowedDomains.some((value) =>
@@ -426,6 +441,90 @@ export function compileReport(
   return { summary, content };
 }
 
+export function appendRoutedArticles(
+  report: Compilation,
+  articles: RoutedReportItem[],
+  secret = "",
+): Compilation {
+  if (!articles.length) return report;
+  const filter = domainFilter(report.options);
+  const entries = new Map<string, Entry>();
+  report.entries.forEach((entry, index) => {
+    addEntry(entries, { ...entry, sources: [...entry.sources] }, String(index));
+  });
+  const queries = [...report.queries];
+  const byQuery = new Map(
+    queries.map(({ text }, index) => [text.trim(), index]),
+  );
+  const debugLinks = report.debugLinks && [...report.debugLinks];
+  let changed = false;
+  for (const article of articles) {
+    const url = containsSecret(article.url, secret)
+      ? null
+      : publicLink(article.url);
+    if (!url || filter(url.hostname.replace(/\.$/, ""))) continue;
+    const previous = entries.get(url.href);
+    const origins: Source[] = [];
+    for (const term of article.matches) {
+      const text = secret ? term.replaceAll(secret, "[скрыто]") : term;
+      let index = byQuery.get(text.trim());
+      if (index === undefined) {
+        index = queries.length;
+        byQuery.set(text.trim(), index);
+        queries.push({ text, groupId: null, routedOnly: true });
+      }
+      if (
+        previous?.sources.some(
+          ({ source, queryIndex }) =>
+            source === "routed" && queryIndex === index,
+        )
+      )
+        continue;
+      const origin: Source = { source: "routed", queryIndex: index, page: 0 };
+      origins.push(origin);
+      debugLinks?.push({
+        ...origin,
+        url: url.href,
+        title: article.title,
+        filterReason: null,
+      });
+    }
+    if (!origins.length) continue;
+    changed = true;
+    addEntry(
+      entries,
+      {
+        url: url.href,
+        display: url.hostname,
+        title: article.title,
+        snippet: article.snippet,
+        detectedAt: article.detectedAt.toISOString(),
+        media: { country: article.country, kind: "media" },
+        sources: origins,
+      },
+      url.href,
+    );
+  }
+  if (!changed) return report;
+  const rows = [...entries.values()];
+  return {
+    ...report,
+    queries,
+    ...(debugLinks && { debugLinks }),
+    entries: rankReportEntries(rows, report.importantKeywords, {
+      ...report.options,
+      resultLangs: report.options.resultLanguageFilter,
+    }),
+    summary: {
+      ...report.summary,
+      links: rows.length,
+      routedLinks: rows.filter(({ sources }) =>
+        sources.some(({ source }) => source === "routed"),
+      ).length,
+    },
+  };
+}
+
 export function applyGotoDestinations(
   report: Compilation,
   targets: Map<string, string>,
@@ -481,6 +580,11 @@ export function applyGotoDestinations(
       ...(report.summary.gdeltLinks !== undefined && {
         gdeltLinks: entries.filter((entry) =>
           entry.sources.some(({ source }) => source === "gdelt"),
+        ).length,
+      }),
+      ...(report.summary.routedLinks !== undefined && {
+        routedLinks: entries.filter(({ sources }) =>
+          sources.some(({ source }) => source === "routed"),
         ).length,
       }),
       ...(report.mode === "internal" && {
@@ -563,13 +667,15 @@ export function renderReport(
       !("url" in query) || report.mode === "internal"
         ? "<li>" +
           escape(query.text) +
-          ("gdeltOnly" in query
-            ? " · GDELT"
-            : "rssOnly" in query
-              ? summary.gdeltLinks === undefined
-                ? " · Только RSS"
-                : " · RSS и GDELT"
-              : "") +
+          ("routedOnly" in query
+            ? " · Перенос между странами"
+            : "gdeltOnly" in query
+              ? " · GDELT"
+              : "rssOnly" in query
+                ? summary.gdeltLinks === undefined
+                  ? " · Только RSS"
+                  : " · RSS и GDELT"
+                : "") +
           "</li>"
         : '<li><a href="' +
           escape(query.url) +
@@ -632,7 +738,7 @@ export function renderReport(
         (publishedAt
           ? `<p>Публикация · <time data-grm-field="published-at" datetime="${publishedAt}">${publishedAt}</time></p>`
           : detectedAt
-            ? `<p>Обнаружено GDELT · <time data-grm-field="detected-at" datetime="${detectedAt}">${detectedAt}</time></p>`
+            ? `<p>${entry.sources.some(({ source }) => source === "gdelt") ? "Обнаружено GDELT" : "Обнаружено"} · <time data-grm-field="detected-at" datetime="${detectedAt}">${detectedAt}</time></p>`
             : "") +
         (entry.snippet
           ? '<p class="report-article-snippet"' +
@@ -698,7 +804,7 @@ a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;bor
 <p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${report.mode === "internal" ? "Внутренний отчёт" : escape(report.mode)}</p>
 <p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · ${report.mode === "internal" ? "" : "Страниц на запрос " + options.pagesPerQuery + " · "}Регион ${escape(options.region || "—")}${report.mode === "internal" ? "" : " · Язык интерфейса " + escape(options.interfaceLang || "—") + " · Фильтр языка результатов " + escape(options.resultLanguageFilter || "—")}</p>
 <p>Разрешённые домены ${escape(options.allowedDomains.join(", ") || "—")} · Исключённые домены ${escape(options.excludedDomains.join(", ") || "—")}</p>
-<p>${report.mode === "internal" ? "" : `Страниц ${summary.pages} из ${summary.expectedPages} · `}Ссылок ${summary.links}${summary.savedLinks !== undefined ? ` · Из сохранённых отчётов ${summary.savedLinks}` : ""}${summary.rssLinks !== undefined ? ` · Из RSS ${summary.rssLinks}` : ""}${summary.gdeltLinks !== undefined ? ` · Из GDELT ${summary.gdeltLinks}` : ""} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
+<p>${report.mode === "internal" ? "" : `Страниц ${summary.pages} из ${summary.expectedPages} · `}Ссылок ${summary.links}${summary.savedLinks !== undefined ? ` · Из сохранённых отчётов ${summary.savedLinks}` : ""}${summary.rssLinks !== undefined ? ` · Из RSS ${summary.rssLinks}` : ""}${summary.gdeltLinks !== undefined ? ` · Из GDELT ${summary.gdeltLinks}` : ""}${summary.routedLinks !== undefined ? ` · Из отчётов других стран ${summary.routedLinks}` : ""} · Отфильтровано ${summary.filtered} · Ссылок без конечного адреса ${summary.unresolved}</p>
 ${warnings && "<h2>Диагностика</h2><ul>" + warnings + "</ul>"}
 ${answers && "<h2>Ответы Google AI</h2><ul>" + answers + "</ul>"}
 ${queryLinks && "<h2>Поисковые запросы</h2><ul>" + queryLinks + "</ul>"}

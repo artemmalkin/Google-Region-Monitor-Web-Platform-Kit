@@ -46,7 +46,7 @@ async function disk() {
 }
 
 function tableGroup(table: string) {
-  if (/^(Rss|Gdelt)/.test(table)) return "rss";
+  if (/^(Rss|Gdelt|RoutedArticle)/.test(table)) return "rss";
   if (/^(Report|GotoResolution)/.test(table)) return "reports";
   if (/^(Task|Collection|ProfileSchedule|ScheduleRun)/.test(table))
     return "queue";

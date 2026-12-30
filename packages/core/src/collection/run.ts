@@ -3,7 +3,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { CollectionProvider } from "./provider";
 import { collectionPlan, collectionRequest, operationSchema } from "./plan";
 import { collectionResultSchema, object, parseProviderResult } from "./results";
-import { compileReport, renderReport } from "./report";
+import { appendRoutedArticles, compileReport, renderReport } from "./report";
+import { collectRoutedArticles } from "./routed-articles";
 import { compileInternalReport } from "./internal-report";
 import { collectRssReportItems } from "../rss/search";
 import { rssKeywordsInput } from "../rss/settings";
@@ -68,6 +69,7 @@ export function createCollectionProcessor(
     await updateCollection(db, claim, row.position, {
       status: result.pages.length ? "DONE" : "FAILED",
       result,
+      resultAt: new Date(),
       providerRef,
       errorCode: result.pages.length
         ? null
@@ -335,13 +337,31 @@ export function createCollectionProcessor(
               settings.secret,
               rss,
             );
-            if (
-              unknown &&
-              !compiled.summary.pages &&
-              !compiled.summary.rssLinks
-            ) {
+            const routed = await collectRoutedArticles(
+              db,
+              config,
+              generatedAt,
+              personalReportTypes.includes(task.type) ? undefined : profile,
+            ).catch(() => {
+              console.error(
+                "Could not read the routed article cache for the report.",
+              );
+              return [];
+            });
+            const content = appendRoutedArticles(
+              compiled.content,
+              routed,
+              settings.secret,
+            );
+            const { summary } = content;
+            const hasResults =
+              summary.pages ||
+              summary.rssLinks ||
+              summary.gdeltLinks ||
+              summary.routedLinks;
+            if (unknown && !hasResults) {
               await finishCollection(db, claim, { kind: "unknown" });
-            } else if (!compiled.summary.pages && !compiled.summary.rssLinks) {
+            } else if (!hasResults) {
               await finishCollection(db, claim, {
                 kind: "failure",
                 error: authFailure
@@ -353,14 +373,12 @@ export function createCollectionProcessor(
             } else {
               await finishCollection(db, claim, {
                 kind:
-                  unknown ||
-                  !compiled.summary.pages ||
-                  compiled.summary.diagnostics
+                  unknown || !summary.pages || summary.diagnostics
                     ? "partial"
                     : "success",
-                content: compiled.content,
-                summary: compiled.summary,
-                html: renderReport(compiled.content),
+                content,
+                summary,
+                html: renderReport(content),
               });
             }
           }

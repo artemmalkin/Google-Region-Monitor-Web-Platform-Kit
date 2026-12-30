@@ -82,6 +82,7 @@ type Preview = {
       pages: number;
       rssLinks?: number;
       gdeltLinks?: number;
+      routedLinks?: number;
       savedLinks?: number;
     };
     queries?: {
@@ -91,6 +92,7 @@ type Preview = {
       groupName?: string;
       rssOnly?: boolean;
       gdeltOnly?: boolean;
+      routedOnly?: boolean;
     }[];
     importantKeywords?: string[];
     period?: string;
@@ -124,6 +126,7 @@ const labels: Record<string, string> = {
   scrape: "Scrape",
   rss: "RSS",
   gdelt: "GDELT Web NGrams",
+  routed: "Из отчёта другой страны",
   saved: "Сохранённые отчёты",
 };
 
@@ -473,6 +476,9 @@ export function ReportPreview({
             : ""}
           {report.content.summary.gdeltLinks !== undefined
             ? ` · Из GDELT ${report.content.summary.gdeltLinks}`
+            : ""}
+          {report.content.summary.routedLinks !== undefined
+            ? ` · Из отчётов других стран ${report.content.summary.routedLinks}`
             : ""}{" "}
           · Без конечного адреса {report.content.summary.unresolved}
         </p>
@@ -645,15 +651,19 @@ export function ReportPreview({
                               Фильтровать по запросу {query.text}
                             </span>
                           </label>
-                          {query.rssOnly || query.gdeltOnly ? (
+                          {query.rssOnly ||
+                          query.gdeltOnly ||
+                          query.routedOnly ? (
                             <span>
                               {query.text}{" "}
                               <small className="muted">
-                                {query.gdeltOnly
-                                  ? "· GDELT"
-                                  : science.summary?.gdeltLinks === undefined
-                                    ? "· Только RSS"
-                                    : "· RSS и GDELT"}
+                                {query.routedOnly
+                                  ? "· Перенос между странами"
+                                  : query.gdeltOnly
+                                    ? "· GDELT"
+                                    : science.summary?.gdeltLinks === undefined
+                                      ? "· Только RSS"
+                                      : "· RSS и GDELT"}
                               </small>
                             </span>
                           ) : report?.internal ? (
@@ -871,7 +881,10 @@ export function ReportPreview({
                   )}
                   {!entry.publishedAt && entry.detectedAt && (
                     <small>
-                      Обнаружено GDELT ·{" "}
+                      {entry.sources.some(({ source }) => source === "gdelt")
+                        ? "Обнаружено GDELT"
+                        : "Обнаружено"}{" "}
+                      ·{" "}
                       <time
                         data-grm-field="detected-at"
                         dateTime={entry.detectedAt}

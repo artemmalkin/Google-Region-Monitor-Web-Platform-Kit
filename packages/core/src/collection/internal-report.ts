@@ -12,7 +12,12 @@ import {
 } from "../rss/settings";
 import { gotoLink, publicLink } from "./links";
 import type { CollectionRequest } from "./plan";
-import { compileReport, type SavedReportItem } from "./report";
+import {
+  appendRoutedArticles,
+  compileReport,
+  type SavedReportItem,
+} from "./report";
+import { collectRoutedArticles } from "./routed-articles";
 import { object } from "./results";
 
 const archivedArticle = z.object({
@@ -143,7 +148,7 @@ export async function compileInternalReport(
     where: { id: rssSettingsId },
     select: { timezone: true },
   });
-  const [saved, rss] = await Promise.all([
+  const [saved, rss, routed] = await Promise.all([
     savedReportItems(
       db,
       scope,
@@ -152,8 +157,9 @@ export async function compileInternalReport(
       settings?.timezone ?? defaultRssSettings.timezone,
     ),
     collectRssReportItems(db, config, now, true),
+    collectRoutedArticles(db, config, now),
   ]);
-  return compileReport(
+  const compiled = compileReport(
     typeof profile.name === "string" ? profile.name : scope.profileId,
     {
       ...config,
@@ -166,4 +172,6 @@ export async function compileInternalReport(
     rss,
     saved,
   );
+  const content = appendRoutedArticles(compiled.content, routed, secret);
+  return { content, summary: content.summary };
 }

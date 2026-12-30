@@ -1,0 +1,258 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { PrismaClient } from "@prisma/client";
+import { collectionRequest } from "../packages/core/src/collection/plan";
+import {
+  compileReport,
+  isRenderedReport,
+  renderReport,
+} from "../packages/core/src/collection/report";
+import { routeNextReport } from "../packages/core/src/collection/report-routing";
+import { collectRoutedArticles } from "../packages/core/src/collection/routed-articles";
+import { compileInternalReport } from "../packages/core/src/collection/internal-report";
+import { updateReportGoto } from "../packages/core/src/goto-queue";
+import { finishTask, startTask } from "../packages/core/src/tasks";
+
+export async function testCrossCountryRouting(db: PrismaClient, email: string) {
+  const destination = {
+    name: "Routing destination fixture",
+    region: "BD",
+    queryGroups: [{ id: "local", name: "Local", queries: ["zirconium"] }],
+    rssKeywords: ["neodymium"],
+    importantKeywords: ["ytterbium"],
+  };
+  const originConfig = {
+    name: "Routing origin fixture",
+    region: "MY",
+    queries: ["domestic"],
+  };
+  const [target, origin] = await Promise.all(
+    [destination, originConfig].map((configJson) =>
+      db.profile.create({
+        data: {
+          id: randomUUID(),
+          name: configJson.name,
+          isActive: true,
+          profileType: "CUSTOM",
+          visibility: "SHARED",
+          revisions: {
+            create: { revision: 1, configJson, publishedAt: new Date() },
+          },
+        },
+      }),
+    ),
+  );
+  const user = await db.user.findUniqueOrThrow({ where: { email } });
+  const day = new Date().toISOString().slice(0, 10);
+  const now = new Date(day + "T12:00:00Z");
+  const yesterday = new Date(+now - 86_400_000).toISOString().slice(0, 10);
+  const domain = "routing-fixture.example.org";
+  const url = "https://www." + domain + "/";
+  const previousTimezone = (
+    await db.rssSettings.findUniqueOrThrow({ where: { id: "rss" } })
+  ).timezone;
+  await db.rssSettings.update({
+    where: { id: "rss" },
+    data: { timezone: "UTC" },
+  });
+  await db.reportVersion.updateMany({
+    where: { routingPending: true },
+    data: { routingPending: false },
+  });
+  await db.mediaDomain.create({
+    data: { domain, country: "BD", kind: "media" },
+  });
+  const requestFor = (region: string, text: string, date = day) =>
+    collectionRequest.parse({
+      region,
+      mode: "google_api",
+      period: "custom",
+      dateRange: { from: date, to: date },
+      queries: [{ text, groupId: null }],
+    });
+  async function save(
+    profile: typeof target,
+    region: string,
+    at: string,
+    date = day,
+    article?: { title: string; url: string | null; redirect?: string },
+  ) {
+    const config = requestFor(
+      region,
+      region === "BD" ? "zirconium" : "domestic",
+      date,
+    );
+    const task = await db.task.create({
+      data: {
+        type: "PROFILE_REPORT",
+        initiatedById: user.id,
+        profileId: profile.id,
+        profileRevision: 1,
+        dedupeKey: randomUUID(),
+        priority: 1,
+        requestConfig: { ...config, mediaRegionality: false },
+      },
+    });
+    assert.ok(await startTask(db, task.id, 1));
+    const generatedAt = new Date(day + "T" + at + ":00Z");
+    const operation = {
+      source: "web" as const,
+      queryIndex: 0,
+      firstPage: 1,
+      lastPage: 1,
+      url: "https://www.google.com/search?q=fixture",
+      withAi: false,
+    };
+    const result = article && {
+      pages: [
+        {
+          page: 1,
+          items: [
+            {
+              title: article.title,
+              url: article.url,
+              redirect: article.redirect ?? null,
+              snippet: "",
+              display: domain,
+            },
+          ],
+        },
+      ],
+      warnings: [],
+    };
+    if (result) {
+      await db.collectionOperation.create({
+        data: {
+          taskId: task.id,
+          position: 0,
+          spec: operation,
+          status: "DONE",
+          result,
+          resultAt: new Date(+generatedAt - 60_000),
+        },
+      });
+    }
+    const compiled = compileReport(
+      region,
+      config,
+      result ? [{ operation, errorCode: null, result }] : [],
+      generatedAt,
+    );
+    await finishTask(
+      db,
+      task.id,
+      1,
+      {
+        kind: "success",
+        content: compiled.content,
+        summary: compiled.summary,
+        html: renderReport(compiled.content),
+      },
+      generatedAt,
+    );
+    return db.reportVersion.findUniqueOrThrow({ where: { taskId: task.id } });
+  }
+  try {
+    const saved = await save(target, "BD", "09:00");
+    const direct = await save(origin, "MY", "10:00", day, {
+      title: "Ytterbium update",
+      url: url + "late",
+    });
+    const run = () => routeNextReport(db, "", now);
+    assert.equal(await run(), true);
+    assert.equal(await run(), true);
+    assert.equal(await run(), false);
+    const latest = await db.reportVersion.findUniqueOrThrow({
+      where: { id: saved.id },
+    });
+    assert.ok(isRenderedReport(latest.content));
+    assert.ok(isRenderedReport(direct.content));
+    assert.equal(direct.content.entries[0].url, url + "late");
+    assert.equal(latest.content.summary.routedLinks, 1);
+    assert.equal(latest.content.entries[0].detectedAt, day + "T09:59:00.000Z");
+    assert.equal(latest.content.entries[0].sources[0].source, "routed");
+    assert.equal(
+      latest.content.queries[latest.content.entries[0].sources[0].queryIndex]
+        .text,
+      "ytterbium",
+    );
+    assert.match(latest.html ?? "", /Из отчёта другой страны/);
+    assert.ok(latest.gotoRevision > saved.gotoRevision);
+
+    const redirect = "https://www.google.com/goto?url=routing-fixture-article";
+    const wrapped = await save(origin, "MY", "10:30", day, {
+      title: "Zirconium bulletin",
+      url: null,
+      redirect,
+    });
+    await run();
+    await updateReportGoto(db, wrapped, true, now);
+    await db.gotoResolution.updateMany({
+      where: { url: redirect },
+      data: { target: url + "resolved" },
+    });
+    const indexed = await db.reportVersion.findUniqueOrThrow({
+      where: { id: wrapped.id },
+    });
+    await updateReportGoto(db, indexed, false, now);
+    assert.equal(await run(), true);
+    const updated = await db.reportVersion.findUniqueOrThrow({
+      where: { id: saved.id },
+    });
+    assert.ok(isRenderedReport(updated.content));
+    assert.equal(updated.content.summary.routedLinks, 2);
+
+    const closed = await save(target, "BD", "11:00", yesterday);
+    await save(origin, "MY", "11:30", day, {
+      title: "Neodymium news",
+      url: url + "out-of-period",
+    });
+    await run();
+    await run();
+    const closedAfter = await db.reportVersion.findUniqueOrThrow({
+      where: { id: closed.id },
+    });
+    assert.deepEqual(closedAfter.content, closed.content);
+    const fresh = await collectRoutedArticles(
+      db,
+      requestFor("BD", "zirconium"),
+      now,
+      destination,
+    );
+    assert.deepEqual(
+      new Set(fresh.map(({ url }) => url)),
+      new Set(["late", "resolved", "out-of-period"].map((path) => url + path)),
+    );
+    const personal = await collectRoutedArticles(
+      db,
+      requestFor("BD", "neodymium"),
+      now,
+    );
+    assert.deepEqual(
+      personal.map(({ url }) => url),
+      [url + "out-of-period"],
+    );
+    const internal = await compileInternalReport(
+      db,
+      {
+        profileId: target.id,
+        initiatedById: user.id,
+        profileConfig: destination,
+      },
+      requestFor("BD", "neodymium"),
+      now,
+      "",
+    );
+    assert.equal(internal.summary.routedLinks, 1);
+  } finally {
+    await db.mediaDomain.delete({ where: { domain } });
+    await db.rssSettings.update({
+      where: { id: "rss" },
+      data: { timezone: previousTimezone },
+    });
+    await db.profile.updateMany({
+      where: { id: { in: [origin.id, target.id] } },
+      data: { isActive: false, deletedAt: now },
+    });
+  }
+}

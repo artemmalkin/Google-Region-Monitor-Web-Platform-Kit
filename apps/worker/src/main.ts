@@ -312,7 +312,7 @@ async function main() {
   const gotoTimer = setInterval(tickGoto, 5000);
   tickGoto();
   const stopDailyMail = startDailyMail(database, config.DATABASE_URL);
-  const stopRss = startRss(database);
+  const stopRss = startRss(database, config.TWO_CAPTCHA_API_KEY ?? "");
   const stopMediaRegionality = startMediaRegionality(
     database,
     config.DATABASE_URL,

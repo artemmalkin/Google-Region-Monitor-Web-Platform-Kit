@@ -1,4 +1,5 @@
 import { refreshRss } from "../packages/core/src/rss/refresh";
+import { testCrossCountryRouting } from "./report-routing-cases";
 import { refreshGdelt, gdeltMonitorId } from "../packages/core/src/rss/gdelt";
 import { gdeltFile } from "../packages/core/src/rss/gdelt-stream";
 import { collectRssReportItems } from "../packages/core/src/rss/search";
@@ -3671,6 +3672,11 @@ export async function testCollector(
         await request("profiles/" + profile.id, "DELETE", cookie);
       }
     },
+  );
+
+  await t.test(
+    "foreign articles update the current global report within its period and feed the shared cache",
+    () => testCrossCountryRouting(db, root.email),
   );
 
   await t.test(

@@ -419,6 +419,7 @@ model ReportVersion {
   gotoWatchedUntil DateTime?    @db.Timestamptz(3)
   gotoLastServedAt DateTime?    @db.Timestamptz(3)
   gotoEntries      ReportGoto[]
+  routingPending   Boolean      @default(false)
 
   mediaEnabled Boolean @default(false)
   mediaDueAt   DateTime? @db.Timestamptz(3)
@@ -495,6 +496,7 @@ model CollectionOperation {
   errorCode       String?
   estimatedAmount Decimal?                  @db.Decimal(20, 12)
   result          Json?
+  resultAt        DateTime?                 @db.Timestamptz(3)
   task            Task                      @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   usage ProviderUsage?
@@ -737,6 +739,7 @@ model MediaDomain {
   domain    String    @id
   rss       RssFeed?
   gdelt     GdeltArticle[]
+  routed    RoutedArticle[]
   country   String?   @db.Char(2)
   kind      String
   updatedAt DateTime  @updatedAt @db.Timestamptz(3)
@@ -824,6 +827,20 @@ model GdeltArticle {
   description  String
   context      String
   detectedAt   DateTime    @db.Timestamptz(3)
+
+  @@id([domain, key])
+  @@index([detectedAt])
+  @@index([domain, detectedAt])
+}
+
+model RoutedArticle {
+  domain      String
+  source      MediaDomain @relation(fields: [domain], references: [domain], onDelete: Cascade)
+  key         String      @db.Char(64)
+  url         String
+  title       String
+  snippet     String
+  detectedAt  DateTime    @db.Timestamptz(3)
 
   @@id([domain, key])
   @@index([detectedAt])

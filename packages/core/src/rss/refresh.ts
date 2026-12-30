@@ -346,6 +346,7 @@ export async function refreshRss(
   );
   await db.rssArticle.deleteMany({ where: { publishedAt: { lt: cutoff } } });
   await db.gdeltArticle.deleteMany({ where: { detectedAt: { lt: cutoff } } });
+  await db.routedArticle.deleteMany({ where: { detectedAt: { lt: cutoff } } });
   if (!settings.enabled || signal.aborted) return;
   const countries = (await rssCountries(db))
     .filter(({ enabled }) => enabled)

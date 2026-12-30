@@ -385,6 +385,8 @@ async function saveVersion(
       taskId: task.id,
       version: report.nextVersion - 1,
       generatedAt: now,
+      routingPending:
+        outcome.kind !== "failure" && !personalReportTypes.includes(task.type),
       mediaEnabled,
       mediaDueAt: mediaEnabled ? now : null,
       status:
