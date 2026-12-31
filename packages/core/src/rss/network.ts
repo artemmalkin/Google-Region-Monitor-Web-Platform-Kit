@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP, type LookupFunction } from "node:net";
 import { Transform, Writable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { finished, pipeline } from "node:stream/promises";
 import { createBrotliDecompress, createGunzip, createUnzip } from "node:zlib";
 import { Agent, request, type Dispatcher } from "undici";
 import { isPublicIp, publicLink } from "../collection/links";
@@ -186,17 +186,22 @@ export function feedTransport(
           signal: deadline,
           idempotent: false,
         });
-        count.requestBytes =
-          headerSize(headers) +
-          Buffer.byteLength(
-            "GET " + target.pathname + target.search + " HTTP/1.1\r\n",
-          );
-        count.responseHeaders = headerSize(response.headers) + 32;
-        const get = (name: string) => {
-          const value = response.headers[name];
-          return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
-        };
+        // Discarding an unread Undici body can emit an AbortError after destroy().
+        // Observe stream completion before any branch can cancel it.
+        const bodyClosed = finished(response.body, { cleanup: true }).catch(
+          () => undefined,
+        );
         try {
+          count.requestBytes =
+            headerSize(headers) +
+            Buffer.byteLength(
+              "GET " + target.pathname + target.search + " HTTP/1.1\r\n",
+            );
+          count.responseHeaders = headerSize(response.headers) + 32;
+          const get = (name: string) => {
+            const value = response.headers[name];
+            return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+          };
           if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
             const location = get("location");
             if (!location) break;
@@ -239,6 +244,7 @@ export function feedTransport(
           return { ...metadata, body: decoder.decode(raw) };
         } finally {
           response.body.destroy();
+          await bodyClosed;
         }
       } catch (error) {
         count.networkErrors = 1;

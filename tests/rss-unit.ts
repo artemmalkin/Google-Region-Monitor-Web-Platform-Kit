@@ -1,6 +1,8 @@
 import { probeRssUrl } from "../packages/core/src/rss/probe";
 import { gzipSync } from "node:zlib";
-import { MockAgent } from "undici";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { Agent, buildConnector, MockAgent } from "undici";
 import { feedTransport } from "../packages/core/src/rss/network";
 import {
   canFallbackToRssProxy,
@@ -498,3 +500,68 @@ test("manual RSS probe distinguishes a parsed feed, an HTML page and an HTTP err
     await agent.close();
   }
 });
+
+test(
+  "RSS discards live redirect and error bodies without crashing the scanner",
+  { timeout: 10_000 },
+  async (t) => {
+    const connect = buildConnector({});
+    const xml = "<rss><channel><title>Fixture</title></channel></rss>";
+    const server = createServer((request, response) => {
+      switch (request.url) {
+        case "/start":
+          response.writeHead(302, { location: "/next" });
+          break;
+        case "/next":
+          response.writeHead(503, { "retry-after": "120" });
+          break;
+        case "/cached":
+          response.writeHead(304);
+          response.end();
+          return;
+        case "/unsupported":
+          response.writeHead(200, { "content-encoding": "unsupported" });
+          response.write("Unfinished response");
+          return;
+        default:
+          response.writeHead(200, { "content-encoding": "gzip" });
+          response.end(gzipSync(xml));
+          return;
+      }
+      // Complete the HTTP response before the scanner discards its unread body.
+      response.end("Unused response body");
+    });
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    t.after(async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const agent = new Agent({
+      connect: (options, callback) =>
+        connect(
+          { ...options, hostname: "127.0.0.1", port: String(address.port) },
+          callback,
+        ),
+    });
+    const read = feedTransport({ dispatcher: agent });
+    const signal = new AbortController().signal;
+    const base = "http://feeds.example.org";
+    try {
+      const unavailable = await read(base + "/start", signal);
+      assert.equal(unavailable.url, base + "/next");
+      assert.equal(unavailable.status, 503);
+      assert.equal(unavailable.body, "");
+      assert.ok(unavailable.retryAt && unavailable.retryAt > new Date());
+      assert.equal((await read(base + "/cached", signal)).status, 304);
+      await assert.rejects(
+        read(base + "/unsupported", signal),
+        /RSS_UNSUPPORTED_ENCODING/,
+      );
+      assert.equal((await read(base + "/feed", signal)).body, xml);
+    } finally {
+      await agent.destroy();
+    }
+  },
+);
