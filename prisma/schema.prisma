@@ -476,13 +476,14 @@ enum CollectionOperationStatus {
 }
 
 model CollectionRun {
-  taskId       String   @id @db.Uuid
-  attempt      Int
-  lease        String   @db.Uuid
-  leaseUntil   DateTime @db.Timestamptz(3)
-  liveRevision Int      @default(0)
-  preview      Json?
-  task         Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId               String   @id @db.Uuid
+  attempt              Int
+  lease                String   @db.Uuid
+  leaseUntil           DateTime @db.Timestamptz(3)
+  finalizationAttempts Int      @default(0)
+  liveRevision         Int      @default(0)
+  preview              Json?
+  task                 Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
 
   @@index([leaseUntil])
 }

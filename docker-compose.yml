@@ -81,6 +81,8 @@ services:
 
   worker:
     <<: *node-service
+    mem_limit: ${GRM_WORKER_MEMORY_LIMIT:-2g}
+    memswap_limit: ${GRM_WORKER_MEMORY_LIMIT:-2g}
     command: ["node", "dist/apps/worker/src/main.js"]
     environment:
       <<: *service-env

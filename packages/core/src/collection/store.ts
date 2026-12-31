@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import {
+  finishCancellationIfIdle,
   finishTaskInTransaction,
   startTaskInTransaction,
   taskLock,
@@ -82,6 +83,7 @@ export function collectionTransaction<T>(
   db: PrismaClient,
   claim: Claim,
   action: (tx: Prisma.TransactionClient) => Promise<T>,
+  options?: { maxWait?: number; timeout?: number },
 ) {
   return db.$transaction(async (tx) => {
     await taskLock(tx);
@@ -93,7 +95,7 @@ export function collectionTransaction<T>(
     )
       throw new Error("COLLECTION_LEASE_LOST");
     return action(tx);
-  });
+  }, options);
 }
 
 export async function savePlan(
@@ -172,22 +174,48 @@ export async function suspendCollection(
   });
 }
 
+export function beginFinalization(db: PrismaClient, claim: Claim) {
+  return collectionTransaction(db, claim, async (tx) => {
+    const { finalizationAttempts } = await tx.collectionRun.update({
+      where: { taskId: claim.taskId },
+      data: { finalizationAttempts: { increment: 1 } },
+      select: { finalizationAttempts: true },
+    });
+    return finalizationAttempts;
+  });
+}
+
+export async function releaseInterruptedCollection(
+  db: PrismaClient,
+  claim: Claim,
+) {
+  await db.collectionRun.updateMany({
+    where: { taskId: claim.taskId, attempt: claim.attempt, lease: claim.lease },
+    data: { leaseUntil: new Date(Date.now() + 5000) },
+  });
+}
+
 export async function finishCollection(
   db: PrismaClient,
   claim: Claim,
   outcome: Outcome,
 ) {
-  return collectionTransaction(db, claim, async (tx) => {
-    const task = await finishTaskInTransaction(
-      tx,
-      claim.taskId,
-      claim.attempt,
-      outcome,
-      new Date(),
-    );
-    await tx.collectionRun.delete({ where: { taskId: claim.taskId } });
-    return task;
-  });
+  return collectionTransaction(
+    db,
+    claim,
+    async (tx) => {
+      const task = await finishTaskInTransaction(
+        tx,
+        claim.taskId,
+        claim.attempt,
+        outcome,
+        new Date(),
+      );
+      await tx.collectionRun.delete({ where: { taskId: claim.taskId } });
+      return task;
+    },
+    { maxWait: 10_000, timeout: 45_000 },
+  );
 }
 
 export async function requeueInterruptedCollections(
@@ -195,6 +223,24 @@ export async function requeueInterruptedCollections(
   now = new Date(),
   providerEnabled = true,
 ) {
+  const idleCancellations: Prisma.TaskWhereInput = {
+    status: "CANCELLING",
+    collections: { none: { status: { in: ["SENDING", "PENDING"] } } },
+  };
+  if (
+    await db.task.findFirst({ where: idleCancellations, select: { id: true } })
+  ) {
+    await db.$transaction(async (tx) => {
+      await taskLock(tx);
+      const tasks = await tx.task.findMany({
+        where: idleCancellations,
+        take: 10,
+        orderBy: { updatedAt: "asc" },
+        select: { id: true, attemptNo: true },
+      });
+      for (const task of tasks) await finishCancellationIfIdle(tx, task, now);
+    });
+  }
   await db.$executeRaw`
     INSERT INTO "TaskDispatch" ("taskId", "availableAt", "failures")
     SELECT r."taskId", ${now}, 0

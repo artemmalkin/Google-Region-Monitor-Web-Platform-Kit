@@ -3,16 +3,23 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { CollectionProvider } from "./provider";
 import { collectionPlan, collectionRequest, operationSchema } from "./plan";
 import { collectionResultSchema, object, parseProviderResult } from "./results";
-import { appendRoutedArticles, compileReport, renderReport } from "./report";
+import {
+  appendRoutedArticles,
+  compileReport,
+  renderReport,
+  type Compilation,
+} from "./report";
 import { collectRoutedArticles } from "./routed-articles";
 import { compileInternalReport } from "./internal-report";
 import { collectRssReportItems } from "../rss/search";
 import { rssKeywordsInput } from "../rss/settings";
 import { personalReportTypes } from "../tasks";
 import {
+  beginFinalization,
   claimCollection,
   collectionTransaction,
   finishCollection,
+  releaseInterruptedCollection,
   renewCollection,
   reserveSubmission,
   savePlan,
@@ -32,10 +39,15 @@ type Settings = {
   secret: string;
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
+  onFinalizationTimeout?: (taskId: string) => void;
 };
 
 const defaultPoll = 3500;
 const defaultTimeout = 6 * 60_000;
+const maxFinalizationAttempts = 2;
+const finalizationTimeoutMs = 5 * 60_000;
+const fallbackNotice =
+  "Отчёт восстановлен из результатов провайдера. Сборка с данными кэшей прервалась.";
 const operationSchedule = {
   position: true,
   spec: true,
@@ -57,6 +69,43 @@ export function createCollectionProcessor(
 ) {
   const pollMs = settings.pollIntervalMs ?? defaultPoll;
   const maxPollMs = settings.pollTimeoutMs ?? defaultTimeout;
+  // Keep the expensive cache reads and rendering to one report per Worker.
+  let finalization = Promise.resolve();
+  async function finalize(
+    claim: Claim,
+    action: (reduced: boolean) => Promise<void>,
+  ) {
+    const previous = finalization;
+    let release!: () => void;
+    finalization = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await previous;
+      if (!(await renewCollection(db, claim))) return;
+      const tries = await beginFinalization(db, claim);
+      if (tries > maxFinalizationAttempts) {
+        await finishCollection(db, claim, {
+          kind: "failure",
+          error: "REPORT_FINALIZATION_FAILED",
+        });
+      } else {
+        const timer =
+          settings.onFinalizationTimeout &&
+          setTimeout(
+            () => settings.onFinalizationTimeout?.(claim.taskId),
+            finalizationTimeoutMs,
+          ).unref();
+        try {
+          await action(tries > 1);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+    } finally {
+      release();
+    }
+  }
 
   async function rememberResult(
     claim: Claim,
@@ -169,38 +218,40 @@ export function createCollectionProcessor(
       }
       const config = prepared.data;
       if (internal) {
-        const compiled = task.initiatedById
-          ? await compileInternalReport(
-              db,
-              {
-                profileId: task.profileId,
-                initiatedById: task.initiatedById,
-                profileConfig: task.revision.configJson,
-              },
-              config,
-              new Date(),
-              settings.secret,
-            ).catch(() => {
-              console.error("Could not compile the internal report.");
-              return null;
-            })
-          : null;
-        await finishCollection(
-          db,
-          claim,
-          compiled
-            ? {
-                kind: "success",
-                content: compiled.content,
-                summary: compiled.summary,
-                html: renderReport(compiled.content),
-              }
-            : {
-                kind: "failure",
-                error: "COLLECTION_ERROR",
-                safelyRetryable: Boolean(task.initiatedById),
-              },
-        );
+        await finalize(claim, async () => {
+          const compiled = task.initiatedById
+            ? await compileInternalReport(
+                db,
+                {
+                  profileId: task.profileId,
+                  initiatedById: task.initiatedById,
+                  profileConfig: task.revision.configJson,
+                },
+                config,
+                new Date(),
+                settings.secret,
+              ).catch(() => {
+                console.error("Could not compile the internal report.");
+                return null;
+              })
+            : null;
+          await finishCollection(
+            db,
+            claim,
+            compiled
+              ? {
+                  kind: "success",
+                  content: compiled.content,
+                  summary: compiled.summary,
+                  html: renderReport(compiled.content),
+                }
+              : {
+                  kind: "failure",
+                  error: "COLLECTION_ERROR",
+                  safelyRetryable: Boolean(task.initiatedById),
+                },
+          );
+        });
         return;
       }
       if (
@@ -285,102 +336,116 @@ export function createCollectionProcessor(
               kind: unknown ? "unknown" : "cancelled",
             });
           } else {
-            const collected = await db.collectionOperation.findMany({
-              where: { taskId: task.id },
-              orderBy: { position: "asc" },
-              select: { spec: true, result: true, errorCode: true },
-            });
-            const profile = object(task.revision.configJson);
-            const generatedAt = new Date();
-            const profileKeywords =
-              task.type !== "SUPPLEMENTAL_REPORT" &&
-              !personalReportTypes.includes(task.type);
-            const importantKeywords =
-              rssKeywordsInput.safeParse(profile.importantKeywords).data ?? [];
-            const addedKeywords = profileKeywords
-              ? [
-                  ...(rssKeywordsInput.safeParse(profile.rssKeywords).data ??
-                    []),
-                  ...importantKeywords,
-                ]
-              : [];
-            const originals = new Set(
-              config.queries.map(({ text }) => text.trim()),
-            );
-            const rssKeywords = [...new Set(addedKeywords)].filter(
-              (text) => !originals.has(text),
-            );
-            const reportConfig = {
-              ...config,
-              rssKeywords,
-              importantKeywords,
-            };
-            const rss = await collectRssReportItems(
-              db,
-              reportConfig,
-              generatedAt,
-            ).catch(() => {
-              console.error("Could not read the RSS cache for the report.");
-              return [];
-            });
-            const compiled = compileReport(
-              typeof profile.name === "string" ? profile.name : task.profileId,
-              reportConfig,
-              collected.map((row) => ({
-                operation: operationSchema.parse(row.spec),
-                result: row.result
-                  ? collectionResultSchema.parse(row.result)
-                  : null,
-                errorCode: row.errorCode,
-              })),
-              generatedAt,
-              settings.secret,
-              rss,
-            );
-            const routed = await collectRoutedArticles(
-              db,
-              config,
-              generatedAt,
-              profileKeywords ? profile : undefined,
-            ).catch(() => {
-              console.error(
-                "Could not read the routed article cache for the report.",
+            await finalize(claim, async (reduced) => {
+              const collected = await db.collectionOperation.findMany({
+                where: { taskId: task.id },
+                orderBy: { position: "asc" },
+                select: { spec: true, result: true, errorCode: true },
+              });
+              const profile = object(task.revision.configJson);
+              const generatedAt = new Date();
+              const profileKeywords =
+                !reduced &&
+                task.type !== "SUPPLEMENTAL_REPORT" &&
+                !personalReportTypes.includes(task.type);
+              const importantKeywords = reduced
+                ? []
+                : (rssKeywordsInput.safeParse(profile.importantKeywords).data ??
+                  []);
+              const addedKeywords = profileKeywords
+                ? [
+                    ...(rssKeywordsInput.safeParse(profile.rssKeywords).data ??
+                      []),
+                    ...importantKeywords,
+                  ]
+                : [];
+              const originals = new Set(
+                config.queries.map(({ text }) => text.trim()),
               );
-              return [];
+              const rssKeywords = [...new Set(addedKeywords)].filter(
+                (text) => !originals.has(text),
+              );
+              const reportConfig = {
+                ...config,
+                rssKeywords,
+                importantKeywords,
+              };
+              const rss = reduced
+                ? []
+                : await collectRssReportItems(
+                    db,
+                    reportConfig,
+                    generatedAt,
+                  ).catch(() => {
+                    console.error(
+                      "Could not read the RSS cache for the report.",
+                    );
+                    return [];
+                  });
+              const compiled = compileReport(
+                typeof profile.name === "string"
+                  ? profile.name
+                  : task.profileId,
+                reportConfig,
+                collected.map((row) => ({
+                  operation: operationSchema.parse(row.spec),
+                  result: row.result
+                    ? collectionResultSchema.parse(row.result)
+                    : null,
+                  errorCode: row.errorCode,
+                })),
+                generatedAt,
+                settings.secret,
+                rss,
+              );
+              const routed = reduced
+                ? []
+                : await collectRoutedArticles(
+                    db,
+                    config,
+                    generatedAt,
+                    profileKeywords ? profile : undefined,
+                  ).catch(() => {
+                    console.error(
+                      "Could not read the routed article cache for the report.",
+                    );
+                    return [];
+                  });
+              const content: Compilation = appendRoutedArticles(
+                compiled.content,
+                routed,
+                settings.secret,
+              );
+              if (reduced) content.finalizationNotice = fallbackNotice;
+              const { summary } = content;
+              const hasResults =
+                summary.pages ||
+                summary.rssLinks ||
+                summary.gdeltLinks ||
+                summary.routedLinks;
+              if (unknown && !hasResults) {
+                await finishCollection(db, claim, { kind: "unknown" });
+              } else if (!hasResults) {
+                await finishCollection(db, claim, {
+                  kind: "failure",
+                  error: authFailure
+                    ? "PROVIDER_AUTH_OR_BALANCE"
+                    : scrapeBlocked
+                      ? "GOOGLE_BLOCKED"
+                      : "PROVIDER_UNAVAILABLE",
+                });
+              } else {
+                await finishCollection(db, claim, {
+                  kind:
+                    reduced || unknown || !summary.pages || summary.diagnostics
+                      ? "partial"
+                      : "success",
+                  content,
+                  summary,
+                  html: renderReport(content),
+                });
+              }
             });
-            const content = appendRoutedArticles(
-              compiled.content,
-              routed,
-              settings.secret,
-            );
-            const { summary } = content;
-            const hasResults =
-              summary.pages ||
-              summary.rssLinks ||
-              summary.gdeltLinks ||
-              summary.routedLinks;
-            if (unknown && !hasResults) {
-              await finishCollection(db, claim, { kind: "unknown" });
-            } else if (!hasResults) {
-              await finishCollection(db, claim, {
-                kind: "failure",
-                error: authFailure
-                  ? "PROVIDER_AUTH_OR_BALANCE"
-                  : scrapeBlocked
-                    ? "GOOGLE_BLOCKED"
-                    : "PROVIDER_UNAVAILABLE",
-              });
-            } else {
-              await finishCollection(db, claim, {
-                kind:
-                  unknown || !summary.pages || summary.diagnostics
-                    ? "partial"
-                    : "success",
-                content,
-                summary,
-                html: renderReport(content),
-              });
-            }
           }
           return;
         }
@@ -421,6 +486,14 @@ export function createCollectionProcessor(
         const dueAt = nextPoll.nextActionAt.getTime();
         await sleep(Math.min(1000, Math.max(10, dueAt - now)));
       }
+    } catch (error) {
+      clearInterval(heartbeat);
+      if (error instanceof Error && error.message === "COLLECTION_LEASE_LOST")
+        return;
+      // Let the same attempt resume promptly after an exception. After a
+      // process exit the persisted lease and finalization budget take over.
+      await releaseInterruptedCollection(db, claim).catch(() => undefined);
+      throw error;
     } finally {
       clearInterval(heartbeat);
     }

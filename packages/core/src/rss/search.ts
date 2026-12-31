@@ -24,6 +24,7 @@ type CachedArticle = Pick<RssReportItem, "title" | "description" | "url"> & {
   domain: string;
   key: string;
 };
+const cachePageSize = 100;
 
 async function* cachedPages<T extends CachedArticle>(
   read: (cursor: { domain: string; key: string } | undefined) => Promise<T[]>,
@@ -33,7 +34,7 @@ async function* cachedPages<T extends CachedArticle>(
     const page = await read(cursor);
     yield* page;
     const last = page.at(-1);
-    if (!last || page.length < 500) return;
+    if (!last || page.length < cachePageSize) return;
     cursor = { domain: last.domain, key: last.key };
   }
 }
@@ -117,7 +118,7 @@ export async function collectRssReportItems(
           feed: { enabled: true, source: { kind: "media", country } },
           publishedAt: dates,
         },
-        take: 500,
+        take: cachePageSize,
         ...(cursor && { skip: 1, cursor: { domain_key: cursor } }),
         orderBy: [{ publishedAt: "desc" }, { domain: "asc" }, { key: "asc" }],
         select: {
@@ -149,7 +150,7 @@ export async function collectRssReportItems(
           source: { kind: "media", country: { in: countries } },
           detectedAt: dates,
         },
-        take: 500,
+        take: cachePageSize,
         ...(cursor && { skip: 1, cursor: { domain_key: cursor } }),
         orderBy: [{ detectedAt: "desc" }, { domain: "asc" }, { key: "asc" }],
         select: {

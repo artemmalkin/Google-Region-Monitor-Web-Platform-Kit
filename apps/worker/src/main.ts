@@ -20,6 +20,7 @@ import {
   workerHeartbeatKey,
   workerMemoryKey,
   workerJobKey,
+  workerErrorCode,
 } from "../../../packages/core/src/operations";
 import { scheduleDueProfiles } from "../../../packages/core/src/scheduler";
 import { deliverPending } from "../../../packages/core/src/task-outbox";
@@ -170,8 +171,8 @@ async function main() {
   });
   connection.on("error", () => {});
   queue.on("error", () => console.error("Maintenance queue connection error."));
-  worker.on("error", () =>
-    console.error("Maintenance worker connection error."),
+  worker.on("error", (error) =>
+    console.error("Maintenance worker error", workerErrorCode(error)),
   );
   worker.on("failed", () => console.error("Maintenance job failed."));
   const maintenanceTimer = setInterval(() => {
@@ -195,6 +196,10 @@ async function main() {
       searchTypes: config.TWO_CAPTCHA_GOOGLE_TYPES,
       withAi: config.TWO_CAPTCHA_WITH_AI,
       secret: config.TWO_CAPTCHA_API_KEY,
+      onFinalizationTimeout(taskId) {
+        console.error("Report finalization timed out", taskId);
+        shutdown();
+      },
       estimates: {
         google: config.TWO_CAPTCHA_ESTIMATED_GOOGLE_USD,
         scrape: config.TWO_CAPTCHA_ESTIMATED_SCRAPE_USD,
@@ -213,11 +218,15 @@ async function main() {
     },
     { connection, concurrency: 10 },
   );
-  collectionWorker.on("error", () =>
-    console.error("Collection worker connection error."),
+  collectionWorker.on("error", (error) =>
+    console.error("Collection worker error", workerErrorCode(error)),
   );
-  collectionWorker.on("failed", () =>
-    console.error("Collection worker execution interrupted."),
+  collectionWorker.on("failed", (job, error) =>
+    console.error(
+      "Collection worker execution interrupted",
+      job?.id,
+      workerErrorCode(error),
+    ),
   );
 
   let working: Promise<void> | undefined;
@@ -291,8 +300,8 @@ async function main() {
             lastHeartbeat = now.getTime();
           }
         }
-      } catch {
-        console.error("Collection dispatch failed.");
+      } catch (error) {
+        console.error("Collection dispatch failed", workerErrorCode(error));
       }
     })().finally(() => {
       working = undefined;
@@ -347,7 +356,10 @@ async function main() {
   });
   health.listen(config.WORKER_HEALTH_PORT, "0.0.0.0");
 
+  let stopping = false;
   function shutdown() {
+    if (stopping) return;
+    stopping = true;
     clearInterval(maintenanceTimer);
     clearInterval(taskTimer);
     clearInterval(gotoTimer);

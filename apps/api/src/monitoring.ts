@@ -483,6 +483,7 @@ export class MonitoringService {
       ),
       canRetry:
         task.status === "FAILED" &&
+        task.errorCode !== "REPORT_FINALIZATION_FAILED" &&
         task.type !== "CUSTOM_QUERY" &&
         task.type !== "INTERNAL_REPORT" &&
         access.allows("tasks.retry", "profile:" + task.profileId) &&
@@ -632,6 +633,7 @@ export class MonitoringService {
       access.require("tasks.retry", "profile:" + task.profileId);
       if (
         task.status !== "FAILED" ||
+        task.errorCode === "REPORT_FINALIZATION_FAILED" ||
         task.type === "CUSTOM_QUERY" ||
         task.type === "INTERNAL_REPORT" ||
         !task.profile.isActive

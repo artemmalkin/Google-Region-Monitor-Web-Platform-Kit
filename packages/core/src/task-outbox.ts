@@ -81,7 +81,10 @@ export async function deliverPending(
       const priority = deliveryPriority(task.priority, task.readyAt, now);
       const existing = await queue.getJob(jobId);
       const state = await existing?.getState();
-      if (existing && (state === "completed" || state === "failed"))
+      if (
+        existing &&
+        (state === "completed" || state === "failed" || state === "unknown")
+      )
         await existing.remove();
       if (
         !existing ||

@@ -2158,6 +2158,136 @@ export async function testCollector(
     },
   );
   await t.test(
+    "interrupted report assembly uses saved results without paid retries and has a durable limit",
+    async () => {
+      let pages = 5;
+      async function seed(key: string, finalizationAttempts: number) {
+        const job = await generate(key, "google_api", ++pages, "news");
+        const flow = await claimCollection(db, job);
+        assert.ok(flow);
+        await savePlan(
+          db,
+          flow.claim,
+          collectionPlan(collectionRequest.parse(flow.task.requestConfig), 10)!,
+        );
+        assert.ok(await reserveSubmission(db, flow.claim, 0, 2));
+        await db.collectionOperation.update({
+          where: { taskId_position: { taskId: job.taskId, position: 0 } },
+          data: {
+            status: "DONE",
+            result: {
+              pages: [
+                {
+                  page: 1,
+                  items: [
+                    {
+                      url: "https://example.org/stored-article",
+                      redirect: null,
+                      display: "example.org",
+                      title: "Saved result after interruption",
+                      snippet: "State saved before restart",
+                    },
+                  ],
+                },
+              ],
+              warnings: [],
+            },
+          },
+        });
+        await db.collectionRun.update({
+          where: { taskId: job.taskId },
+          data: { finalizationAttempts, leaseUntil: new Date(0) },
+        });
+        return job;
+      }
+      const forbid = async () =>
+        assert.fail("Finalization must use stored results");
+      const processor = createCollectionProcessor(
+        db,
+        { submit: forbid, poll: forbid },
+        settings,
+      );
+      const retry = await seed("collector-recover-render", 1);
+      await processor(retry);
+      const recovered = await db.task.findUniqueOrThrow({
+        where: { id: retry.taskId },
+        include: {
+          reportVersion: true,
+          collectionRun: true,
+          collections: true,
+        },
+      });
+      assert.equal(recovered.status, "COMPLETED_WITH_WARNINGS");
+      assert.equal(recovered.reportVersion?.status, "PARTIAL");
+      assert.match(
+        recovered.reportVersion?.html ?? "",
+        /Отчёт восстановлен из результатов провайдера/,
+      );
+      assert.match(
+        recovered.reportVersion?.html ?? "",
+        /Saved result after interruption/,
+      );
+      assert.equal(recovered.collections[0]?.submissions, 1);
+      assert.equal(recovered.collectionRun, null);
+      const exhausted = await seed("collector-render-budget", 2);
+      await processor(exhausted);
+      const failed = await db.task.findUniqueOrThrow({
+        where: { id: exhausted.taskId },
+        include: {
+          collections: true,
+          collectionRun: true,
+          reportVersion: true,
+        },
+      });
+      assert.equal(failed.status, "FAILED");
+      assert.equal(failed.errorCode, "REPORT_FINALIZATION_FAILED");
+      assert.equal(failed.collections[0]?.submissions, 1);
+      assert.ok(failed.collections[0]?.result);
+      assert.equal(failed.reportVersion?.status, "FAILED");
+      assert.equal(failed.collectionRun, null);
+
+      const simultaneous = [
+        await seed("collector-render-first", 1),
+        await seed("collector-render-second", 1),
+      ];
+      let readers = 0;
+      let peak = 0;
+      const observedDb = db.$extends({
+        query: {
+          collectionOperation: {
+            async findMany({ args, query }) {
+              if (!args.select?.result) return query(args);
+              readers++;
+              peak = Math.max(peak, readers);
+              try {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return await query(args);
+              } finally {
+                readers--;
+              }
+            },
+          },
+        },
+      }) as unknown as PrismaClient;
+      const observedProcessor = createCollectionProcessor(
+        observedDb,
+        { submit: forbid, poll: forbid },
+        settings,
+      );
+      await Promise.all(simultaneous.map((job) => observedProcessor(job)));
+      assert.equal(peak, 1);
+      assert.equal(
+        await db.reportVersion.count({
+          where: {
+            taskId: { in: simultaneous.map(({ taskId }) => taskId) },
+            status: "PARTIAL",
+          },
+        }),
+        2,
+      );
+    },
+  );
+  await t.test(
     "a Google block stops new Scrape operations and keeps the last successful report",
     async () => {
       const blocked = await generate(

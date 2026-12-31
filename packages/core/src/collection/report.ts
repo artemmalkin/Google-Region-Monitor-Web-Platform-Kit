@@ -70,6 +70,7 @@ export type Compilation = Omit<
   "debugLinks" | "queries" | "summary"
 > & {
   debugLinks?: DebugLink[];
+  finalizationNotice?: string;
   queries: (
     | CompiledContent["queries"][number]
     | { text: string; groupId: null; routedOnly: true }
@@ -904,6 +905,7 @@ export function renderReport(
 <style>body{margin:2rem auto;max-width:70rem;padding:0 1.2rem;font:1rem/1.5 system-ui,sans-serif;color:#172338}
 a{color:#1857c3}h1{font-size:2.1rem}li{margin:.5rem 0}article{padding:.75rem;border-bottom:1px solid #cbd6e6}article p{margin:.25rem 0}table{border-collapse:collapse;width:100%}td,th{padding:.5rem;text-align:left;border-bottom:1px solid #cbd6e6}main{overflow-wrap:anywhere}mark.important{background:${priorityStyle.backgroundColor};color:${priorityStyle.color};border-bottom:2px solid currentColor}</style></head>
 <body><main><h1>${escape(profileName)} — поисковая выдача</h1>
+${report.finalizationNotice ? `<p>${escape(report.finalizationNotice)}</p>` : ""}
 <p>Сформировано <time datetime="${escape(generatedAt)}">${escape(generatedAt)}</time> · ${report.mode === "internal" ? "Внутренний отчёт" : escape(report.mode)}</p>
 <p>Период ${escape(report.dateRange ? report.dateRange.from + " — " + report.dateRange.to : report.period)} · ${report.mode === "internal" ? "" : "Страниц на запрос " + options.pagesPerQuery + " · "}Регион ${escape(options.region || "—")}${report.mode === "internal" ? "" : " · Язык интерфейса " + escape(options.interfaceLang || "—") + " · Фильтр языка результатов " + escape(options.resultLanguageFilter || "—")}</p>
 <p>Разрешённые домены ${escape(options.allowedDomains.join(", ") || "—")} · Исключённые домены ${escape(options.excludedDomains.join(", ") || "—")}</p>

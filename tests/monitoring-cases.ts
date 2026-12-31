@@ -5,6 +5,10 @@ import { Queue } from "bullmq";
 import Redis from "ioredis";
 import { deliverPending } from "../packages/core/src/task-outbox";
 import {
+  claimCollection,
+  requeueInterruptedCollections,
+} from "../packages/core/src/collection/store";
+import {
   collectionQueue,
   finishTask,
   startTask,
@@ -222,9 +226,14 @@ export async function testMonitoring(
         assert.ok(job);
         assert.equal(job.priority, 1);
         assert.deepEqual(job.data, { taskId, attempt: 1 });
-        await job.remove();
+        // A Redis job can have a hash without a queue state after recovery.
+        await connection.zrem(queue.toKey("prioritized"), taskId + "-1");
+        assert.equal(await job.getState(), "unknown");
         await deliverPending(db, queue, new Date(now.getTime() + 61_000));
-        assert.ok(await queue.getJob(taskId + "-1"));
+        assert.equal(
+          await (await queue.getJob(taskId + "-1"))?.getState(),
+          "prioritized",
+        );
 
         const started = await Promise.all([
           startTask(db, taskId, 1),
@@ -377,16 +386,92 @@ export async function testMonitoring(
       assert.equal(cancelled.errorCode, "PROVIDER_OUTCOME_UNKNOWN");
       assert.equal(cancelled.activeKey, null);
       const duringRun = await make("root-japan-005");
-      assert.ok(await startTask(db, duringRun, 1));
+      assert.ok(await claimCollection(db, { taskId: duringRun, attempt: 1 }));
+      await db.collectionOperation.createMany({
+        data: [
+          {
+            taskId: duringRun,
+            position: 0,
+            spec: {},
+            status: "PENDING",
+            submissions: 1,
+          },
+          { taskId: duringRun, position: 1, spec: {}, status: "READY" },
+        ],
+      });
       assert.equal(
-        (await request("tasks/" + duringRun + "/cancel", "POST", rootCookie))
-          .status,
-        200,
+        (
+          await response<{ status: string }>(
+            await request("tasks/" + duringRun + "/cancel", "POST", rootCookie),
+            200,
+          )
+        ).status,
+        "CANCELLING",
       );
+      await db.collectionOperation.update({
+        where: { taskId_position: { taskId: duringRun, position: 0 } },
+        data: { status: "UNKNOWN", errorCode: "PROVIDER_OUTCOME_UNKNOWN" },
+      });
+      await requeueInterruptedCollections(db, new Date(), false);
+      const completedCancellation = await db.task.findUniqueOrThrow({
+        where: { id: duringRun },
+        include: {
+          collectionRun: true,
+          collections: { orderBy: { position: "asc" } },
+        },
+      });
+      assert.equal(completedCancellation.status, "CANCELLED");
+      assert.equal(completedCancellation.errorCode, "PROVIDER_OUTCOME_UNKNOWN");
+      assert.equal(completedCancellation.collectionRun, null);
+      assert.deepEqual(
+        completedCancellation.collections.map(({ status, submissions }) => [
+          status,
+          submissions,
+        ]),
+        [
+          ["UNKNOWN", 1],
+          ["SKIPPED", 0],
+        ],
+      );
+
+      const finishedOperations = await make("root-japan-cancel-assembly");
+      assert.ok(
+        await claimCollection(db, { taskId: finishedOperations, attempt: 1 }),
+      );
+      await db.collectionOperation.create({
+        data: {
+          taskId: finishedOperations,
+          position: 0,
+          spec: {},
+          result: { stored: true },
+          status: "DONE",
+          submissions: 1,
+        },
+      });
       assert.equal(
-        (await finishTask(db, duringRun, 1, { kind: "unknown" }))?.status,
+        (
+          await response<{ status: string }>(
+            await request(
+              "tasks/" + finishedOperations + "/cancel",
+              "POST",
+              rootCookie,
+            ),
+            200,
+          )
+        ).status,
         "CANCELLED",
       );
+      const stopped = await db.task.findUniqueOrThrow({
+        where: { id: finishedOperations },
+        include: {
+          collections: true,
+          collectionRun: true,
+          reportVersion: true,
+        },
+      });
+      assert.equal(stopped.collectionRun, null);
+      assert.equal(stopped.reportVersion, null);
+      assert.deepEqual(stopped.collections[0]?.result, { stored: true });
     },
   );
 

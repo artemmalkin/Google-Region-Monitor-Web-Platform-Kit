@@ -316,8 +316,7 @@ export async function cancelTask(
   task: Task,
   now = new Date(),
 ) {
-  if (!activeStatuses.includes(task.status) || task.status === "CANCELLING")
-    return task;
+  if (!activeStatuses.includes(task.status)) return task;
   if (task.status === "WAITING")
     return (
       (await finishTaskInTransaction(
@@ -329,6 +328,11 @@ export async function cancelTask(
       )) ?? task
     );
   const finish = pendingTaskStatuses.includes(task.status);
+  if (!finish) {
+    const closed = await finishCancellationIfIdle(tx, task, now);
+    if (closed) return closed;
+    if (task.status === "CANCELLING") return task;
+  }
   const updated = await tx.task.update({
     where: { id: task.id },
     data: finish
@@ -353,6 +357,40 @@ export async function cancelTask(
   return updated;
 }
 
+// The task lock also guards new submissions and updates from the collector.
+export async function finishCancellationIfIdle(
+  tx: Prisma.TransactionClient,
+  task: Pick<Task, "id" | "attemptNo">,
+  now: Date,
+) {
+  const taskId = task.id;
+  if (
+    await tx.collectionOperation.findFirst({
+      where: { taskId, status: { in: ["SENDING", "PENDING"] } },
+      select: { position: true },
+    })
+  )
+    return null;
+  const unknown = await tx.collectionOperation.findFirst({
+    where: { taskId, status: "UNKNOWN" },
+    select: { position: true },
+  });
+  const cancelled = await finishTaskInTransaction(
+    tx,
+    taskId,
+    task.attemptNo,
+    { kind: "cancelled", uncertain: Boolean(unknown) },
+    now,
+  );
+  if (!cancelled) return null;
+  await tx.collectionOperation.updateMany({
+    where: { taskId, status: "READY" },
+    data: { status: "SKIPPED" },
+  });
+  await tx.collectionRun.deleteMany({ where: { taskId } });
+  return cancelled;
+}
+
 export type Outcome =
   | {
       kind: "success" | "partial";
@@ -369,12 +407,13 @@ export type Outcome =
         | "PROVIDER_UNSUPPORTED"
         | "COLLECTION_LIMIT"
         | "PROVIDER_AUTH_OR_BALANCE"
+        | "REPORT_FINALIZATION_FAILED"
         | "GOOGLE_BLOCKED";
       retryAfterSeconds?: number;
       safelyRetryable?: boolean;
     }
   | { kind: "unknown" }
-  | { kind: "cancelled" };
+  | { kind: "cancelled"; uncertain?: boolean };
 
 async function saveVersion(
   tx: Prisma.TransactionClient,
@@ -505,6 +544,7 @@ export async function finishTaskInTransaction(
     status = "CANCELLED";
     if (
       outcome.kind === "unknown" ||
+      (outcome.kind === "cancelled" && outcome.uncertain) ||
       task.errorCode === "PROVIDER_OUTCOME_UNKNOWN"
     )
       errorCode = "PROVIDER_OUTCOME_UNKNOWN";

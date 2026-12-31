@@ -9,3 +9,18 @@ export function processMemory() {
   const { rss, heapUsed, heapTotal } = process.memoryUsage();
   return { rss, heapUsed, heapTotal };
 }
+
+export function workerErrorCode(error: unknown) {
+  if (!(error instanceof Error)) return "UNKNOWN";
+  const { message } = error;
+  if (message.includes("stalled more than")) return "JOB_STALLED";
+  if (/missing lock|could not renew lock/i.test(message))
+    return "JOB_LOCK_LOST";
+  if (/connection is closed|connection lost/i.test(message))
+    return "CONNECTION_LOST";
+  if (/timed? out|timeout/i.test(message)) return "TIMEOUT";
+  const code = "code" in error ? error.code : error.name;
+  return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code)
+    ? code
+    : "UNCLASSIFIED";
+}

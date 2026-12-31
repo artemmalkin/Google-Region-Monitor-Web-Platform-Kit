@@ -765,9 +765,13 @@ export function Tasks() {
                 </button>
               )}
               {task.canCancel &&
-                ["QUEUED", "WAITING", "RUNNING", "RETRY_SCHEDULED"].includes(
-                  task.status,
-                ) && (
+                [
+                  "QUEUED",
+                  "WAITING",
+                  "RUNNING",
+                  "RETRY_SCHEDULED",
+                  "CANCELLING",
+                ].includes(task.status) && (
                   <button
                     type="button"
                     className="outline"
@@ -784,7 +788,9 @@ export function Tasks() {
                       });
                     }}
                   >
-                    Отменить
+                    {task.status === "CANCELLING"
+                      ? "Завершить отмену"
+                      : "Отменить"}
                   </button>
                 )}
             </li>

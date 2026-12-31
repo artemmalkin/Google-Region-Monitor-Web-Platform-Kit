@@ -114,6 +114,7 @@ type Preview = {
       excludedDomains?: string[];
     };
 
+    finalizationNotice?: string;
     diagnostics?: { message: string; queryIndex: number; source: string }[];
     answers?: { text: string; queryIndex: number; source: string }[];
     pages?: {
@@ -711,6 +712,9 @@ export function ReportPreview({
               <p>Совпадений среди статей — {report.pageInfo.total}</p>
             )}
         </div>
+      )}
+      {report?.content?.finalizationNotice && (
+        <p role="status">{report.content.finalizationNotice}</p>
       )}
       {!!report?.content?.diagnostics?.length && (
         <details>
