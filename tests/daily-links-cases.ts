@@ -510,6 +510,36 @@ export async function testDailyLinks(
         job: null,
       });
 
+      const firstBrowser = randomUUID();
+      const secondBrowser = randomUUID();
+      for (const [clientId, version] of [
+        [firstBrowser, "0.5.4"],
+        [secondBrowser, "0.5.3"],
+        [firstBrowser, "0.5.5"],
+      ]) {
+        const response = await request("companion/v1/extension/pulse", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + token,
+            "Content-Type": "application/json",
+            "X-GRM-Extension-Version": version,
+          },
+          body: JSON.stringify({ claim: false, batch: { clientId } }),
+        });
+        assert.equal(response.status, 200);
+      }
+      const presence = await (await adminApi("admin/presence", root)).json();
+      const browsers = presence.accounts.find(
+        (account: { id: string }) => account.id === member.id,
+      ).browsers;
+      assert.deepEqual(
+        browsers
+          .filter((browser: { version: string | null }) => browser.version)
+          .map((browser: { version: string }) => browser.version)
+          .sort(),
+        ["0.5.3", "0.5.5"],
+      );
+
       const logPath = "admin/users/" + member.id + "/companion-logs";
       assert.equal((await adminApi(logPath, person)).status, 403);
       assert.equal(

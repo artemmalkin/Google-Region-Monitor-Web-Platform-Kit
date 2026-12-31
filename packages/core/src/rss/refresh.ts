@@ -3,7 +3,14 @@ import { Prisma, type PrismaClient, type RssFeed } from "@prisma/client";
 import { gotoKey } from "../collection/links";
 import { rssCountries } from "./countries";
 import { socialMediaHost } from "../media-regionality";
-import { fetchFeed, type FeedRequest, type FeedResponse } from "./network";
+import {
+  fetchFeed,
+  RssProxyFailure,
+  type FeedRequest,
+  type FeedResponse,
+} from "./network";
+import type { createRssNetwork } from "./proxy";
+import { rssTrafficBatch } from "./traffic";
 import { linkedFeeds, parseFeed, type ParsedFeed, type RssItem } from "./parse";
 import { aggregatedFeed } from "./aggregator";
 import {
@@ -19,6 +26,11 @@ class FeedError extends Error {
   ) {
     super(code);
   }
+}
+
+function ignoreFeedNetworkError(error: unknown) {
+  if (error instanceof RssProxyFailure) throw new FeedError(error.code);
+  return null;
 }
 
 type LoadedFeed = { response: FeedResponse; feed: ParsedFeed | null };
@@ -52,7 +64,7 @@ async function discover(
   const probe = async (url: string) => {
     if (signal.aborted || tried.has(url)) return null;
     tried.add(url);
-    const response = await request(url, signal).catch(() => null);
+    const response = await request(url, signal).catch(ignoreFeedNetworkError);
     if (response) retryRequested(response);
     return response && response.status >= 200 && response.status < 300
       ? response
@@ -103,7 +115,9 @@ async function loadFeed(
   signal: AbortSignal,
 ): Promise<LoadedFeed> {
   if (!source.url) return discover(source.domain, request, signal);
-  const response = await request(source.url, signal, source).catch(() => null);
+  const response = await request(source.url, signal, source).catch(
+    ignoreFeedNetworkError,
+  );
   if (response) {
     retryRequested(response);
     if (response.status === 304) return { response, feed: null };
@@ -337,6 +351,7 @@ export async function refreshRss(
   db: PrismaClient,
   signal: AbortSignal,
   request: FeedRequest = fetchFeed,
+  network?: ReturnType<typeof createRssNetwork>,
 ) {
   const settings = await rssSettings(db);
   const cutoff = rssRetentionStart(
@@ -358,8 +373,11 @@ export async function refreshRss(
     SELECT domain FROM "MediaDomain" WHERE kind = 'media' AND country IN (${Prisma.join(countries)})
     ON CONFLICT DO NOTHING
   `;
-  const lease = randomUUID();
-  const selected = await db.$queryRaw<RssFeed[]>`
+  const traffic = rssTrafficBatch(db);
+  const transport = await network?.batch(traffic.track);
+  try {
+    const lease = randomUUID();
+    const selected = await db.$queryRaw<RssFeed[]>`
     WITH due AS (
       SELECT f.domain FROM "RssFeed" f JOIN "MediaDomain" d ON d.domain = f.domain
       WHERE f.enabled AND f."nextAt" <= now() AND d.kind = 'media' AND d.country IN (${Prisma.join(countries)})
@@ -369,123 +387,126 @@ export async function refreshRss(
       "scanStartedAt" = now(), phase = CASE WHEN f.url IS NULL THEN 'discovering' ELSE 'fetching' END
     FROM due WHERE f.domain = due.domain RETURNING f.*
   `;
-  for (const result of await Promise.allSettled(
-    selected.map(async (source) => {
-      const where = { domain: source.domain, lease };
-      const elapsed = () =>
-        Math.max(
-          0,
-          Date.now() - (source.scanStartedAt?.getTime() ?? Date.now()),
-        );
-      try {
-        if (socialMediaHost(source.domain))
-          throw new FeedError("FEED_NOT_FOUND");
-        const {
-          primary,
-          status,
-          changed,
-          items,
-          preserveDates,
-          errors,
-          usingAggregator,
-          retryAt,
-        } = await collectDomainFeeds(
-          source,
-          request,
-          signal,
-          settings.aggregatorFallback,
-        );
-        if (signal.aborted) return;
-        const phase = await db.rssFeed.updateMany({
-          where,
-          data: { phase: "saving" },
-        });
-        if (!phase.count) return;
-        const now = new Date();
-        await db.$transaction(async (tx) => {
-          const interval = await scanInterval(tx, where);
-          if (interval === null) return;
-          const saved = await tx.rssFeed.updateMany({
+    for (const result of await Promise.allSettled(
+      selected.map(async (source) => {
+        const where = { domain: source.domain, lease };
+        const elapsed = () =>
+          Math.max(
+            0,
+            Date.now() - (source.scanStartedAt?.getTime() ?? Date.now()),
+          );
+        try {
+          if (socialMediaHost(source.domain))
+            throw new FeedError("FEED_NOT_FOUND");
+          const {
+            primary,
+            status,
+            changed,
+            items,
+            preserveDates,
+            errors,
+            usingAggregator,
+            retryAt,
+          } = await collectDomainFeeds(
+            source,
+            transport?.request() ?? request,
+            signal,
+            settings.aggregatorFallback,
+          );
+          if (signal.aborted) return;
+          const phase = await db.rssFeed.updateMany({
             where,
-            data: {
-              url: source.manual ? source.url : (primary?.url ?? source.url),
-              endpointErrors: errors,
-              usingAggregator,
-              lease: null,
-              phase: null,
-              lastDurationMs: elapsed(),
-              lastHttpStatus: status,
-              ...(changed && { lastItemCount: items.length }),
-              checkedAt: now,
-              successAt: now,
-              lastError: null,
-              failures: 0,
-              nextAt: new Date(
-                Math.max(now.getTime() + interval, retryAt?.getTime() ?? 0),
-              ),
-              etag:
-                primary?.etag ??
-                (!primary || primary.status === 304 ? source.etag : null),
-              lastModified:
-                primary?.lastModified ??
-                (!primary || primary.status === 304
-                  ? source.lastModified
-                  : null),
-            },
+            data: { phase: "saving" },
           });
-          if (saved.count && changed)
-            await storeItems(tx, source, items, cutoff, now, preserveDates);
-        });
-      } catch (error) {
-        if (signal.aborted) return;
-        const failure =
-          error instanceof FeedError
-            ? error
-            : new FeedError("RSS_REFRESH_FAILED");
-        const now = new Date();
-        await db.$transaction(async (tx) => {
-          const interval = await scanInterval(tx, where);
-          if (interval === null) return;
-          const backoff =
-            failure.code === "FEED_NOT_FOUND"
-              ? Math.max(interval, 86_400_000)
-              : Math.max(
-                  interval,
-                  Math.min(
-                    86_400_000,
-                    30_000 * 2 ** Math.min(source.failures + 1, 12),
-                  ),
-                );
-          await tx.rssFeed.updateMany({
-            where,
-            data: {
-              lease: null,
-              phase: null,
-              lastDurationMs: elapsed(),
-              lastHttpStatus: failure.code.startsWith("HTTP_")
-                ? Number(failure.code.slice(5))
-                : null,
-              checkedAt: now,
-              failures: { increment: 1 },
-              lastError: failure.code,
-              usingAggregator: false,
-              nextAt: new Date(
-                Math.max(
-                  now.getTime() + backoff,
-                  failure.retryAt?.getTime() ?? 0,
+          if (!phase.count) return;
+          const now = new Date();
+          await db.$transaction(async (tx) => {
+            const interval = await scanInterval(tx, where);
+            if (interval === null) return;
+            const saved = await tx.rssFeed.updateMany({
+              where,
+              data: {
+                url: source.manual ? source.url : (primary?.url ?? source.url),
+                endpointErrors: errors,
+                usingAggregator,
+                lease: null,
+                phase: null,
+                lastDurationMs: elapsed(),
+                lastHttpStatus: status,
+                ...(changed && { lastItemCount: items.length }),
+                checkedAt: now,
+                successAt: now,
+                lastError: null,
+                failures: 0,
+                nextAt: new Date(
+                  Math.max(now.getTime() + interval, retryAt?.getTime() ?? 0),
                 ),
-              ),
-            },
+                etag:
+                  primary?.etag ??
+                  (!primary || primary.status === 304 ? source.etag : null),
+                lastModified:
+                  primary?.lastModified ??
+                  (!primary || primary.status === 304
+                    ? source.lastModified
+                    : null),
+              },
+            });
+            if (saved.count && changed)
+              await storeItems(tx, source, items, cutoff, now, preserveDates);
           });
-        });
-      }
-    }),
-  ))
-    if (result.status === "rejected")
-      console.error("RSS source update failed.");
-  if (signal.aborted)
-    await db.rssFeed.updateMany({
-      where: { lease },
-      data: { lease: null, phase: null, nextAt: new Date() },
-    });
+        } catch (error) {
+          if (signal.aborted) return;
+          const failure =
+            error instanceof FeedError
+              ? error
+              : new FeedError("RSS_REFRESH_FAILED");
+          const now = new Date();
+          await db.$transaction(async (tx) => {
+            const interval = await scanInterval(tx, where);
+            if (interval === null) return;
+            const backoff =
+              failure.code === "FEED_NOT_FOUND"
+                ? Math.max(interval, 86_400_000)
+                : Math.max(
+                    interval,
+                    Math.min(
+                      86_400_000,
+                      30_000 * 2 ** Math.min(source.failures + 1, 12),
+                    ),
+                  );
+            await tx.rssFeed.updateMany({
+              where,
+              data: {
+                lease: null,
+                phase: null,
+                lastDurationMs: elapsed(),
+                lastHttpStatus: failure.code.startsWith("HTTP_")
+                  ? Number(failure.code.slice(5))
+                  : null,
+                checkedAt: now,
+                failures: { increment: 1 },
+                lastError: failure.code,
+                usingAggregator: false,
+                nextAt: new Date(
+                  Math.max(
+                    now.getTime() + backoff,
+                    failure.retryAt?.getTime() ?? 0,
+                  ),
+                ),
+              },
+            });
+          });
+        }
+      }),
+    ))
+      if (result.status === "rejected")
+        console.error("RSS source update failed.");
+    if (signal.aborted)
+      await db.rssFeed.updateMany({
+        where: { lease },
+        data: { lease: null, phase: null, nextAt: new Date() },
+      });
+  } finally {
+    await Promise.all([transport?.close(), traffic.save()]);
+  }
 }

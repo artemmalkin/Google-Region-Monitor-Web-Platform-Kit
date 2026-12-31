@@ -1,3 +1,6 @@
+import { createRssNetwork } from "../packages/core/src/rss/proxy";
+import { RssProxyFailure } from "../packages/core/src/rss/network";
+import { rssTrafficBatch } from "../packages/core/src/rss/traffic";
 import { refreshRss } from "../packages/core/src/rss/refresh";
 import {
   claimGdeltFile,
@@ -3672,6 +3675,173 @@ export async function testCollector(
       );
       assert.equal((await list()).rss.url, null);
       await db.mediaDomain.delete({ where: { domain } });
+    },
+  );
+
+  await t.test(
+    "RSS proxy settings hide credentials and traffic is grouped by route",
+    async () => {
+      const settings = {
+        host: "proxy.example.org",
+        mode: "direct_then_proxy",
+        protocol: "http",
+        username: "test",
+        password: "example-proxy-password",
+        firstPort: 10000,
+        lastPort: 10999,
+        attempts: 2,
+        cooldownSeconds: 120,
+        timeoutMs: 6000,
+        rotation: "domain",
+      };
+      const initial = await request("admin/rss/proxy", "GET", cookie);
+      assert.equal((await initial.json()).mode, "direct");
+      const result = await request("admin/rss/proxy", "PUT", cookie, settings);
+      assert.equal(result.status, 200);
+      const saved = await result.json();
+      assert.equal(saved.hasPassword, true);
+      assert.equal(saved.password, undefined);
+      assert.equal(saved.mode, "direct_then_proxy");
+      assert.equal(
+        (
+          await request("admin/rss/feeds/test", "POST", cookie, {
+            url: "http://127.0.0.1/feed",
+            route: "direct",
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (
+          await request("admin/rss/feeds/test", "POST", cookie, {
+            url: "https://news.example.org/feed",
+            route: "both",
+            port: 11000,
+          })
+        ).status,
+        400,
+      );
+      const controls = { ...settings, password: undefined };
+      assert.equal(
+        (
+          await (
+            await request("admin/rss/proxy", "PUT", cookie, controls)
+          ).json()
+        ).hasPassword,
+        true,
+      );
+      const origin = "https://feeds.example.org";
+      const direct = new MockAgent();
+      direct.disableNetConnect();
+      direct
+        .get(origin)
+        .intercept({ path: "/busy" })
+        .reply(429, "", { headers: { "retry-after": "120" } });
+      direct
+        .get(origin)
+        .intercept({ path: "/feed" })
+        .replyWithError(
+          Object.assign(new Error("network"), { code: "ECONNRESET" }),
+        );
+      direct
+        .get(origin)
+        .intercept({ path: "/next" })
+        .replyWithError(
+          Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }),
+        );
+      const attempts: number[] = [];
+      const trafficRoutes: string[] = [];
+      const scanner = createRssNetwork(db, process.env.DATABASE_URL!, {
+        direct,
+        proxy: (_settings, password, port) => {
+          assert.equal(password, settings.password);
+          const agent = new MockAgent();
+          agent.disableNetConnect();
+          attempts.push(port);
+          if (port === 10000) {
+            agent
+              .get(origin)
+              .intercept({ path: "/feed" })
+              .replyWithError(new RssProxyFailure("RSS_PROXY_CONNECT"));
+          } else {
+            agent.get(origin).intercept({ path: "/feed" }).reply(200, "<rss/>");
+            agent.get(origin).intercept({ path: "/next" }).reply(200, "<rss/>");
+          }
+          return {
+            agent,
+            close: async () => {
+              agent.assertNoPendingInterceptors();
+              await agent.close();
+            },
+          };
+        },
+      });
+      const connection = await scanner.batch((route) =>
+        trafficRoutes.push(route),
+      );
+      try {
+        const feed = connection.request();
+        const signal = new AbortController().signal;
+        assert.equal((await feed(origin + "/busy", signal)).status, 429);
+        assert.deepEqual(attempts, []);
+        assert.equal((await feed(origin + "/feed", signal)).body, "<rss/>");
+        assert.deepEqual(attempts, [10000, 10001]);
+        assert.equal((await feed(origin + "/next", signal)).status, 200);
+        assert.deepEqual(attempts, [10000, 10001]);
+        assert.deepEqual(trafficRoutes, [
+          "direct",
+          "direct",
+          "proxy",
+          "proxy",
+          "direct",
+          "proxy",
+        ]);
+        direct.assertNoPendingInterceptors();
+      } finally {
+        await connection.close();
+        await direct.close();
+      }
+
+      const changed = await request("admin/rss/proxy", "PUT", cookie, {
+        ...controls,
+        host: "another-proxy.example.org",
+      });
+      assert.equal(changed.status, 200);
+      assert.equal((await changed.json()).hasPassword, false);
+
+      const batch = rssTrafficBatch(db);
+      const now = new Date();
+      const response = {
+        requests: 1,
+        networkErrors: 0,
+        requestBytes: 120,
+        responseHeaders: 250,
+        responseBody: 1000,
+      };
+      batch.track("direct", now, response);
+      batch.track("proxy", now, response);
+      batch.track("proxy", now, {
+        ...response,
+        networkErrors: 1,
+        responseBody: 0,
+      });
+      await batch.save();
+      try {
+        const traffic = await request("admin/rss/traffic", "GET", cookie);
+        assert.equal(traffic.status, 200);
+        const days = await traffic.json();
+        assert.equal(
+          days.find((row: { route: string }) => row.route === "direct").bytes,
+          1370,
+        );
+        assert.equal(
+          days.find((row: { route: string }) => row.route === "proxy").requests,
+          2,
+        );
+      } finally {
+        await db.rssProxySettings.deleteMany();
+        await db.rssTrafficDay.deleteMany();
+      }
     },
   );
 

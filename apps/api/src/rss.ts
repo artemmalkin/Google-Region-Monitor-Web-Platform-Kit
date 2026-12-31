@@ -1,9 +1,12 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
+  HttpCode,
   NotFoundException,
   Param,
+  Post,
   Put,
   Query,
   Req,
@@ -15,8 +18,20 @@ import {
   mediaCountry,
   mediaDomain,
   socialMediaHost,
+  sealMediaSecret,
 } from "../../../packages/core/src/media-regionality";
 import { rssCountries } from "../../../packages/core/src/rss/countries";
+import {
+  publicRssProxy,
+  readRssProxy,
+  rssProxyId,
+  rssProxyInput,
+  singleRssProxy,
+  testRssProxy,
+} from "../../../packages/core/src/rss/proxy";
+import { feedTransport } from "../../../packages/core/src/rss/network";
+import { probeRssUrl } from "../../../packages/core/src/rss/probe";
+import { readRssTraffic } from "../../../packages/core/src/rss/traffic";
 import { rssSettings } from "../../../packages/core/src/rss/refresh";
 import {
   rssActivity,
@@ -30,6 +45,7 @@ import {
   rssFeedInput,
   rssSettingsId,
   rssSettingsInput,
+  rssUrlInput,
   rssUrlsInput,
 } from "../../../packages/core/src/rss/settings";
 import { readAccess } from "./access";
@@ -37,6 +53,12 @@ import { ApiInput, input } from "./inputs";
 import { optionalOffset, pageResult, paging } from "./pagination";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
+
+const feedProbeInput = z.strictObject({
+  url: rssUrlInput,
+  route: z.enum(["direct", "proxy", "both"]),
+  port: z.int().min(1).max(65535).optional(),
+});
 
 @Controller("admin/rss")
 @UseGuards(SessionGuard)
@@ -60,6 +82,142 @@ export class RssController {
     if (!access.allows("admin.settings.manage"))
       access.require("admin.system_monitor.view");
     return rssActivity(db);
+  }
+
+  @Get("traffic")
+  async traffic(@Req() request: SessionRequest) {
+    const db = this.runtime.database;
+    const access = await readAccess(db, request.account.id, request.sessionId);
+    if (!access.allows("admin.settings.manage"))
+      access.require("admin.system_monitor.view");
+    return readRssTraffic(db);
+  }
+
+  @Get("proxy")
+  async proxy(@Req() request: SessionRequest) {
+    await this.access(request);
+    return publicRssProxy(await readRssProxy(this.runtime.database));
+  }
+
+  @Put("proxy")
+  @ApiInput(rssProxyInput)
+  async updateProxy(@Req() request: SessionRequest, @Body() value: unknown) {
+    await this.access(request);
+    const { password, clearPassword, ...controls } = input(
+      rssProxyInput,
+      value,
+    );
+    const encrypted = password
+      ? await sealMediaSecret(this.runtime.config.DATABASE_URL, password)
+      : undefined;
+    return this.runtime.database.$transaction(async (tx) => {
+      await identityLock(tx);
+      (await readAccess(tx, request.account.id, request.sessionId)).require(
+        "admin.settings.manage",
+      );
+      const previous = await tx.rssProxySettings.findUnique({
+        where: { id: rssProxyId },
+        select: { host: true, username: true, protocol: true },
+      });
+      const sameCredentials =
+        previous?.host === controls.host &&
+        previous.username === controls.username &&
+        previous.protocol === controls.protocol;
+      const secret =
+        encrypted ??
+        (clearPassword || !controls.username || !sameCredentials
+          ? null
+          : undefined);
+      const saved = await tx.rssProxySettings.upsert({
+        where: { id: rssProxyId },
+        create: { id: rssProxyId, ...controls, password: secret },
+        update: { ...controls, password: secret, revision: { increment: 1 } },
+      });
+      await recordAudit(
+        tx,
+        request.account.id,
+        "rss.proxy_updated",
+        rssProxyId,
+        {
+          mode: controls.mode,
+          firstPort: controls.firstPort,
+          lastPort: controls.lastPort,
+        },
+      );
+      return publicRssProxy(saved);
+    });
+  }
+
+  @Post("proxy/test")
+  async testProxy(@Req() request: SessionRequest, @Body() value: unknown) {
+    await this.access(request);
+    const { port } = input(
+      z.strictObject({ port: z.int().min(1).max(65535).optional() }),
+      value,
+    );
+    const settings = await readRssProxy(this.runtime.database);
+    const chosen = port ?? settings?.firstPort;
+    if (
+      !settings?.host ||
+      chosen === undefined ||
+      chosen < settings.firstPort ||
+      chosen > settings.lastPort
+    )
+      throw new BadRequestException();
+    return testRssProxy(
+      settings,
+      this.runtime.config.DATABASE_URL,
+      chosen,
+      AbortSignal.timeout(12_000),
+    );
+  }
+
+  @Post("feeds/test")
+  @HttpCode(200)
+  @ApiInput(feedProbeInput)
+  async testFeed(@Req() request: SessionRequest, @Body() value: unknown) {
+    await this.access(request);
+    const { url, route, port } = input(feedProbeInput, value);
+    const settings = await readRssProxy(this.runtime.database);
+    const signal = AbortSignal.timeout(15_000);
+    const direct = feedTransport({ timeoutMs: settings?.timeoutMs });
+    if (route === "direct")
+      return [
+        {
+          route: "direct",
+          port: null,
+          ...(await probeRssUrl(url, direct, signal)),
+        },
+      ];
+
+    const chosen = port ?? settings?.firstPort;
+    if (
+      !settings?.host ||
+      chosen === undefined ||
+      chosen < settings.firstPort ||
+      chosen > settings.lastPort
+    )
+      throw new BadRequestException();
+
+    const viaProxy = singleRssProxy(
+      settings,
+      this.runtime.config.DATABASE_URL,
+      chosen,
+    );
+    const proxyResult = async () => ({
+      route: "proxy",
+      port: chosen,
+      ...(await probeRssUrl(url, viaProxy, signal)),
+    });
+    if (route === "proxy") return [await proxyResult()];
+    return Promise.all([
+      probeRssUrl(url, direct, signal).then((result) => ({
+        route: "direct",
+        port: null,
+        ...result,
+      })),
+      proxyResult(),
+    ]);
   }
 
   @Get("feeds/:domain/articles")

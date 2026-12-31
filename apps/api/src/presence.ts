@@ -96,6 +96,7 @@ export class PresenceController {
     access.require("admin.presence.view");
     const now = new Date();
     const cutoff = new Date(now.getTime() - recentMs);
+    const deviceCutoff = new Date(now.getTime() - 30 * 86_400_000);
     const accounts = await db.user.findMany({
       where: { status: { in: ["ACTIVE", "BLOCKED", "DISABLED"] } },
       select: {
@@ -112,9 +113,17 @@ export class PresenceController {
             scopes: { hasSome: [companionScope, "daily_links.view"] },
             lastCompanionSeenAt: { not: null },
           },
-          select: { lastCompanionSeenAt: true },
+          select: {
+            id: true,
+            lastCompanionSeenAt: true,
+            companionBrowsers: {
+              where: { lastSeenAt: { gte: deviceCutoff } },
+              select: { clientId: true, version: true, lastSeenAt: true },
+              orderBy: { lastSeenAt: "desc" },
+              take: 20,
+            },
+          },
           orderBy: { lastCompanionSeenAt: "desc" },
-          take: 1,
         },
         sessions: {
           where: {
@@ -167,6 +176,18 @@ export class PresenceController {
             lastCompanionSeenAt && lastCompanionSeenAt >= cutoff,
           ),
           lastCompanionSeenAt,
+          browsers: apiTokens
+            .flatMap((token) =>
+              token.companionBrowsers.map(
+                ({ clientId, version, lastSeenAt: seen }) => ({
+                  id: token.id + ":" + clientId,
+                  version,
+                  lastSeenAt: seen,
+                  online: seen >= cutoff,
+                }),
+              ),
+            )
+            .sort((a, b) => +b.lastSeenAt - +a.lastSeenAt),
           status: tabs.some((tab) => tab.status === "online")
             ? "online"
             : tabs.length

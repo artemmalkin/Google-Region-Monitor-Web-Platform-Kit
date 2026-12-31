@@ -12,6 +12,12 @@ import {
   useSnapshot,
 } from "./system-panels";
 
+import {
+  RssFeedTestPanel,
+  RssProxyPanel,
+  RssTrafficPanel,
+} from "./rss-network-ui";
+
 const path = "admin/rss";
 const zones = [
   ...new Set([
@@ -419,6 +425,9 @@ export function RssPanel() {
         <>
           <ErrorNotice>{error || action.error}</ErrorNotice>
           <RssActivityContents />
+          <RssTrafficPanel />
+          <RssProxyPanel />
+          <RssFeedTestPanel />
           {settings && (
             <form className="stack" onSubmit={updateSettings}>
               <div className="check-list">

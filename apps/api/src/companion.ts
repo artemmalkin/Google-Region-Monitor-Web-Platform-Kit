@@ -244,6 +244,17 @@ export class ExtensionController {
     const { claim, events, batch } = input(pulseBody, value);
     const capabilities = await this.connect(request);
     const db = this.runtime.database;
+    const clientId = batch?.clientId ?? "legacy";
+    const version = extensionVersion(request);
+    await db.$executeRaw`
+      INSERT INTO "CompanionBrowser" ("tokenId", "clientId", version, "lastSeenAt")
+      VALUES (${request.apiTokenId}::uuid, ${clientId}, ${version ?? null}, now())
+      ON CONFLICT ("tokenId", "clientId") DO UPDATE
+      SET version = coalesce(EXCLUDED.version, "CompanionBrowser".version),
+          "lastSeenAt" = EXCLUDED."lastSeenAt"
+      WHERE "CompanionBrowser"."lastSeenAt" < now() - interval '10 seconds'
+         OR (EXCLUDED.version IS NOT NULL AND EXCLUDED.version IS DISTINCT FROM "CompanionBrowser".version)
+    `.catch(() => console.error("Could not save companion browser presence."));
     const account = await db.user.findUnique({
       where: { id: request.account.id },
       select: { companionLogsEnabled: true },

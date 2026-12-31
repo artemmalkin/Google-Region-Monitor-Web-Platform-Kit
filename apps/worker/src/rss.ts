@@ -5,7 +5,14 @@ import { routeNextReport } from "../../../packages/core/src/collection/report-ro
 import { refreshImportantCacheReports } from "../../../packages/core/src/collection/important-cache-updates";
 import { rerankNextGlobalReport } from "../../../packages/core/src/collection/report-ranking";
 
-export function startRss(db: PrismaClient, secret: string) {
+import { createRssNetwork } from "../../../packages/core/src/rss/proxy";
+
+export function startRss(
+  db: PrismaClient,
+  secret: string,
+  databaseUrl: string,
+) {
+  const network = createRssNetwork(db, databaseUrl);
   const controller = new AbortController();
   let active: Promise<void> | undefined;
   let gdelt: Promise<void> | undefined;
@@ -24,7 +31,7 @@ export function startRss(db: PrismaClient, secret: string) {
       });
   }
   function tick() {
-    active ??= refreshRss(db, controller.signal)
+    active ??= refreshRss(db, controller.signal, undefined, network)
       .catch(() => console.error("RSS update failed."))
       .finally(() => {
         active = undefined;

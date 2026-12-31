@@ -114,6 +114,12 @@ async function main() {
         database.companionLog.deleteMany({
           where: { createdAt: { lt: companionLogCutoff() } },
         }),
+        database.companionBrowser.deleteMany({
+          where: { lastSeenAt: { lt: new Date(Date.now() - 30 * 86_400_000) } },
+        }),
+        database.rssTrafficDay.deleteMany({
+          where: { day: { lt: new Date(Date.now() - 90 * 86_400_000) } },
+        }),
         database.mediaDomainClaim.deleteMany({
           where: { expiresAt: { lte: new Date() } },
         }),
@@ -321,7 +327,11 @@ async function main() {
   const gotoTimer = setInterval(tickGoto, 5000);
   tickGoto();
   const stopDailyMail = startDailyMail(database, config.DATABASE_URL);
-  const stopRss = startRss(database, config.TWO_CAPTCHA_API_KEY ?? "");
+  const stopRss = startRss(
+    database,
+    config.TWO_CAPTCHA_API_KEY ?? "",
+    config.DATABASE_URL,
+  );
   const stopMediaRegionality = startMediaRegionality(
     database,
     config.DATABASE_URL,

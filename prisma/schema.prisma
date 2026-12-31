@@ -535,6 +535,7 @@ model ApiToken {
 
   user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   requests ApiRequestLog[]
+  companionBrowsers CompanionBrowser[]
 
   @@index([userId, createdAt])
 }
@@ -896,4 +897,44 @@ model GdeltRetryFile {
   error    String
 
   @@index([nextAt, minute])
+}
+
+model CompanionBrowser {
+  tokenId String @db.Uuid
+  clientId String
+  version String?
+  lastSeenAt DateTime @db.Timestamptz(3)
+
+  token ApiToken @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+
+  @@id([tokenId, clientId])
+  @@index([lastSeenAt])
+}
+
+model RssProxySettings {
+  id String @id
+  mode String @default("direct")
+  protocol String @default("http")
+  host String @default("")
+  username String @default("")
+  password Bytes?
+  firstPort Int @default(10000)
+  lastPort Int @default(10999)
+  attempts Int @default(2)
+  cooldownSeconds Int @default(120)
+  timeoutMs Int @default(6000)
+  rotation String @default("domain")
+  revision Int @default(0)
+}
+
+model RssTrafficDay {
+  day DateTime @db.Date
+  route String
+  requests Int
+  networkErrors Int
+  requestBytes BigInt
+  responseHeaders BigInt
+  responseBody BigInt
+
+  @@id([day, route])
 }

@@ -1523,3 +1523,25 @@ button.outline[aria-pressed="true"] {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.rss-traffic-table {
+  overflow-x: auto;
+}
+
+.rss-traffic-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.rss-traffic-table th,
+.rss-traffic-table td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--border, #d9e2e8);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rss-probe-url {
+  overflow-wrap: anywhere;
+}

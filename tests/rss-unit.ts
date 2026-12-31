@@ -1,3 +1,11 @@
+import { probeRssUrl } from "../packages/core/src/rss/probe";
+import { gzipSync } from "node:zlib";
+import { MockAgent } from "undici";
+import { feedTransport } from "../packages/core/src/rss/network";
+import {
+  canFallbackToRssProxy,
+  rssProxyInput,
+} from "../packages/core/src/rss/proxy";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { linkedFeeds, parseFeed } from "../packages/core/src/rss/parse";
@@ -366,4 +374,127 @@ test("translated important keywords match Russian inflections", () => {
       .map(({ kind, text }) => [kind, text]),
     [["important", "чистой энергии"]],
   );
+});
+
+test("RSS traffic counts compressed bytes and redirects separately", async () => {
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  const origin = agent.get("https://feeds.example.org");
+  const xml = "<rss><channel>" + "data".repeat(200) + "</channel></rss>";
+  const compressed = gzipSync(xml);
+  origin.intercept({ path: "/", method: "GET" }).reply(302, "", {
+    headers: { location: "/rss.xml" },
+  });
+  origin.intercept({ path: "/rss.xml", method: "GET" }).reply(200, compressed, {
+    headers: { "content-encoding": "gzip", etag: '"rss1"' },
+  });
+  origin
+    .intercept({
+      path: "/rss.xml",
+      method: "GET",
+      headers: { "if-none-match": '"rss1"' },
+    })
+    .reply(304, "");
+  const events: { route: string; body: number; headers: number }[] = [];
+  const read = feedTransport({
+    dispatcher: agent,
+    route: "proxy",
+    track: (route, _date, traffic) =>
+      events.push({
+        route,
+        body: traffic.responseBody,
+        headers: traffic.responseHeaders,
+      }),
+  });
+  const signal = new AbortController().signal;
+  try {
+    assert.equal((await read("https://feeds.example.org/", signal)).body, xml);
+    assert.equal(
+      (
+        await read("https://feeds.example.org/rss.xml", signal, {
+          etag: '"rss1"',
+        })
+      ).status,
+      304,
+    );
+    assert.deepEqual(
+      events.map(({ route, body }) => [route, body]),
+      [
+        ["proxy", 0],
+        ["proxy", compressed.length],
+        ["proxy", 0],
+      ],
+    );
+    assert.ok(events.every(({ headers }) => headers > 0));
+    agent.assertNoPendingInterceptors();
+  } finally {
+    await agent.close();
+  }
+});
+
+test("RSS fallback allows connectivity failures and keeps routing and security failures distinct", () => {
+  assert.ok(
+    canFallbackToRssProxy(Object.assign(new Error(), { code: "ECONNRESET" })),
+  );
+  assert.ok(canFallbackToRssProxy(new DOMException("timeout", "TimeoutError")));
+  assert.ok(!canFallbackToRssProxy(new Error("RSS_PRIVATE_ADDRESS")));
+  assert.ok(
+    !canFallbackToRssProxy(
+      Object.assign(new Error(), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }),
+    ),
+  );
+  const settings = {
+    host: "proxy.example.org",
+    mode: "direct_then_proxy",
+    protocol: "http",
+    username: "test",
+    firstPort: 10000,
+    lastPort: 10999,
+    attempts: 2,
+    cooldownSeconds: 120,
+    timeoutMs: 6000,
+    rotation: "domain",
+  };
+  assert.ok(rssProxyInput.safeParse(settings).success);
+  assert.ok(!rssProxyInput.safeParse({ ...settings, lastPort: 11000 }).success);
+  assert.ok(
+    !rssProxyInput.safeParse({ ...settings, host: "127.0.0.1" }).success,
+  );
+});
+
+test("manual RSS probe distinguishes a parsed feed, an HTML page and an HTTP error", async () => {
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  const base = "https://feeds.example.org";
+  const origin = agent.get(base);
+  origin
+    .intercept({ path: "/requested" })
+    .reply(302, "", { headers: { location: "/actual" } });
+  origin
+    .intercept({ path: "/actual" })
+    .reply(
+      200,
+      "<rss><channel><item><title>Test article</title><link>https://feeds.example.org/article</link></item></channel></rss>",
+    );
+  origin
+    .intercept({ path: "/html" })
+    .reply(200, "<html><title>A website</title></html>");
+  origin.intercept({ path: "/busy" }).reply(429, "");
+  const read = feedTransport({ dispatcher: agent });
+  const signal = new AbortController().signal;
+  try {
+    const feed = await probeRssUrl(base + "/requested", read, signal);
+    assert.equal(feed.finalUrl, base + "/actual");
+    assert.equal(feed.items, 1);
+    assert.deepEqual(feed.titles, ["Test article"]);
+    const html = await probeRssUrl(base + "/html", read, signal);
+    assert.equal(html.status, 200);
+    assert.equal(html.error, "INVALID_FEED");
+    const busy = await probeRssUrl(base + "/busy", read, signal);
+    assert.equal(busy.status, 429);
+    assert.equal(busy.items, null);
+    agent.assertNoPendingInterceptors();
+  } finally {
+    await agent.close();
+  }
 });

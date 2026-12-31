@@ -314,6 +314,9 @@ export const rssErrors: Record<string, string> = {
   RSS_NETWORK: "Не удалось подключиться",
   RSS_TIMEOUT: "Истекло время ожидания",
   RSS_REFRESH_FAILED: "Ленту не удалось обновить",
+  RSS_PROXY_CONNECT: "Не удалось подключиться через прокси",
+  RSS_PROXY_AUTH: "Ошибка авторизации прокси",
+  RSS_PROXY_UNAVAILABLE: "Порты прокси временно недоступны",
 };
 
 type RssActivity = {
@@ -669,7 +672,13 @@ function ProcessContents({ canManageGoto }: { canManageGoto: boolean }) {
   );
 }
 
-export function SystemProcesses({ canManageGoto }: { canManageGoto: boolean }) {
+export function SystemProcesses({
+  canManageGoto,
+  rssTraffic,
+}: {
+  canManageGoto: boolean;
+  rssTraffic?: ReactNode;
+}) {
   return (
     <>
       <Panel id="background" title="Расписания и фоновые процессы">
@@ -677,6 +686,7 @@ export function SystemProcesses({ canManageGoto }: { canManageGoto: boolean }) {
       </Panel>
       <Panel id="rss" title="Сканирование RSS-лент">
         <RssActivityContents />
+        {rssTraffic}
       </Panel>
     </>
   );

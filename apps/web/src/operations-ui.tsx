@@ -4,6 +4,7 @@ import { Pagination, pageSize } from "./pagination";
 import { ReportPolicy } from "./report-policy-ui";
 import { GotoSettings } from "./goto-policy-ui";
 import { TaskLoad } from "./load-ui";
+import { RssTrafficPanel } from "./rss-network-ui";
 import { useEffect, useRef, useState } from "react";
 import { api, messageFor } from "./api";
 import { ErrorNotice } from "./security-ui";
@@ -98,6 +99,12 @@ type Presence = {
     lastVisit: string | null;
     companionOnline: boolean;
     lastCompanionSeenAt: string | null;
+    browsers?: {
+      id: string;
+      version: string | null;
+      lastSeenAt: string;
+      online: boolean;
+    }[];
     tabs: Tab[];
   }[];
 };
@@ -321,6 +328,7 @@ export function Operations({
       {canSystem && <SystemJobs />}
       {canSystem && (
         <SystemProcesses
+          rssTraffic={<RssTrafficPanel />}
           canManageGoto={permissions.includes("admin.settings.manage")}
         />
       )}
@@ -380,6 +388,19 @@ export function Operations({
                             </>
                           )}
                         </span>
+                        {account.browsers?.map((browser, index) => (
+                          <span key={browser.id}>
+                            Браузер {index + 1} ·{" "}
+                            {browser.version
+                              ? "версия " + browser.version
+                              : "версия неизвестна"}{" "}
+                            ·{" "}
+                            {browser.online
+                              ? "на связи"
+                              : "последний сигнал " +
+                                dateLabel(browser.lastSeenAt)}
+                          </span>
+                        ))}
                         {account.tabs.map((tab) => (
                           <span key={tab.tabId}>
                             {pages[tab.page]} · {statuses[tab.status]} · в
