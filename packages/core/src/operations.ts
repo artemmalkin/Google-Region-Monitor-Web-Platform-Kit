@@ -12,6 +12,9 @@ export function processMemory() {
 
 export function workerErrorCode(error: unknown) {
   if (!(error instanceof Error)) return "UNKNOWN";
+  const code = "code" in error ? error.code : null;
+  if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code))
+    return code;
   const { message } = error;
   if (message.includes("stalled more than")) return "JOB_STALLED";
   if (/missing lock|could not renew lock/i.test(message))
@@ -19,8 +22,5 @@ export function workerErrorCode(error: unknown) {
   if (/connection is closed|connection lost/i.test(message))
     return "CONNECTION_LOST";
   if (/timed? out|timeout/i.test(message)) return "TIMEOUT";
-  const code = "code" in error ? error.code : error.name;
-  return typeof code === "string" && /^[A-Z][A-Z0-9_]{1,39}$/.test(code)
-    ? code
-    : "UNCLASSIFIED";
+  return "UNCLASSIFIED";
 }

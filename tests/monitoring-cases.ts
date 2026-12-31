@@ -15,6 +15,7 @@ import {
 } from "../packages/core/src/tasks";
 import { scheduleDueProfiles } from "../packages/core/src/scheduler";
 import { testReportSupplements } from "./report-supplement-cases";
+import { testSavedReportRanking } from "./report-ranking-cases";
 import {
   yesterdayTodayPeriod,
   yesterdayTodayRange,
@@ -588,6 +589,13 @@ export async function testMonitoring(
     "scheduled supplements and important cache hits extend the current global version",
     () =>
       testReportSupplements(db, (path, method, body) =>
+        request(path, method, rootCookie, body),
+      ),
+  );
+  await t.test(
+    "publishing important keywords reranks saved global reports and later results from an older revision",
+    () =>
+      testSavedReportRanking(db, (path, method, body) =>
         request(path, method, rootCookie, body),
       ),
   );

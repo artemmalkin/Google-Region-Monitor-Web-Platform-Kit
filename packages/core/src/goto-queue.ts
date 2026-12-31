@@ -269,58 +269,118 @@ export async function processGotoBackground(
     await synchronizeReportGoto(db, report, false, true, now);
 }
 
+type Completion = { leaseId: string; target: string | null };
+
+async function leaseNextGoto(
+  tx: Prisma.TransactionClient,
+  policy: GotoPolicy,
+  userId: string,
+  clientKey: string | null,
+  now: Date,
+) {
+  const watched = { gotoWatchedUntil: { gt: now } };
+  const next = (report: Prisma.ReportVersionWhereInput) =>
+    tx.reportGoto.findFirst({
+      where: {
+        report,
+        resolution: {
+          target: null,
+          readyAt: { lte: now },
+          OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
+        },
+      },
+      orderBy: [
+        { report: { gotoLastServedAt: { sort: "asc", nulls: "first" } } },
+        { resolution: { readyAt: "asc" } },
+        { reportId: "asc" },
+        { gotoId: "asc" },
+      ],
+      select: { reportId: true, gotoId: true },
+    });
+  const assignment =
+    policy.mode === "WATCHED"
+      ? await next(watched)
+      : ((policy.preferWatched ? await next(watched) : null) ??
+        (await next(backgroundScope(policy, watched, now))));
+  if (!assignment) return null;
+  const changed = await tx.reportVersion.updateMany({
+    where: { id: assignment.reportId },
+    data: { gotoLastServedAt: now },
+  });
+  if (!changed.count) return null;
+  const leaseId = randomUUID();
+  const { batchSize, parallelism, batchIntervalMs } = policy.flow;
+  const batchLeaseMs = Math.max(
+    60_000,
+    Math.ceil(batchSize / parallelism) * 15_000 + batchIntervalMs + 15_000,
+  );
+  const { url } = await tx.gotoResolution.update({
+    where: { id: assignment.gotoId },
+    data: {
+      leaseId,
+      leasedTo: userId,
+      leaseClientKey: clientKey,
+      leaseUntil: new Date(
+        now.getTime() + (clientKey ? batchLeaseMs : leaseMs),
+      ),
+    },
+    select: { url: true },
+  });
+  return { leaseId, url };
+}
+
 export function claimGoto(db: PrismaClient, userId: string, now = new Date()) {
   return db.$transaction(async (tx) => {
     await gotoLock(tx);
     const policy = await readGotoPolicy(tx);
     if (policy.mode === "PAUSED") return null;
-    const busy = await tx.gotoResolution.findFirst({
+    const leased = await tx.gotoResolution.findMany({
       where: { leasedTo: userId, leaseUntil: { gt: now } },
-      select: { id: true },
+      select: { leaseClientKey: true },
+      take: policy.flow.accountLimit,
     });
-    if (busy) return null;
-    const watched = { gotoWatchedUntil: { gt: now } };
-    const next = (report: Prisma.ReportVersionWhereInput) =>
-      tx.reportGoto.findFirst({
-        where: {
-          report,
-          resolution: {
-            target: null,
-            readyAt: { lte: now },
-            OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
-          },
-        },
-        orderBy: [
-          { report: { gotoLastServedAt: { sort: "asc", nulls: "first" } } },
-          { resolution: { readyAt: "asc" } },
-          { reportId: "asc" },
-          { gotoId: "asc" },
-        ],
-        select: { reportId: true, gotoId: true },
-      });
-    const assignment =
-      policy.mode === "WATCHED"
-        ? await next(watched)
-        : ((policy.preferWatched ? await next(watched) : null) ??
-          (await next(backgroundScope(policy, watched, now))));
-    if (!assignment) return null;
-    const changed = await tx.reportVersion.updateMany({
-      where: { id: assignment.reportId },
-      data: { gotoLastServedAt: now },
-    });
-    if (!changed.count) return null;
-    const leaseId = randomUUID();
-    const { url } = await tx.gotoResolution.update({
-      where: { id: assignment.gotoId },
-      data: {
-        leaseId,
-        leasedTo: userId,
-        leaseUntil: new Date(now.getTime() + leaseMs),
-      },
-      select: { url: true },
-    });
-    return { leaseId, url };
+    if (
+      leased.length >= policy.flow.accountLimit ||
+      leased.some((job) => job.leaseClientKey === null)
+    )
+      return null;
+    return leaseNextGoto(tx, policy, userId, null, now);
   });
+}
+
+async function saveGotoResult(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  clientKey: string | null,
+  { leaseId, target: destination }: Completion,
+  now: Date,
+) {
+  const job = await tx.gotoResolution.findFirst({
+    where: {
+      leaseId,
+      leasedTo: userId,
+      leaseClientKey: clientKey,
+      leaseUntil: { gt: now },
+    },
+    select: { id: true, url: true, attempts: true },
+  });
+  if (!job) return;
+  const target = destination && directLink(destination, job.url);
+  const attempts = Math.min(4, job.attempts + 1);
+  const retry = [15_000, 45_000, 120_000, 3_600_000][attempts - 1];
+  await tx.gotoResolution.update({
+    where: { id: job.id },
+    data: {
+      leaseId: null,
+      leasedTo: null,
+      leaseClientKey: null,
+      leaseUntil: null,
+      ...(target
+        ? { target: target.href, resolvedBy: userId }
+        : { attempts, readyAt: new Date(now.getTime() + retry) }),
+    },
+  });
+  return target ? { url: job.url, target: target.href } : undefined;
 }
 
 export function completeGoto(
@@ -332,26 +392,58 @@ export function completeGoto(
 ) {
   return db.$transaction(async (tx) => {
     await gotoLock(tx);
-    const job = await tx.gotoResolution.findFirst({
-      where: { leaseId, leasedTo: userId, leaseUntil: { gt: now } },
-      select: { id: true, url: true, attempts: true },
-    });
-    if (!job) return;
-    const target = destination && directLink(destination, job.url);
-    const attempts = Math.min(4, job.attempts + 1);
-    const retry = [15_000, 45_000, 120_000, 3_600_000][attempts - 1];
-    await tx.gotoResolution.update({
-      where: { id: job.id },
-      data: {
-        leaseId: null,
-        leasedTo: null,
-        leaseUntil: null,
-        ...(target
-          ? { target: target.href, resolvedBy: userId }
-          : { attempts, readyAt: new Date(now.getTime() + retry) }),
+    return saveGotoResult(
+      tx,
+      userId,
+      null,
+      { leaseId, target: destination },
+      now,
+    );
+  });
+}
+
+export function exchangeGotoBatch(
+  db: PrismaClient,
+  userId: string,
+  clientKey: string,
+  claim: boolean,
+  completions: Completion[],
+  now = new Date(),
+) {
+  return db.$transaction(async (tx) => {
+    await gotoLock(tx);
+    const policy = await readGotoPolicy(tx);
+    const resolved: { url: string; target: string }[] = [];
+    const jobs: { leaseId: string; url: string }[] = [];
+    for (const result of completions) {
+      const saved = await saveGotoResult(tx, userId, clientKey, result, now);
+      if (saved) resolved.push(saved);
+    }
+    if (!claim || policy.mode === "PAUSED")
+      return { jobs, resolved, flow: policy.flow };
+
+    const leases = await tx.gotoResolution.findMany({
+      where: {
+        leasedTo: userId,
+        leaseId: { not: null },
+        leaseUntil: { gt: now },
       },
+      select: { leaseId: true, leaseClientKey: true, url: true },
+      orderBy: [{ leaseUntil: "asc" }, { id: "asc" }],
     });
-    return target ? { url: job.url, target: target.href } : undefined;
+    // Reuse live assignments after an interrupted HTTP response or service worker restart.
+    for (const { leaseClientKey, leaseId, url } of leases)
+      if (leaseClientKey === clientKey && leaseId) jobs.push({ leaseId, url });
+    const available = Math.min(
+      policy.flow.batchSize - jobs.length,
+      policy.flow.accountLimit - leases.length,
+    );
+    for (let index = 0; index < available; index++) {
+      const job = await leaseNextGoto(tx, policy, userId, clientKey, now);
+      if (!job) break;
+      jobs.push(job);
+    }
+    return { jobs, resolved, flow: policy.flow };
   });
 }
 

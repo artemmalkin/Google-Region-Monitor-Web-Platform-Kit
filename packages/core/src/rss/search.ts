@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@prisma/client";
+import { setImmediate as yieldToWorker } from "node:timers/promises";
 import type { ReportCollectionRequest } from "../collection/plan";
 import { gdeltCountry } from "./countries";
 import { articleSearchText } from "./keywords";
@@ -32,7 +33,10 @@ async function* cachedPages<T extends CachedArticle>(
   let cursor: { domain: string; key: string } | undefined;
   for (;;) {
     const page = await read(cursor);
-    yield* page;
+    for (const [index, article] of page.entries()) {
+      if (index > 0 && index % 32 === 0) await yieldToWorker();
+      yield article;
+    }
     const last = page.at(-1);
     if (!last || page.length < cachePageSize) return;
     cursor = { domain: last.domain, key: last.key };

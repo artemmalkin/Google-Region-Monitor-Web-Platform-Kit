@@ -18,7 +18,12 @@ import {
   companionLogBatch,
   companionVersion,
 } from "../../../packages/core/src/companion-logs";
-import { claimGoto, completeGoto } from "../../../packages/core/src/goto-queue";
+import {
+  claimGoto,
+  completeGoto,
+  exchangeGotoBatch,
+} from "../../../packages/core/src/goto-queue";
+import { maxGotoBatchSize } from "../../../packages/core/src/goto-policy";
 import { tokenHash } from "../../../packages/core/src/identity";
 import {
   promoteVisit,
@@ -38,6 +43,12 @@ const completion = z.strictObject({
 const pulseBody = z.strictObject({
   claim: z.boolean(),
   events: companionLogBatch.optional(),
+  batch: z
+    .strictObject({
+      clientId: uuid,
+      results: z.array(completion).max(maxGotoBatchSize).optional(),
+    })
+    .optional(),
 });
 export const companionScope = "companion.connect";
 
@@ -132,15 +143,41 @@ export class CompanionQueue {
       value.leaseId,
       value.target,
     );
-    if (!resolved) return;
-    const from = visitKey(resolved.url);
-    const to = visitKey(resolved.target);
-    if (from && to)
-      await readReportPolicy(db)
-        .then(({ visitDays }) =>
-          promoteVisit(this.runtime.redis, from, to, visitDays),
-        )
-        .catch(() => undefined);
+    if (resolved) await this.promoteVisits([resolved]);
+  }
+
+  async exchange(
+    userId: string,
+    clientKey: string,
+    claim: boolean,
+    results: z.infer<typeof completion>[],
+  ) {
+    const { jobs, resolved, flow } = await exchangeGotoBatch(
+      this.runtime.database,
+      userId,
+      clientKey,
+      claim,
+      results,
+    );
+    await this.promoteVisits(resolved);
+    return { jobs, flow };
+  }
+
+  private async promoteVisits(resolved: { url: string; target: string }[]) {
+    if (!resolved.length) return;
+    try {
+      const { visitDays } = await readReportPolicy(this.runtime.database);
+      await Promise.all(
+        resolved.map(({ url, target }) => {
+          const from = visitKey(url);
+          const to = visitKey(target);
+          if (from && to)
+            return promoteVisit(this.runtime.redis, from, to, visitDays);
+        }),
+      );
+    } catch {
+      // The resolution is persisted independently of the read marker.
+    }
   }
 }
 
@@ -204,7 +241,7 @@ export class ExtensionController {
   @HttpCode(200)
   @ApiInput(pulseBody)
   async pulse(@Req() request: ExternalRequest, @Body() value: unknown) {
-    const { claim, events } = input(pulseBody, value);
+    const { claim, events, batch } = input(pulseBody, value);
     const capabilities = await this.connect(request);
     const db = this.runtime.database;
     const account = await db.user.findUnique({
@@ -230,8 +267,17 @@ export class ExtensionController {
       capabilities,
       ...(diagnostics && { diagnostics: true }),
       ...(diagnosticsAccepted && { diagnosticsAccepted: true }),
+      ...(batch &&
+        (capabilities.goto
+          ? await this.queue.exchange(
+              request.account.id,
+              request.apiTokenId + ":" + batch.clientId,
+              claim,
+              batch.results ?? [],
+            )
+          : { jobs: [] })),
       job:
-        claim && capabilities.goto
+        !batch && claim && capabilities.goto
           ? await this.queue.claim(request.account.id)
           : null,
     };

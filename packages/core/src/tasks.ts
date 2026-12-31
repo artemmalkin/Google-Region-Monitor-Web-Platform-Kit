@@ -16,9 +16,10 @@ import {
   isRenderedReport,
 } from "./collection/report";
 import {
+  augmentationData,
+  commitAugmentation,
   latestGlobalReport,
-  lockedGlobalReport,
-  updateAugmentedReport,
+  readGlobalReport,
 } from "./collection/report-augmentation";
 
 export const collectionQueue = "grm-collection";
@@ -415,11 +416,63 @@ export type Outcome =
   | { kind: "unknown" }
   | { kind: "cancelled"; uncertain?: boolean };
 
+type SupplementalPublication = {
+  base: { id: string; gotoRevision: number } | null;
+  usableBase: boolean;
+  data?: Prisma.ReportVersionUpdateManyMutationInput;
+};
+
+class SupplementalBaseChanged extends Error {}
+
+// Compute the merge and HTML before entering the shared task transaction.
+export async function publishPreparedOutcome<T>(
+  db: PrismaClient,
+  taskId: string,
+  outcome: Outcome,
+  publish: (supplement?: SupplementalPublication) => Promise<T>,
+) {
+  if (
+    (outcome.kind !== "success" && outcome.kind !== "partial") ||
+    !isRenderedReport(outcome.content)
+  )
+    return publish();
+  const task = await db.task.findUnique({
+    where: { id: taskId },
+    select: { type: true, profileId: true },
+  });
+  if (task?.type !== "SUPPLEMENTAL_REPORT") return publish();
+  for (let attempt = 1; ; attempt++) {
+    const target = await readGlobalReport(db, task.profileId);
+    const base = target
+      ? { id: target.id, gotoRevision: target.gotoRevision }
+      : null;
+    const plan: SupplementalPublication = { base, usableBase: false };
+    if (target && isRenderedReport(target.content)) {
+      plan.usableBase = true;
+      const merged = appendSupplementalReport(target.content, outcome.content);
+      if (merged !== target.content)
+        plan.data = {
+          ...augmentationData(target, merged),
+          ...(merged.summary.unresolved > target.content.summary.unresolved && {
+            gotoIndexed: false,
+          }),
+        };
+    }
+    try {
+      return await publish(plan);
+    } catch (error) {
+      if (!(error instanceof SupplementalBaseChanged) || attempt >= 3)
+        throw error;
+    }
+  }
+}
+
 async function saveVersion(
   tx: Prisma.TransactionClient,
   task: Task,
   outcome: Outcome,
   now: Date,
+  supplement?: SupplementalPublication,
 ) {
   if (
     outcome.kind !== "success" &&
@@ -474,21 +527,25 @@ async function saveVersion(
       summary: outcome.kind === "failure" ? undefined : outcome.summary,
     },
   });
-  if (
-    task.type === "SUPPLEMENTAL_REPORT" &&
-    outcome.kind !== "failure" &&
-    isRenderedReport(outcome.content)
-  ) {
-    const target = await lockedGlobalReport(tx, task.profileId);
-    if (target && isRenderedReport(target.content)) {
-      const merged = appendSupplementalReport(target.content, outcome.content);
-      if (merged !== target.content)
-        await updateAugmentedReport(tx, target, merged, {
-          ...(merged.summary.unresolved > target.content.summary.unresolved && {
-            gotoIndexed: false,
-          }),
-        });
-    } else {
+  if (supplement) {
+    const current = await latestGlobalReport(tx, task.profileId);
+    if (
+      current?.id !== supplement.base?.id ||
+      current?.gotoRevision !== supplement.base?.gotoRevision
+    )
+      throw new SupplementalBaseChanged();
+    if (
+      supplement.data &&
+      supplement.base &&
+      !(await commitAugmentation(
+        tx,
+        task.profileId,
+        supplement.base,
+        supplement.data,
+      ))
+    )
+      throw new SupplementalBaseChanged();
+    if (!supplement.usableBase) {
       const slots = await tx.scheduleRun.findMany({
         where: { taskId: task.id },
         select: { scheduleId: true, scheduledAt: true },
@@ -516,10 +573,19 @@ export async function finishTask(
   outcome: Outcome,
   now = new Date(),
 ) {
-  return db.$transaction(async (tx) => {
-    await taskLock(tx);
-    return finishTaskInTransaction(tx, taskId, attempt, outcome, now);
-  });
+  return publishPreparedOutcome(db, taskId, outcome, (supplement) =>
+    db.$transaction(async (tx) => {
+      await taskLock(tx);
+      return finishTaskInTransaction(
+        tx,
+        taskId,
+        attempt,
+        outcome,
+        now,
+        supplement,
+      );
+    }),
+  );
 }
 
 export async function finishTaskInTransaction(
@@ -528,6 +594,7 @@ export async function finishTaskInTransaction(
   attempt: number,
   outcome: Outcome,
   now: Date,
+  supplement?: SupplementalPublication,
 ) {
   const task = await tx.task.findUnique({ where: { id: taskId } });
   if (
@@ -580,7 +647,7 @@ export async function finishTaskInTransaction(
 
   const terminal = !activeStatuses.includes(status);
   if (terminal && status !== "CANCELLED")
-    await saveVersion(tx, task, outcome, now);
+    await saveVersion(tx, task, outcome, now, supplement);
   if (terminal && status !== "COMPLETED") {
     const schedules = await tx.scheduleRun.findMany({
       where: { taskId },

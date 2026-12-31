@@ -27,7 +27,8 @@ void chrome.storage.local
 const extensionOrigin = chrome.runtime.getURL("").replace(/\/$/, "");
 const filter = { urls: ["https://www.google.com/goto*"] };
 const requests = new Map();
-let busy = false;
+const readings = new Map();
+let resolving = 0;
 
 function observe(details, location) {
   if (
@@ -54,14 +55,14 @@ chrome.webRequest.onBeforeRedirect.addListener((details) => {
   observe(details, details.redirectUrl);
 }, filter);
 
-function readLocation(url, onFailure) {
+function fetchLocation(url) {
   return new Promise((resolve) => {
     const controller = new AbortController();
     let finished = false;
     let grace;
     let failure;
     const timeout = setTimeout(() => {
-      onFailure({ reason: "timeout" });
+      failure = { reason: "timeout" };
       finish(null);
     }, 5000);
     function finish(location) {
@@ -71,7 +72,7 @@ function readLocation(url, onFailure) {
       clearTimeout(grace);
       requests.delete(url);
       controller.abort();
-      resolve(location);
+      resolve({ location, failure });
     }
     requests.set(url, finish);
     fetch(url, {
@@ -94,13 +95,20 @@ function readLocation(url, onFailure) {
       .then((location) => {
         if (finished) return;
         if (location) finish(location);
-        else
-          grace = setTimeout(() => {
-            if (failure) onFailure(failure);
-            finish(null);
-          }, 350);
+        else grace = setTimeout(() => finish(null), 350);
       });
   });
+}
+
+async function readLocation(url, onFailure) {
+  let reading = readings.get(url);
+  if (!reading) {
+    reading = fetchLocation(url).finally(() => readings.delete(url));
+    readings.set(url, reading);
+  }
+  const { location, failure } = await reading;
+  if (failure) onFailure(failure);
+  return location;
 }
 
 async function accept(message, sender) {
@@ -128,11 +136,11 @@ async function accept(message, sender) {
 }
 
 async function resolveAssignment(url, settings) {
-  if (busy) {
+  if (resolving >= 4) {
     void recordDiagnostic(settings, "goto", { reason: "busy" });
     return undefined;
   }
-  busy = true;
+  resolving++;
   try {
     let failure;
     const target = await resolveGoto(url, (hop) =>
@@ -150,7 +158,7 @@ async function resolveAssignment(url, settings) {
     void recordDiagnostic(settings, "goto", { reason: "browser_error" });
     throw error;
   } finally {
-    busy = false;
+    resolving--;
   }
 }
 

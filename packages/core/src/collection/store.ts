@@ -2,6 +2,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import {
   finishCancellationIfIdle,
+  publishPreparedOutcome,
   finishTaskInTransaction,
   startTaskInTransaction,
   taskLock,
@@ -15,6 +16,7 @@ const running = ["RUNNING", "CANCELLING"] as const;
 
 export type CollectionJob = { taskId: string; attempt: number };
 export type Claim = CollectionJob & { lease: string };
+const collectionTransactionOptions = { maxWait: 10_000, timeout: 15_000 };
 
 export async function claimCollection(
   db: PrismaClient,
@@ -63,7 +65,7 @@ export async function claimCollection(
       update: state,
     });
     return { task, claim: { ...job, lease } };
-  });
+  }, collectionTransactionOptions);
 }
 
 function owns(claim: Claim) {
@@ -83,7 +85,7 @@ export function collectionTransaction<T>(
   db: PrismaClient,
   claim: Claim,
   action: (tx: Prisma.TransactionClient) => Promise<T>,
-  options?: { maxWait?: number; timeout?: number },
+  options = collectionTransactionOptions,
 ) {
   return db.$transaction(async (tx) => {
     await taskLock(tx);
@@ -174,15 +176,15 @@ export async function suspendCollection(
   });
 }
 
-export function beginFinalization(db: PrismaClient, claim: Claim) {
-  return collectionTransaction(db, claim, async (tx) => {
-    const { finalizationAttempts } = await tx.collectionRun.update({
-      where: { taskId: claim.taskId },
-      data: { finalizationAttempts: { increment: 1 } },
-      select: { finalizationAttempts: true },
-    });
-    return finalizationAttempts;
-  });
+export async function beginFinalization(db: PrismaClient, claim: Claim) {
+  const [row] = await db.$queryRaw<{ finalizationAttempts: number }[]>`
+    UPDATE "CollectionRun" SET "finalizationAttempts" = "finalizationAttempts" + 1
+    WHERE "taskId" = ${claim.taskId}::uuid AND attempt = ${claim.attempt}
+      AND lease = ${claim.lease}::uuid AND "leaseUntil" > CURRENT_TIMESTAMP
+    RETURNING "finalizationAttempts"
+  `;
+  if (!row) throw new Error("COLLECTION_LEASE_LOST");
+  return row.finalizationAttempts;
 }
 
 export async function releaseInterruptedCollection(
@@ -200,21 +202,24 @@ export async function finishCollection(
   claim: Claim,
   outcome: Outcome,
 ) {
-  return collectionTransaction(
-    db,
-    claim,
-    async (tx) => {
-      const task = await finishTaskInTransaction(
-        tx,
-        claim.taskId,
-        claim.attempt,
-        outcome,
-        new Date(),
-      );
-      await tx.collectionRun.delete({ where: { taskId: claim.taskId } });
-      return task;
-    },
-    { maxWait: 10_000, timeout: 45_000 },
+  return publishPreparedOutcome(db, claim.taskId, outcome, (supplement) =>
+    collectionTransaction(
+      db,
+      claim,
+      async (tx) => {
+        const task = await finishTaskInTransaction(
+          tx,
+          claim.taskId,
+          claim.attempt,
+          outcome,
+          new Date(),
+          supplement,
+        );
+        await tx.collectionRun.delete({ where: { taskId: claim.taskId } });
+        return task;
+      },
+      { maxWait: 10_000, timeout: 45_000 },
+    ),
   );
 }
 

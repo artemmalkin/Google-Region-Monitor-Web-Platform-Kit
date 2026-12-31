@@ -54,6 +54,101 @@ test("the companion polls and completes a lease using only the scoped bearer key
   }
 });
 
+test("the companion obeys the server concurrency and sends all results in the next pulse", async () => {
+  const jobs = Array.from({ length: 4 }, (_, index) => ({
+    leaseId: `lease-${index}`,
+    url: `https://www.google.com/goto?url=${index}`,
+  }));
+  const work = {
+    clientId: "9af1b7aa-243a-4da9-be8e-070c989e7b5d",
+    results: [],
+  };
+  const calls = [];
+  let running = 0;
+  let peak = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    assert.ok(url.pathname.endsWith("/pulse"));
+    calls.push(JSON.parse(options.body));
+    return Response.json({
+      jobs: calls.length === 1 ? jobs : [],
+      flow: { parallelism: 3, batchIntervalMs: 3500 },
+    });
+  };
+  try {
+    const resolve = async (url) => {
+      running++;
+      peak = Math.max(peak, running);
+      await setImmediate();
+      running--;
+      return "https://news.example.org/" + new URL(url).searchParams.get("url");
+    };
+    const signal = new AbortController().signal;
+    assert.equal(await processCompanion(settings, resolve, signal, work), true);
+    assert.equal(peak, 3);
+    assert.equal(work.intervalMs, 3500);
+    assert.equal(work.results.length, 4);
+    assert.equal(
+      await processCompanion(settings, resolve, signal, work),
+      false,
+    );
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].batch.clientId, work.clientId);
+    assert.deepEqual(
+      calls[1].batch.results,
+      jobs.map(({ leaseId }, index) => ({
+        leaseId,
+        target: "https://news.example.org/" + index,
+      })),
+    );
+    assert.deepEqual(work.results, []);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("a new extension can fall back to a server with the single-link protocol", async () => {
+  const savedFetch = globalThis.fetch;
+  const bodies = [];
+  const work = {
+    clientId: "9af1b7aa-243a-4da9-be8e-070c989e7b5d",
+    results: [],
+  };
+  globalThis.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    bodies.push(body);
+    if (body.batch) return new Response(null, { status: 400 });
+    return url.pathname.endsWith("/pulse")
+      ? Response.json({
+          job: {
+            leaseId: "legacy",
+            url: "https://www.google.com/goto?url=legacy",
+          },
+        })
+      : new Response(null, { status: 204 });
+  };
+  try {
+    const signal = new AbortController().signal;
+    assert.equal(
+      await processCompanion(
+        settings,
+        async () => "https://example.org/article",
+        signal,
+        work,
+      ),
+      true,
+    );
+    assert.deepEqual(bodies, [
+      { claim: true, batch: { clientId: work.clientId, results: [] } },
+      { claim: true },
+      { leaseId: "legacy", target: "https://example.org/article" },
+    ]);
+    assert.ok(work.legacyUntil > Date.now());
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
 test("Chromium alarms wake the background companion without an application tab", async () => {
   const listeners = new Map();
   const event = (type) => ({
@@ -63,6 +158,7 @@ test("Chromium alarms wake the background companion without an application tab",
   });
   let alarm;
   let pings = 0;
+  let clientId;
   globalThis.chrome = {
     runtime: {
       onInstalled: event("installation"),
@@ -75,7 +171,14 @@ test("Chromium alarms wake the background companion without an application tab",
     },
     storage: {
       local: {
-        get: async () => ({ website: settings.website, companionToken: token }),
+        get: async () => ({
+          website: settings.website,
+          companionToken: token,
+          grmGotoClientId: clientId,
+        }),
+        set: async ({ grmGotoClientId }) => {
+          clientId = grmGotoClientId;
+        },
       },
       onChanged: event("storage"),
     },
@@ -91,10 +194,11 @@ test("Chromium alarms wake the background companion without an application tab",
     },
   };
   const original = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, options) => {
     assert.ok(url.pathname.endsWith("/pulse"));
+    assert.equal(JSON.parse(options.body).batch.clientId, clientId);
     pings++;
-    return Response.json({ job: null });
+    return Response.json({ jobs: [] });
   };
   try {
     startBackgroundConnection(() => assert.fail("There is no assigned job"));

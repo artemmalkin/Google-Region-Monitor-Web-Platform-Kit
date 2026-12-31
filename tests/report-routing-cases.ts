@@ -168,10 +168,31 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
       title: "Ytterbium update",
       url: url + "late",
     });
-    const run = () => routeNextReport(db, "", now);
+    let checked = false;
+    const observed = db.$extends({
+      query: {
+        collectionOperation: {
+          async findMany({ args, query }) {
+            if (args.where?.taskId === direct.taskId) {
+              const [probe] = await db.$queryRaw<{ available: boolean }[]>`
+            SELECT pg_try_advisory_xact_lock(190482, 3) AS available
+          `;
+              assert.ok(
+                probe.available,
+                "Reading routing candidates must leave the task lock available",
+              );
+              checked = true;
+            }
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
+    const run = () => routeNextReport(observed, "", now);
     assert.equal(await run(), true);
     assert.equal(await run(), true);
     assert.equal(await run(), false);
+    assert.ok(checked);
     const latest = await db.reportVersion.findUniqueOrThrow({
       where: { id: saved.id },
     });

@@ -37,15 +37,15 @@ export class GotoPolicyController {
         request.sessionId,
       );
       access.require("admin.settings.manage");
-      await writeGotoPolicy(tx, policy);
+      const saved = await writeGotoPolicy(tx, policy);
       await recordAudit(
         tx,
         request.account.id,
         "reports.goto_policy_updated",
         "goto",
-        policy,
+        saved,
       );
-      return policy;
+      return saved;
     });
   }
 }

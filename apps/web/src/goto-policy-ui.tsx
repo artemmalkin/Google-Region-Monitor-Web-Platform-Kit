@@ -21,6 +21,7 @@ export function GotoSettings() {
   const [policy, setPolicy] = useState<GotoPolicy>();
   const [mode, setMode] = useState<GotoPolicy["mode"]>("WATCHED");
   const [loadError, setLoadError] = useState("");
+  const [flowError, setFlowError] = useState("");
   const [saved, setSaved] = useState(false);
   const action = useAction();
   useEffect(() => {
@@ -42,10 +43,24 @@ export function GotoSettings() {
     if (!policy) return;
     const fields = new FormData(event.currentTarget);
     const days = fields.get("backgroundDays");
+    const flow = {
+      batchSize: Number(fields.get("batchSize")),
+      parallelism: Number(fields.get("parallelism")),
+      accountLimit: Number(fields.get("accountLimit")),
+      batchIntervalMs: Number(fields.get("batchIntervalMs")),
+    };
     setSaved(false);
+    setFlowError("");
+    if (flow.parallelism > flow.batchSize) {
+      setFlowError(
+        "Число одновременных переходов не может быть больше размера пачки.",
+      );
+      return;
+    }
     void action.run(async () => {
       const value = await write<GotoPolicy>("admin/goto-policy", "PUT", {
         mode,
+        flow,
         watchSeconds: Number(fields.get("watchSeconds")),
         preferWatched:
           mode === "CONTINUOUS"
@@ -66,13 +81,16 @@ export function GotoSettings() {
   return (
     <section className="panel stack" aria-labelledby="goto-settings-title">
       <h2 id="goto-settings-title">Обработка ссылок Google /goto</h2>
-      <ErrorNotice>{loadError || action.error}</ErrorNotice>
+      <ErrorNotice>{loadError || flowError || action.error}</ErrorNotice>
       {!policy && !loadError && <p role="status">Загружаем настройки…</p>}
       {policy && (
         <form
           className="stack"
           onSubmit={save}
-          onChange={() => setSaved(false)}
+          onChange={() => {
+            setSaved(false);
+            setFlowError("");
+          }}
         >
           <div className="field-grid">
             <label>
@@ -132,6 +150,71 @@ export function GotoSettings() {
                 Сначала обрабатывать открытые отчёты
               </label>
             </div>
+          </fieldset>
+          <fieldset className="stack">
+            <legend>Потоки расширений</legend>
+            <div className="field-grid">
+              <label>
+                Ссылок в пачке на браузер
+                <input
+                  name="batchSize"
+                  type="number"
+                  min="1"
+                  max="8"
+                  required
+                  defaultValue={policy.flow.batchSize}
+                />
+                <small className="muted">
+                  Сколько ссылок браузер получает за одно обращение к сайту.
+                </small>
+              </label>
+              <label>
+                Одновременных переходов в браузере
+                <input
+                  name="parallelism"
+                  type="number"
+                  min="1"
+                  max="4"
+                  required
+                  defaultValue={policy.flow.parallelism}
+                />
+                <small className="muted">
+                  Сколько ссылок из пачки расширение раскрывает одновременно.
+                </small>
+              </label>
+              <label>
+                Выданных ссылок на аккаунт
+                <input
+                  name="accountLimit"
+                  type="number"
+                  min="1"
+                  max="32"
+                  required
+                  defaultValue={policy.flow.accountLimit}
+                />
+                <small className="muted">
+                  Общий предел для всех браузеров одного пользователя.
+                </small>
+              </label>
+              <label>
+                Интервал между запросами пачек, мс
+                <input
+                  name="batchIntervalMs"
+                  type="number"
+                  min="1500"
+                  max="15000"
+                  required
+                  defaultValue={policy.flow.batchIntervalMs}
+                />
+                <small className="muted">
+                  Минимальное время от начала одного запроса до следующего.
+                </small>
+              </label>
+            </div>
+            <p className="muted">
+              Пачки доступны с версии 0.5.4. Старые расширения получают по одной
+              ссылке.
+            </p>
           </fieldset>
           <button type="submit" disabled={action.busy}>
             Сохранить настройки /goto

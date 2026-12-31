@@ -319,7 +319,11 @@ export function Operations({
         </section>
       )}
       {canSystem && <SystemJobs />}
-      {canSystem && <SystemProcesses />}
+      {canSystem && (
+        <SystemProcesses
+          canManageGoto={permissions.includes("admin.settings.manage")}
+        />
+      )}
       {canSystem && <SystemResources />}
       {canPresence && (
         <section className="panel stack">

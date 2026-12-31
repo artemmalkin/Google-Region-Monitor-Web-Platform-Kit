@@ -24,6 +24,7 @@ import {
   renderReport,
 } from "../packages/core/src/collection/report";
 import { parseProviderResult } from "../packages/core/src/collection/results";
+import { gotoKey } from "../packages/core/src/collection/links";
 import {
   claimGoto,
   completeGoto,
@@ -500,6 +501,125 @@ export async function testCollector(
         new Set([firstTarget, secondTarget]),
       );
 
+      const batchLinks = Array.from({ length: 10 }, (_, index) => {
+        const url = "https://www.google.com/goto?url=browser_batch_" + index;
+        return { id: gotoKey(url), url };
+      });
+      const clientA = randomUUID();
+      const clientB = randomUUID();
+      const previousPolicy = await (
+        await request("admin/goto-policy", "GET", cookie)
+      ).json();
+      const flow = {
+        batchSize: 4,
+        parallelism: 3,
+        accountLimit: 8,
+        batchIntervalMs: 3500,
+      };
+      async function exchange(
+        clientId: string,
+        claim = true,
+        results: { leaseId: string; target: string }[] = [],
+      ) {
+        const reply = await extensionPost("pulse", {
+          claim,
+          batch: { clientId, results },
+        });
+        assert.equal(reply.status, 200);
+        return (await reply.json()) as {
+          jobs: { leaseId: string; url: string }[];
+          flow: { parallelism: number; batchIntervalMs: number };
+        };
+      }
+      try {
+        assert.equal(
+          (
+            await request("admin/goto-policy", "PUT", cookie, {
+              ...previousPolicy,
+              flow,
+            })
+          ).status,
+          200,
+        );
+        await db.gotoResolution.createMany({ data: batchLinks });
+        await db.reportGoto.createMany({
+          data: batchLinks.map(({ id }) => ({
+            reportId: version.id,
+            gotoId: id,
+          })),
+        });
+        await db.reportVersion.update({
+          where: { id: version.id },
+          data: { gotoWatchedUntil: new Date(Date.now() + 60_000) },
+        });
+        const [first, second] = await Promise.all([
+          exchange(clientA),
+          exchange(clientB),
+        ]);
+        assert.equal(first.jobs.length, 4);
+        assert.equal(second.jobs.length, 4);
+        assert.equal(first.flow.parallelism, 3);
+        assert.equal(first.flow.batchIntervalMs, 3500);
+        assert.equal(
+          new Set([...first.jobs, ...second.jobs].map(({ url }) => url)).size,
+          8,
+        );
+        assert.deepEqual((await exchange(randomUUID())).jobs, []);
+
+        const abandoned = first.jobs[0];
+        await exchange(clientB, false, [
+          {
+            leaseId: abandoned.leaseId,
+            target: "https://example.org/wrong-browser",
+          },
+        ]);
+        const handedOut = await db.gotoResolution.findUniqueOrThrow({
+          where: { leaseId: abandoned.leaseId },
+        });
+        assert.equal(handedOut.target, null);
+        await db.gotoResolution.update({
+          where: { id: handedOut.id },
+          data: { leaseUntil: new Date(0) },
+        });
+        const results = second.jobs.map(({ leaseId }, index) => ({
+          leaseId,
+          target: `https://example.org/browser-batch/${index}`,
+        }));
+        const continued = await exchange(clientB, true, results);
+        assert.equal(continued.jobs.length, 3);
+        assert.notEqual(
+          continued.jobs.find(({ url }) => url === abandoned.url)?.leaseId,
+          abandoned.leaseId,
+        );
+        assert.ok(continued.jobs.some(({ url }) => url === abandoned.url));
+        assert.deepEqual(
+          new Set(
+            (await exchange(clientB, true, results)).jobs.map(
+              ({ leaseId }) => leaseId,
+            ),
+          ),
+          new Set(continued.jobs.map(({ leaseId }) => leaseId)),
+        );
+        assert.equal(
+          await db.gotoResolution.count({
+            where: {
+              id: { in: batchLinks.map(({ id }) => id) },
+              target: { not: null },
+            },
+          }),
+          4,
+        );
+      } finally {
+        await db.gotoResolution.deleteMany({
+          where: { id: { in: batchLinks.map(({ id }) => id) } },
+        });
+        assert.equal(
+          (await request("admin/goto-policy", "PUT", cookie, previousPolicy))
+            .status,
+          200,
+        );
+      }
+
       await db.apiToken.update({
         where: { id: extensionKey.id },
         data: { lastCompanionSeenAt: new Date(Date.now() - 91_000) },
@@ -571,6 +691,12 @@ export async function testCollector(
         watchSeconds: 120,
         preferWatched: true,
         backgroundDays: null,
+        flow: {
+          batchSize: 4,
+          parallelism: 2,
+          accountLimit: 12,
+          batchIntervalMs: 2500,
+        },
       });
       const viewer = await login({
         email: "viewer@example.test",
@@ -628,6 +754,12 @@ export async function testCollector(
         watchSeconds: 45,
         preferWatched: true,
         backgroundDays: 2,
+        flow: {
+          batchSize: 6,
+          parallelism: 3,
+          accountLimit: 10,
+          batchIntervalMs: 3500,
+        },
       };
       try {
         await processGotoBackground(db);
@@ -648,6 +780,24 @@ export async function testCollector(
         const updated = await request(policyPath, "PUT", cookie, continuous);
         assert.equal(updated.status, 200);
         assert.deepEqual(await updated.json(), continuous);
+        const { flow, ...legacySettings } = continuous;
+        const legacyUpdate = await request(
+          policyPath,
+          "PUT",
+          cookie,
+          legacySettings,
+        );
+        assert.equal(legacyUpdate.status, 200);
+        assert.deepEqual((await legacyUpdate.json()).flow, flow);
+        assert.equal(
+          (
+            await request(policyPath, "PUT", cookie, {
+              ...continuous,
+              flow: { ...flow, batchSize: 2 },
+            })
+          ).status,
+          400,
+        );
         assert.deepEqual(
           (await exportData(db, ["settings"])).settings?.goto,
           continuous,

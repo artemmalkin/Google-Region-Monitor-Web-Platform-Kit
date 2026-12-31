@@ -536,7 +536,7 @@ const gotoModes: Record<string, string> = {
   PAUSED: "На паузе",
 };
 
-function ProcessContents() {
+function ProcessContents({ canManageGoto }: { canManageGoto: boolean }) {
   const snapshot = useSnapshot<Activity>("admin/system/activity", 15_000);
   const data = snapshot?.data;
   if (!data)
@@ -597,6 +597,9 @@ function ProcessContents() {
         <p className="muted">
           Возможность взять ссылку зависит от режима и связи с расширением.
         </p>
+        {canManageGoto && (
+          <a href="#goto-settings-title">Настроить потоки GOTO</a>
+        )}
       </details>
       <details className="system-detail">
         <summary>
@@ -666,11 +669,11 @@ function ProcessContents() {
   );
 }
 
-export function SystemProcesses() {
+export function SystemProcesses({ canManageGoto }: { canManageGoto: boolean }) {
   return (
     <>
       <Panel id="background" title="Расписания и фоновые процессы">
-        <ProcessContents />
+        <ProcessContents canManageGoto={canManageGoto} />
       </Panel>
       <Panel id="rss" title="Сканирование RSS-лент">
         <RssActivityContents />

@@ -47,21 +47,63 @@ export function rankReportEntries<T extends ReportKeywordArticle>(
   options: KeywordOptions,
 ) {
   if (!importantKeywords?.length) return entries;
-  const rules = importantKeywords.map((query) =>
-    compileRssQuery(query, options),
-  );
-  return entries
-    .map((entry) => {
-      const text = searchText(entry, options);
-      const scores = rules.map((rule) => rule(text));
-      return {
-        entry,
-        strongest: Math.max(...scores),
-        total: scores.reduce((sum, score) => sum + score, 0),
-      };
-    })
-    .sort((a, b) => b.strongest - a.strongest || b.total - a.total)
+  return sortedScores(entries.map(reportScorer<T>(importantKeywords, options)));
+}
+
+type ReportScore<T> = {
+  entry: T;
+  strongest: number;
+  total: number;
+  priority: number;
+};
+
+function reportScorer<T extends ReportKeywordArticle>(
+  keywords: string[],
+  options: KeywordOptions,
+) {
+  const rules = keywords.map((query) => compileRssQuery(query, options));
+  return (entry: T): ReportScore<T> => {
+    const text = searchText(entry, options);
+    let strongest = 0;
+    let total = 0;
+    let priority = rules.length;
+    for (const [index, rule] of rules.entries()) {
+      const score = rule(text);
+      if (score > strongest) {
+        strongest = score;
+        priority = index;
+      }
+      total += score;
+    }
+    return { entry, strongest, total, priority };
+  };
+}
+
+function sortedScores<T>(scores: ReportScore<T>[]) {
+  return scores
+    .sort(
+      (a, b) =>
+        b.strongest - a.strongest ||
+        b.total - a.total ||
+        a.priority - b.priority,
+    )
     .map(({ entry }) => entry);
+}
+
+export async function rerankSavedEntries<T extends ReportKeywordArticle>(
+  entries: T[],
+  keywords: string[],
+  options: KeywordOptions,
+  yieldControl: () => Promise<void>,
+) {
+  if (!keywords.length) return entries;
+  const score = reportScorer<T>(keywords, options);
+  const scores = [];
+  for (const [index, entry] of entries.entries()) {
+    if (index % 16 === 0) await yieldControl();
+    scores.push(score(entry));
+  }
+  return sortedScores(scores);
 }
 
 export type ReportKeywordOccurrence = TextMark & {

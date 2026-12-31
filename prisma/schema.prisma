@@ -170,6 +170,7 @@ model Profile {
   tasks    Task[]
   schedules ProfileSchedule[]
   reports  Report[]
+  rankingUpdate ReportRankingUpdate?
 
   @@index([profileType, visibility, isActive])
 }
@@ -403,6 +404,16 @@ model Report {
   latestSuccessfulVersion   ReportVersion?  @relation("LatestReport", fields: [latestSuccessfulVersionId], references: [id], onDelete: Restrict)
 }
 
+model ReportRankingUpdate {
+  profileId     String   @id
+  generation    BigInt   @default(1)
+  beforeVersion Int?
+  queuedAt      DateTime @default(now()) @db.Timestamptz(3)
+  profile       Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([queuedAt, profileId])
+}
+
 model ReportVersion {
   id               String       @id @default(uuid()) @db.Uuid
   reportId         String       @db.Uuid
@@ -439,17 +450,18 @@ model ReportVersion {
 }
 
 model GotoResolution {
-  id         String       @id @db.Char(64)
-  url        String
-  target     String?
-  attempts   Int          @default(0)
-  readyAt    DateTime     @default(now()) @db.Timestamptz(3)
-  updatedAt  DateTime     @updatedAt @db.Timestamptz(3)
-  leaseId    String?      @unique @db.Uuid
-  leasedTo   String?      @db.Uuid
-  leaseUntil DateTime?    @db.Timestamptz(3)
-  resolvedBy String?      @db.Uuid
-  reports    ReportGoto[]
+  id             String       @id @db.Char(64)
+  url            String
+  target         String?
+  attempts       Int          @default(0)
+  readyAt        DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+  leaseId        String?      @unique @db.Uuid
+  leasedTo       String?      @db.Uuid
+  leaseClientKey String?
+  leaseUntil     DateTime?    @db.Timestamptz(3)
+  resolvedBy     String?      @db.Uuid
+  reports        ReportGoto[]
 
   @@index([leasedTo, leaseUntil])
   @@index([updatedAt])
@@ -601,6 +613,7 @@ model GotoPolicy {
   watchSeconds   Int      @default(120)
   preferWatched  Boolean  @default(true)
   backgroundDays Int?
+  flow           Json?
 }
 
 model DailyLink {

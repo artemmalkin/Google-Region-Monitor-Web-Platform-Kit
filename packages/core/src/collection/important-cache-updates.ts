@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { setImmediate as yieldToWorker } from "node:timers/promises";
 import { profileLock } from "../access";
 import { socialMediaHost } from "../media-regionality";
 import { gdeltCountry } from "../rss/countries";
@@ -16,8 +17,10 @@ import {
   type RoutedReportItem,
 } from "./report";
 import {
-  lockedGlobalReport,
-  updateAugmentedReport,
+  augmentationData,
+  commitAugmentation,
+  latestGlobalReport,
+  readGlobalReport,
 } from "./report-augmentation";
 import { routedMatcher, routingProfile } from "./routed-articles";
 import { object } from "./results";
@@ -200,12 +203,14 @@ export async function refreshImportantCacheReports(
       byCountry.has(country) ? [domain] : [],
     );
     if (domains.length) {
+      let scanned = 0;
       for await (const { context, domain, ...row } of readCache(
         db,
         domains,
         cutoff,
         now,
       )) {
+        if (++scanned % 32 === 0) await yieldToWorker();
         const country = countryByDomain.get(domain)!;
         for (const record of byCountry.get(country) ?? []) {
           const window =
@@ -231,45 +236,38 @@ export async function refreshImportantCacheReports(
       for (const record of list) if (record.items.length) updates.push(record);
   }
 
-  if (!updates.length) {
-    await db.reportCacheUpdate.deleteMany({ where: { OR: queued } });
-    await db.reportCacheUpdate.updateMany({
-      where: { domain: { in: queued.map(({ domain }) => domain) } },
-      data: { queuedAt: now },
-    });
-    return;
-  }
-  await db.$transaction(
-    async (tx) => {
-      await profileLock(tx);
-      await taskLock(tx);
-      let stale = false;
-      for (const { target, items } of updates) {
+  let stale = false;
+  for (const { target, items } of updates) {
+    const version = await readGlobalReport(db, target.profileId);
+    if (!version || version.id !== target.id) {
+      stale = true;
+      continue;
+    }
+    if (!isRenderedReport(version.content)) continue;
+    const merged = appendRoutedArticles(version.content, items, secret);
+    const data =
+      merged !== version.content ? augmentationData(version, merged) : null;
+    const saved = await db.$transaction(
+      async (tx) => {
+        await profileLock(tx);
+        await taskLock(tx);
         const profile = await tx.profile.findUnique({
           where: { id: target.profileId },
           select: { isActive: true, currentRevision: true, deletedAt: true },
         });
-        if (!profile?.isActive || profile.deletedAt) continue;
-        const version = await lockedGlobalReport(tx, target.profileId);
-        if (!version || !isRenderedReport(version.content)) continue;
-        if (
-          profile.currentRevision !== target.profileRevision ||
-          version.id !== target.id
-        ) {
-          stale = true;
-          continue;
-        }
-        const merged = appendRoutedArticles(version.content, items, secret);
-        if (merged !== version.content)
-          await updateAugmentedReport(tx, version, merged);
-      }
-      if (!stale)
-        await tx.reportCacheUpdate.deleteMany({ where: { OR: queued } });
-      await tx.reportCacheUpdate.updateMany({
-        where: { domain: { in: queued.map(({ domain }) => domain) } },
-        data: { queuedAt: now },
-      });
-    },
-    { timeout: 45_000 },
-  );
+        if (!profile?.isActive || profile.deletedAt) return true;
+        if (profile.currentRevision !== target.profileRevision) return false;
+        return data
+          ? commitAugmentation(tx, target.profileId, version, data)
+          : (await latestGlobalReport(tx, target.profileId))?.id === version.id;
+      },
+      { timeout: 15_000 },
+    );
+    if (!saved) stale = true;
+  }
+  if (!stale) await db.reportCacheUpdate.deleteMany({ where: { OR: queued } });
+  await db.reportCacheUpdate.updateMany({
+    where: { domain: { in: queued.map(({ domain }) => domain) } },
+    data: { queuedAt: now },
+  });
 }

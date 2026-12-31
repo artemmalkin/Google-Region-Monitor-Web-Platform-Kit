@@ -3,6 +3,7 @@ import { refreshRss } from "../../../packages/core/src/rss/refresh";
 import { refreshGdelt } from "../../../packages/core/src/rss/gdelt";
 import { routeNextReport } from "../../../packages/core/src/collection/report-routing";
 import { refreshImportantCacheReports } from "../../../packages/core/src/collection/important-cache-updates";
+import { rerankNextGlobalReport } from "../../../packages/core/src/collection/report-ranking";
 
 export function startRss(db: PrismaClient, secret: string) {
   const controller = new AbortController();
@@ -11,6 +12,17 @@ export function startRss(db: PrismaClient, secret: string) {
   let gdeltTimer: ReturnType<typeof setTimeout> | undefined;
   let routing: Promise<boolean | void> | undefined;
   let important: Promise<void> | undefined;
+  let ranking: Promise<void> | undefined;
+  function tickRanking() {
+    ranking ??= rerankNextGlobalReport(db, secret, controller.signal)
+      .catch(() => {
+        if (!controller.signal.aborted)
+          console.error("Saved report ranking update failed.");
+      })
+      .finally(() => {
+        ranking = undefined;
+      });
+  }
   function tick() {
     active ??= refreshRss(db, controller.signal)
       .catch(() => console.error("RSS update failed."))
@@ -40,12 +52,15 @@ export function startRss(db: PrismaClient, secret: string) {
       });
   }
   const timer = setInterval(tick, 15_000);
+  const rankingTimer = setInterval(tickRanking, 2000);
   tick();
+  tickRanking();
   tickGdelt();
   return () => {
     clearInterval(timer);
+    clearInterval(rankingTimer);
     clearTimeout(gdeltTimer);
     controller.abort();
-    return Promise.all([active, gdelt, routing, important]);
+    return Promise.all([active, gdelt, routing, important, ranking]);
   };
 }

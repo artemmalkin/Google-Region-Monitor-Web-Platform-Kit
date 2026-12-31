@@ -78,10 +78,11 @@ export async function testReportSupplements(
     taskId: string,
     report: ReturnType<typeof compileReport>,
     at: Date,
+    store = db,
   ) {
     assert.ok(await startTask(db, taskId, 1, at));
     await finishTask(
-      db,
+      store,
       taskId,
       1,
       {
@@ -214,6 +215,23 @@ export async function testReportSupplements(
       options.queries.map(({ text }) => text),
       ["extra selected query"],
     );
+    let replacedSnapshot = false;
+    const concurrent = db.$extends({
+      query: {
+        reportVersion: {
+          async findFirst({ args, query }) {
+            if (args.select?.gotoRevision && !replacedSnapshot) {
+              replacedSnapshot = true;
+              await db.reportVersion.update({
+                where: { id: target.id },
+                data: { gotoRevision: { increment: 1 } },
+              });
+            }
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaClient;
     await publish(
       run.task.id,
       buildReport(
@@ -226,13 +244,16 @@ export async function testReportSupplements(
         "scrape",
       ),
       due,
+      concurrent,
     );
+    assert.ok(replacedSnapshot);
     const merged = await db.reportVersion.findUniqueOrThrow({
       where: { id: target.id },
     });
     assert.ok(isRenderedReport(merged.content));
     assert.deepEqual(merged.generatedAt, target.generatedAt);
     assert.equal(merged.content.summary.links, 2);
+    assert.equal(merged.gotoRevision, target.gotoRevision + 2);
     assert.equal(merged.content.summary.supplementalLinks, 1);
     assert.equal(merged.content.options.pagesPerQuery, 1);
     assert.equal(merged.content.queries[1]?.text, "extra selected query");
