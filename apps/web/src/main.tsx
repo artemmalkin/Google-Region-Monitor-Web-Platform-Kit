@@ -18,7 +18,7 @@ import {
   type Access,
 } from "./security-ui";
 import { ReportHistory, Tasks } from "./monitoring-ui";
-import { Operations, presenceNotice, usePresence } from "./operations-ui";
+import { Operations, usePresence } from "./operations-ui";
 import { ReportsWorkspace, type ReportsSection } from "./reports-ui";
 import { Integration } from "./integration-ui";
 import { Schedules } from "./schedules-ui";
@@ -90,7 +90,6 @@ function Login({
         >
           <h1 id="login-title">Вход в систему</h1>
           <p>Учётные записи выдаёт администратор.</p>
-          <p>{presenceNotice}</p>
           {notice && (
             <p className="success" role="status">
               {notice}

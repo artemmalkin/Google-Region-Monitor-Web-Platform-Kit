@@ -9,9 +9,6 @@ import { useEffect, useRef, useState } from "react";
 import { api, messageFor } from "./api";
 import { ErrorNotice } from "./security-ui";
 
-export const presenceNotice =
-  "Администратор видит ваш статус, открытый раздел этого сайта и время последнего визита.";
-
 const pages: Record<string, string> = {
   catalog: "Профили",
   security: "Безопасность",
