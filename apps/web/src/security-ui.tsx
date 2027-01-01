@@ -14,6 +14,10 @@ export type Access = {
   system: boolean;
   administrator: boolean;
   companionPaired: boolean;
+  reportExtension?: {
+    version: string;
+    status: "permission" | "connected" | "outdated" | "offline";
+  };
 };
 
 export function useAction() {

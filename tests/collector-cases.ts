@@ -12,6 +12,7 @@ import {
   finishGdeltFile,
 } from "../packages/core/src/rss/gdelt-queue";
 import { testCrossCountryRouting } from "./report-routing-cases";
+import { requiredReportExtensionVersion } from "../apps/api/src/report-extension";
 import { refreshGdelt, gdeltMonitorId } from "../packages/core/src/rss/gdelt";
 import { gdeltFile } from "../packages/core/src/rss/gdelt-stream";
 import { collectRssReportItems } from "../packages/core/src/rss/search";
@@ -2925,6 +2926,114 @@ export async function testCollector(
       assert.equal(audit?.pathTemplate, "/api/v1/reports/:profileId/latest");
       assert.equal(audit?.apiTokenId, limited.id);
       assert.ok(!JSON.stringify(audit).includes("secret-value"));
+    },
+  );
+
+  await t.test(
+    "report access can require a recent pulse from the bundled extension",
+    async () => {
+      const owner = await db.user.findUniqueOrThrow({
+        where: { email: root.email },
+      });
+      const accountPath = "admin/users/" + owner.id;
+      const report = await db.report.findUniqueOrThrow({
+        where: { key: "profile:" + profile.id },
+      });
+      const versionId = report.latestSuccessfulVersionId;
+      assert.ok(versionId);
+      const reportPath = "reports/" + versionId;
+      const bearer = "grm_" + randomToken();
+      const token = await db.apiToken.create({
+        data: {
+          userId: owner.id,
+          name: "Report extension requirement",
+          tokenHash: tokenHash(bearer),
+          scopes: ["companion.connect", "api.reports.read"],
+          expiresAt: new Date(Date.now() + 60 * 60_000),
+        },
+      });
+      const clientId = randomUUID();
+      const external = () =>
+        fetch(base + "/api/v1/external/report-versions/" + versionId, {
+          headers: { Authorization: "Bearer " + bearer },
+        });
+      const pulse = (extensionVersion: string) =>
+        fetch(base + "/api/v1/companion/v1/extension/pulse", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + bearer,
+            Origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+            "X-GRM-Extension-Version": extensionVersion,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ claim: false, batch: { clientId } }),
+        });
+      async function availability(status: string) {
+        const account = await request("account/access", "GET", cookie);
+        assert.equal(account.status, 200);
+        assert.deepEqual((await account.json()).reportExtension, {
+          status,
+          version: requiredReportExtensionVersion,
+        });
+      }
+      async function blocked(response: Response) {
+        assert.equal(response.status, 403);
+        assert.equal((await response.json()).code, "REPORT_EXTENSION_REQUIRED");
+      }
+
+      try {
+        assert.equal(
+          (await request(reportPath + "/preview", "GET", cookie)).status,
+          200,
+        );
+        const updated = await request(accountPath, "PATCH", cookie, {
+          reportsRequireExtension: true,
+        });
+        assert.equal(updated.status, 200);
+        assert.equal((await updated.json()).reportsRequireExtension, true);
+        await availability("offline");
+        await blocked(await request(path + "/report", "GET", cookie));
+        await blocked(await request(reportPath + "/preview", "GET", cookie));
+        await blocked(
+          await request(reportPath + "/content?format=json", "GET", cookie),
+        );
+        await blocked(await external());
+
+        assert.equal((await pulse("0.1.0")).status, 200);
+        await availability("outdated");
+        await blocked(await external());
+
+        assert.equal((await pulse(requiredReportExtensionVersion)).status, 200);
+        await availability("connected");
+        assert.equal(
+          (await request(reportPath + "/preview", "GET", cookie)).status,
+          200,
+        );
+        assert.equal((await external()).status, 200);
+
+        await db.companionBrowser.updateMany({
+          where: { tokenId: token.id, clientId },
+          data: { lastSeenAt: new Date(Date.now() - 120_000) },
+        });
+        await availability("offline");
+        await blocked(await external());
+
+        assert.equal(
+          (
+            await request(accountPath, "PATCH", cookie, {
+              reportsRequireExtension: false,
+            })
+          ).status,
+          200,
+        );
+        assert.equal((await external()).status, 200);
+      } finally {
+        await db.user.update({
+          where: { id: owner.id },
+          data: { reportsRequireExtension: owner.reportsRequireExtension },
+        });
+        await db.apiToken.delete({ where: { id: token.id } });
+      }
     },
   );
 

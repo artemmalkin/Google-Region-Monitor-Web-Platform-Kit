@@ -314,7 +314,14 @@ async function restoreAccounts(
       );
     return { ...entry, groupId };
   });
-  await writeRows(tx, user, accounts.accounts);
+  await writeRows(
+    tx,
+    user,
+    accounts.accounts.map((entry) => ({
+      ...entry,
+      reportsRequireExtension: entry.reportsRequireExtension ?? false,
+    })),
+  );
   await tx.userGroupAssignment.deleteMany({ where: { userId: { in: ids } } });
   await tx.userPermissionOverride.deleteMany({
     where: { userId: { in: ids } },

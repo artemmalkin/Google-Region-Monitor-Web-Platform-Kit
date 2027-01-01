@@ -505,6 +505,10 @@ export class MonitoringService {
     });
     const items = tasks.map((task) => ({
       ...task,
+      reportVersion:
+        access.reportExtension && access.reportExtension.status !== "connected"
+          ? null
+          : task.reportVersion,
       canCancel: cancellationAllowed(access, user, task),
       canReadReport: access.allows("reports.view", "profile:" + task.profileId),
       canExportReport: access.allows(
@@ -614,7 +618,14 @@ export class MonitoringService {
       access.require("api.tasks.read", "profile:" + task.profileId);
       if (task.type === "CUSTOM_QUERY") throw new NotFoundException();
     }
-    return { ...task, profile: { name: task.profile.name } };
+    return {
+      ...task,
+      profile: { name: task.profile.name },
+      reportVersion:
+        access.reportExtension && access.reportExtension.status !== "connected"
+          ? null
+          : task.reportVersion,
+    };
   }
 
   cancel(request: MonitoringActor, id: string) {
@@ -1079,6 +1090,7 @@ export class MonitoringService {
     const db = this.runtime.database;
     const user = request.account.id;
     const access = await readAccess(db, user, request.sessionId);
+    access.requireReportConnection();
     const privateProfiles = (await db.profile.findMany())
       .filter(
         (profile) =>
@@ -1114,6 +1126,7 @@ export class MonitoringService {
     const db = this.runtime.database;
     const userId = request.account.id;
     const access = await readAccess(db, userId, request.sessionId);
+    access.requireReportConnection();
     const profiles = (await db.profile.findMany()).filter(
       (profile) =>
         readProfile(access, profile, userId) &&
@@ -1198,6 +1211,7 @@ export class MonitoringService {
     userId: string,
     id: string,
   ) {
+    access.requireReportConnection();
     const row = await db.reportVersion.findUnique({
       where: { id },
       select: {
@@ -1322,6 +1336,7 @@ export class MonitoringService {
       request.sessionId,
       request.apiTokenId,
     );
+    access.requireReportConnection();
     let version = await db.reportVersion.findUnique({
       where: { id },
       include: { task: { include: { profile: true } } },

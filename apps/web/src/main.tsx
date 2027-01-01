@@ -170,15 +170,39 @@ function Workspace({
 
   useEffect(() => {
     const controller = new AbortController();
-    void api<Access>("account/access", { signal: controller.signal })
-      .then(setAccess)
-      .catch((failure) => {
+    let loading = false;
+    async function refreshAccess() {
+      if (loading) return;
+      loading = true;
+      try {
+        const next = await api<Access>("account/access", {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setAccess((previous) =>
+          JSON.stringify(previous) === JSON.stringify(next) ? previous : next,
+        );
+        setLoadError("");
+      } catch (failure) {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && failure.status === 401)
           onSignedOut();
         else setLoadError(messageFor(failure));
-      });
-    return () => controller.abort();
+      } finally {
+        loading = false;
+      }
+    }
+
+    void refreshAccess();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshAccess();
+    }, 15_000);
+    window.addEventListener("focus", refreshAccess);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshAccess);
+    };
   }, [onSignedOut, accessRevision]);
 
   const permissions = access?.permissions ?? [];
@@ -263,6 +287,13 @@ function Workspace({
       : canProfiles
         ? "profile"
         : "daily";
+  const reportGate = access?.reportExtension;
+  const showReportGate =
+    current === "reports" &&
+    visibleReportSection !== "daily" &&
+    visibleReportSection !== "tasks" &&
+    reportGate &&
+    reportGate.status !== "connected";
   usePresence(
     current !== "reports"
       ? current
@@ -466,14 +497,54 @@ function Workspace({
           Загружаем меню…
         </p>
       )}
-      {access && extension && current !== "extension" && (
+      {access && extension && current !== "extension" && !showReportGate && (
         <ExtensionBanner
           known={access.companionPaired || companion.seen}
           status={companion.status}
           onSetup={() => setPage("extension")}
         />
       )}
-      {access && current === "reports" && (
+      {showReportGate && (
+        <main className="catalog">
+          <section
+            className="panel stack"
+            aria-labelledby="report-access-title"
+          >
+            <h1 id="report-access-title">
+              Подключите расширение для доступа к отчётам
+            </h1>
+            <p role="status">
+              {reportGate.status === "permission"
+                ? "Обратитесь к администратору, чтобы получить право на подключение расширения."
+                : reportGate.status === "outdated"
+                  ? `Подключена другая версия. Установите версию ${reportGate.version} и дождитесь её подключения.`
+                  : `Установите или включите расширение версии ${reportGate.version} и подключите его к своей учётной записи.`}
+            </p>
+            {extension && (
+              <>
+                <p>Отчёты откроются автоматически после подключения.</p>
+                <div className="actions">
+                  <a
+                    className="primary-link"
+                    href="/downloads/companion.zip"
+                    download
+                  >
+                    Скачать расширение
+                  </a>
+                  <button
+                    className="outline"
+                    type="button"
+                    onClick={() => setPage("extension")}
+                  >
+                    Инструкция с картинками
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+        </main>
+      )}
+      {access && current === "reports" && !showReportGate && (
         <ReportsWorkspace
           initialVersion={reportLink}
           accountId={account.id}

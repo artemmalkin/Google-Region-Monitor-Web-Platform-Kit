@@ -41,6 +41,7 @@ model User {
   updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
 
   companionLogsEnabled Boolean @default(false)
+  reportsRequireExtension Boolean @default(false)
   rssBrowserEnabled Boolean?
 
   groupAssignment   UserGroupAssignment?

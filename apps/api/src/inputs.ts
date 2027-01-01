@@ -22,6 +22,7 @@ export const accountEditBody = z
     displayName: displayName.optional(),
     groupId: uuid.optional(),
     status: z.enum(["ACTIVE", "BLOCKED", "DISABLED"]).optional(),
+    reportsRequireExtension: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0);
 

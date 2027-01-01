@@ -15,6 +15,10 @@ import { Prisma } from "@prisma/client";
 import helmet from "helmet";
 import { AccountController, HealthController } from "./controllers";
 import { Runtime } from "./runtime";
+import {
+  reportExtensionErrorCode,
+  ReportExtensionRequired,
+} from "./report-extension";
 import { NoticesController } from "./notices";
 import {
   CompanionController,
@@ -128,6 +132,12 @@ class SafeErrors {
       response.status(status).json({
         code: errorCodes[status],
         message: error.message,
+        requestId: response.getHeader("X-Request-Id"),
+      });
+    } else if (error instanceof ReportExtensionRequired) {
+      response.status(403).json({
+        code: reportExtensionErrorCode,
+        message: reportExtensionErrorCode,
         requestId: response.getHeader("X-Request-Id"),
       });
     } else if (error instanceof HttpException) {

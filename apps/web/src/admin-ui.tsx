@@ -18,6 +18,7 @@ type User = {
   email: string;
   displayName: string;
   status: "ACTIVE" | "BLOCKED" | "DISABLED" | "INVITED";
+  reportsRequireExtension: boolean;
   canSetInitialPassword: boolean;
   groupAssignment?: { group: Pick<Group, "id" | "name" | "isSystem"> };
   overrides: {
@@ -101,6 +102,7 @@ function UserPanel({
       await write(base, "PATCH", {
         displayName: form.get("displayName"),
         ...(groupId && { groupId }),
+        reportsRequireExtension: form.has("reportsRequireExtension"),
       });
       await onChanged();
     });
@@ -158,6 +160,16 @@ function UserPanel({
                 ))}
               </select>
             </label>
+            <div className="check-list">
+              <label>
+                <input
+                  type="checkbox"
+                  name="reportsRequireExtension"
+                  defaultChecked={user.reportsRequireExtension}
+                />
+                Требовать актуальное расширение для доступа к отчётам
+              </label>
+            </div>
             <button disabled={action.busy}>Сохранить данные</button>
           </form>
           <div className="actions">

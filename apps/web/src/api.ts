@@ -40,7 +40,10 @@ export type ProfileConfig = {
 export type ProfileDetail = Profile & { config: ProfileConfig };
 
 export class ApiError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly code?: string,
+  ) {
     super("API request failed");
   }
 }
@@ -50,13 +53,24 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     credentials: "same-origin",
   });
-  if (!response.ok) throw new ApiError(response.status);
+  if (!response.ok) {
+    const body =
+      response.status === 403
+        ? await response.json().catch(() => undefined)
+        : undefined;
+    throw new ApiError(
+      response.status,
+      typeof body?.code === "string" ? body.code : undefined,
+    );
+  }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
 export function messageFor(error: unknown): string {
   if (error instanceof ApiError) {
+    if (error.code === "REPORT_EXTENSION_REQUIRED")
+      return "Для доступа к отчётам подключите актуальное расширение.";
     if (error.status === 401) return "Проверьте email и пароль.";
     if (error.status === 429)
       return "Слишком много попыток. Попробуйте через 15 минут.";

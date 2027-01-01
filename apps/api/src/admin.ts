@@ -51,6 +51,7 @@ const userView = {
   email: true,
   displayName: true,
   status: true,
+  reportsRequireExtension: true,
   createdAt: true,
   lastLoginAt: true,
   passwordHash: true,
@@ -360,6 +361,7 @@ export class AdminService {
         data: {
           displayName: body.displayName,
           status: body.status,
+          reportsRequireExtension: body.reportsRequireExtension,
           groupAssignment: nextGroup
             ? {
                 upsert: {
@@ -389,6 +391,9 @@ export class AdminService {
       await recordAudit(tx, request.account.id, "account.updated", id, {
         status: user.status,
         groupId: user.groupAssignment?.group.id ?? null,
+        ...(body.reportsRequireExtension !== undefined && {
+          reportsRequireExtension: user.reportsRequireExtension,
+        }),
       });
       return publicUser(user);
     });

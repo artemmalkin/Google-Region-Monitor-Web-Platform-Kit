@@ -138,6 +138,9 @@ export class AccountSecurity {
       system: access.system,
       administrator: access.administrator,
       companionPaired,
+      ...(access.reportExtension && {
+        reportExtension: access.reportExtension,
+      }),
     };
   }
 
