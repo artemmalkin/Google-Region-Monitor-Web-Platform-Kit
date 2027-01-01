@@ -5,6 +5,7 @@ import { socialMediaHost } from "../media-regionality";
 import { gdeltCountry } from "../rss/countries";
 import { rssSettings } from "../rss/refresh";
 import {
+  routedReportWindow,
   rssKeywordsInput,
   rssRetentionStart,
   rssSearchWindow,
@@ -179,6 +180,7 @@ export async function refreshImportantCacheReports(
         match: ReturnType<typeof routedMatcher>;
         previous: ReturnType<typeof rssSearchWindow>;
         current: ReturnType<typeof rssSearchWindow>;
+        routed: ReturnType<typeof routedReportWindow>;
       }[]
     >();
     for (const target of eligible) {
@@ -196,6 +198,13 @@ export async function refreshImportantCacheReports(
           timezone,
         ),
         current: rssSearchWindow(target.period, dates, now, timezone),
+        routed: routedReportWindow(
+          target.period,
+          dates,
+          target.generatedAt,
+          now,
+          timezone,
+        ),
       });
       byCountry.set(target.country, countriesTargets);
     }
@@ -214,9 +223,11 @@ export async function refreshImportantCacheReports(
         const country = countryByDomain.get(domain)!;
         for (const record of byCountry.get(country) ?? []) {
           const window =
-            row.detectedAt > record.target.generatedAt
-              ? record.current
-              : record.previous;
+            row.source === undefined
+              ? record.routed
+              : row.detectedAt > record.target.generatedAt
+                ? record.current
+                : record.previous;
           if (
             (window.gte && row.detectedAt < window.gte) ||
             (window.lt && row.detectedAt >= window.lt) ||

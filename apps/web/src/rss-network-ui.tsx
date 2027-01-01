@@ -493,8 +493,12 @@ export function RssTrafficPanel() {
         {snapshot?.data && (
           <>
             <p>
-              Всего <strong>{bytesLabel(sum("direct") + sum("proxy"))}</strong>{" "}
-              · напрямую {bytesLabel(sum("direct"))} · через прокси{" "}
+              Всего{" "}
+              <strong>
+                {bytesLabel(sum("direct") + sum("extension") + sum("proxy"))}
+              </strong>{" "}
+              · напрямую {bytesLabel(sum("direct"))} · через расширения{" "}
+              {bytesLabel(sum("extension"))} · через прокси{" "}
               {bytesLabel(sum("proxy"))}
             </p>
             {days.size ? (
@@ -504,6 +508,7 @@ export function RssTrafficPanel() {
                     <tr>
                       <th>Дата</th>
                       <th>Напрямую</th>
+                      <th>Через расширения</th>
                       <th>Через прокси</th>
                       <th>Запросы</th>
                       <th>Ошибки сети и чтения</th>
@@ -516,6 +521,12 @@ export function RssTrafficPanel() {
                         <td>
                           {bytesLabel(
                             entries.find((row) => row.route === "direct")
+                              ?.bytes ?? 0,
+                          )}
+                        </td>
+                        <td>
+                          {bytesLabel(
+                            entries.find((row) => row.route === "extension")
                               ?.bytes ?? 0,
                           )}
                         </td>
@@ -552,8 +563,10 @@ export function RssTrafficPanel() {
         )}
         <p className="muted">
           Учитываются полученные тела ответов в исходном размере и
-          приблизительный объём HTTP-заголовков. Служебный трафик сети и прокси,
-          GDELT и ручные проверки подключения в этот счётчик не входят.
+          приблизительный объём HTTP-заголовков. Для расширений при отсутствии
+          Content-Length используется размер прочитанного тела. Служебный трафик
+          сети и прокси, GDELT и ручные проверки подключения в этот счётчик не
+          входят.
         </p>
       </div>
     </details>

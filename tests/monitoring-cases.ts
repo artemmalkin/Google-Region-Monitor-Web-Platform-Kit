@@ -586,10 +586,14 @@ export async function testMonitoring(
   );
 
   await t.test(
-    "scheduled supplements and important cache hits extend the current global version",
+    "scheduled and manual supplements and important cache hits extend the current global version",
     () =>
-      testReportSupplements(db, (path, method, body) =>
-        request(path, method, rootCookie, body),
+      testReportSupplements(
+        db,
+        (path, method, body, key) =>
+          request(path, method, rootCookie, body, key),
+        (path, method, body, key) =>
+          request(path, method, premiumCookie, body, key),
       ),
   );
   await t.test(

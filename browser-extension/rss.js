@@ -1,0 +1,144 @@
+function publicSource(address) {
+  try {
+    const url = new URL(address);
+    if (url.protocol !== "https:" || url.port || url.username || url.password)
+      return null;
+    const host = url.hostname.replace(/\.$/, "");
+    const domain = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(host) && /[a-z]/i.test(host);
+    if (!domain || /(?:^|\.)(?:localhost|local|internal|onion|home\.arpa)$/i.test(host))
+      return null;
+    if ([...url.searchParams].some(([name, value]) => name !== "feed" || !/^[a-z0-9_-]{1,24}$/i.test(value)))
+      return null;
+    url.hash = "";
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchRssJob(job, signal, request = fetch) {
+  const result = {
+    jobId: job.id,
+    leaseId: job.leaseId,
+    status: null,
+    body: "",
+    etag: null,
+    lastModified: null,
+    contentType: null,
+    retryAfter: null,
+    links: "",
+    responseBytes: 0,
+    headerBytes: 0,
+  };
+  const url = publicSource(job.url);
+  if (!url || signal.aborted) return result;
+  const maxBytes = Math.min(768 * 1024, Math.max(1, Number(job.maxBytes) || 0));
+  const timeoutMs = Math.min(8000, Math.max(100, Number(job.timeoutMs) || 0));
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  let reader;
+  let received = 0;
+  try {
+    const response = await request(url, {
+      method: "GET",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      cache: "no-store",
+      redirect: "error",
+      targetAddressSpace: "public",
+      signal: deadline,
+      headers: {
+        accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, application/feed+json, text/html;q=0.8, */*;q=0.2",
+        ...(job.etag && { "if-none-match": job.etag }),
+        ...(job.lastModified && { "if-modified-since": job.lastModified }),
+      },
+    });
+    const h = (name, limit) => response.headers.get(name)?.slice(0, limit) || null;
+    for (const [name, value] of response.headers) result.headerBytes += name.length + value.length + 4;
+    result.headerBytes = Math.min(result.headerBytes + 34, 65536);
+    result.etag = h("etag", 512);
+    result.lastModified = h("last-modified", 128);
+    result.contentType = h("content-type", 256);
+    result.retryAfter = h("retry-after", 128);
+    result.links = h("link", 4096) ?? "";
+    reader = response.body?.getReader();
+    if (response.ok && reader) {
+      const blocks = [];
+      while (!deadline.aborted) {
+        const part = await reader.read();
+        if (part.done) break;
+        received += part.value.byteLength;
+        if (received > maxBytes) return result;
+        for (let offset = 0; offset < part.value.length; offset += 16384)
+          blocks.push(String.fromCharCode(...part.value.subarray(offset, offset + 16384)));
+      }
+      deadline.throwIfAborted();
+      result.body = btoa(blocks.join(""));
+    }
+    const length = h("content-length", 15);
+    result.responseBytes = response.ok && length && /^\d+$/.test(length)
+      ? Math.min(Number(length), 16 * 1024 * 1024)
+      : received;
+    result.status = response.status;
+  } catch {
+    // Network failures and rejected redirects give the server a chance to use its proxy.
+  } finally {
+    if (result.status === null) result.responseBytes = Math.min(received, 16 * 1024 * 1024);
+    await reader?.cancel().catch(() => undefined);
+  }
+  return result;
+}
+
+export function startRssRelay(exchange) {
+  let cycle;
+  let timer;
+
+  function stop() {
+    clearTimeout(timer);
+    cycle?.abort();
+    cycle = undefined;
+  }
+
+  function start(settings, clientId) {
+    if (cycle) return;
+    const probe = new Request(settings.website, { targetAddressSpace: "public" });
+    if (probe.targetAddressSpace !== "public") return;
+    const controller = new AbortController();
+    cycle = controller;
+    let pending;
+    async function poll() {
+      if (controller.signal.aborted) return;
+      let interval = 15000;
+      try {
+        const result = await exchange(settings, "rss/pulse", {
+          clientId, ...(pending && { result: pending }),
+        }, controller.signal);
+        if (result && !result.enabled) {
+          if (cycle === controller) stop();
+          return;
+        }
+        if (result?.enabled) {
+          pending = undefined;
+          interval = Math.min(6000, Math.max(3000, result.pollMs || 4000));
+        }
+        if (result?.job && !controller.signal.aborted) {
+          pending = await fetchRssJob(result.job, controller.signal);
+          if (!controller.signal.aborted) {
+            const saved = await exchange(settings, "rss/pulse", { clientId, result: pending }, controller.signal);
+            if (saved) pending = undefined;
+            if (saved && !saved.enabled) {
+              if (cycle === controller) stop();
+              return;
+            }
+          }
+        }
+      } catch {
+        // The same lease may be submitted again after a temporary API connection failure.
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), interval);
+      }
+    }
+    void poll();
+  }
+
+  return { start, stop };
+}

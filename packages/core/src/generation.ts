@@ -136,7 +136,7 @@ export class GenerationError extends Error {
 export function prepareGeneration(
   config: unknown,
   options: GenerationOptions,
-  quickQuery?: string,
+  customQuery?: string | string[],
 ) {
   const parsed = source.safeParse(config);
   if (!parsed.success) throw new GenerationError("INVALID_PROFILE");
@@ -146,7 +146,7 @@ export function prepareGeneration(
     ...group,
     id: group.id || "group-" + (index + 1),
   }));
-  const selected = quickQuery
+  const selected = customQuery
     ? []
     : options.groupIds.length
       ? groups.filter((group) => options.groupIds.includes(group.id))
@@ -162,8 +162,10 @@ export function prepareGeneration(
   if (options.queryIndexes?.some((index) => !candidates[index]?.text.trim()))
     throw new GenerationError("NO_QUERIES");
   const queries = (
-    quickQuery
-      ? [{ text: quickQuery, groupId: null }]
+    customQuery
+      ? (typeof customQuery === "string" ? [customQuery] : customQuery).map(
+          (text) => ({ text, groupId: null }),
+        )
       : candidates.filter(
           ({ groupId }, index) =>
             (!options.queryIndexes || options.queryIndexes.includes(index)) &&

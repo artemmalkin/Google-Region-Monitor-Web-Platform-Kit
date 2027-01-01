@@ -1,0 +1,414 @@
+import { randomUUID } from "node:crypto";
+import { isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+import { Prisma, type PrismaClient, type RssFeed } from "@prisma/client";
+import { z } from "zod";
+import { publicLink } from "../collection/links";
+import { publicAddresses, type FeedRequest } from "./network";
+import { rssTrafficBatch } from "./traffic";
+
+export const rssBrowserSettingsId = "rss";
+export const rssBrowserDefaults = {
+  enabled: false,
+  accountsDefault: false,
+  waitSeconds: 10,
+  pollSeconds: 4,
+  perAccount: 2,
+  maxKiB: 512,
+};
+export const rssBrowserInput = z
+  .strictObject({
+    enabled: z.boolean(),
+    accountsDefault: z.boolean(),
+    waitSeconds: z.int().min(5).max(15),
+    pollSeconds: z.int().min(3).max(6),
+    perAccount: z.int().min(1).max(4),
+    maxKiB: z.int().min(64).max(768),
+  })
+  .refine(({ waitSeconds, pollSeconds }) => waitSeconds >= pollSeconds + 2);
+
+type Settings = z.infer<typeof rssBrowserInput>;
+export type RssBrowserSource = Pick<
+  RssFeed,
+  "domain" | "url" | "additionalUrls"
+>;
+const scopes = ["companion.connect", "daily_links.view"];
+const recentlySeenMs = 45_000;
+const graceMs = 30_000;
+
+export function browserRssVersion(version?: string) {
+  const [major = 0, minor = 0, patch = 0] = (version ?? "")
+    .split(".")
+    .map(Number);
+  return major > 0 || minor > 5 || (minor === 5 && patch >= 5);
+}
+
+export async function readRssBrowserSettings(
+  db: Prisma.TransactionClient,
+): Promise<Settings> {
+  const settings = await db.rssBrowserSettings.findUnique({
+    where: { id: rssBrowserSettingsId },
+  });
+  if (!settings) return rssBrowserDefaults;
+  const {
+    enabled,
+    accountsDefault,
+    waitSeconds,
+    pollSeconds,
+    perAccount,
+    maxKiB,
+  } = settings;
+  return {
+    enabled,
+    accountsDefault,
+    waitSeconds,
+    pollSeconds,
+    perAccount,
+    maxKiB,
+  };
+}
+
+export function browserRssAccount(
+  override: boolean | null,
+  settings: Settings,
+) {
+  return settings.enabled && (override ?? settings.accountsDefault);
+}
+
+function activeBrowserWhere(
+  settings: Settings,
+): Prisma.CompanionBrowserWhereInput {
+  return {
+    lastRssSeenAt: { gte: new Date(Date.now() - recentlySeenMs) },
+    token: {
+      revokedAt: null,
+      expiresAt: { gt: new Date() },
+      scopes: { hasSome: scopes },
+      user: {
+        status: "ACTIVE",
+        OR: [
+          { rssBrowserEnabled: true },
+          ...(settings.accountsDefault ? [{ rssBrowserEnabled: null }] : []),
+        ],
+      },
+    },
+  };
+}
+
+export function countRssBrowsers(db: PrismaClient, settings: Settings) {
+  return settings.enabled
+    ? db.companionBrowser.count({ where: activeBrowserWhere(settings) })
+    : Promise.resolve(0);
+}
+
+// A browser may receive public HTTPS feed/source addresses only. Keep URLs with
+// private query parameters, arbitrary third-party links and redirect following on the server.
+export function browserFeedUrl(input: string, source: RssBrowserSource) {
+  const url = publicLink(input);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    isIP(url.hostname.replace(/^\[|\]$/g, ""))
+  )
+    return null;
+  const host = url.hostname.replace(/\.$/, "");
+  const registered =
+    host === source.domain ||
+    host.endsWith("." + source.domain) ||
+    [source.url, ...source.additionalUrls].some((value) => value === url.href);
+  if (
+    !registered ||
+    [...url.searchParams].some(
+      ([key, value]) => key !== "feed" || !/^[a-z0-9_-]{1,24}$/i.test(value),
+    )
+  )
+    return null;
+  url.hash = "";
+  return url;
+}
+
+export const rssBrowserResult = z.strictObject({
+  jobId: z.uuid(),
+  leaseId: z.uuid(),
+  status: z.int().min(200).max(599).nullable(),
+  body: z.string().max(1_048_576),
+  etag: z
+    .string()
+    .max(512)
+    .refine((value) => !/[\r\n]/.test(value))
+    .nullable(),
+  lastModified: z
+    .string()
+    .max(128)
+    .refine((value) => !/[\r\n]/.test(value))
+    .nullable(),
+  contentType: z.string().max(256).nullable(),
+  retryAfter: z.string().max(128).nullable(),
+  links: z.string().max(4096),
+  responseBytes: z
+    .int()
+    .min(0)
+    .max(16 * 1024 * 1024),
+  headerBytes: z
+    .int()
+    .min(0)
+    .max(64 * 1024),
+});
+
+type BrowserResult = z.infer<typeof rssBrowserResult>;
+function resultResponse(url: string, result: BrowserResult) {
+  if (result.status === null) return null;
+  const raw = Buffer.from(result.body, "base64");
+  const charset =
+    result.contentType?.match(/charset\s*=\s*["']?([\w-]+)/i)?.[1] ??
+    raw
+      .subarray(0, 256)
+      .toString("latin1")
+      .match(/<\?xml[^>]*encoding=["']([\w-]+)/i)?.[1] ??
+    (raw[0] === 255 && raw[1] === 254
+      ? "utf-16le"
+      : raw[0] === 254 && raw[1] === 255
+        ? "utf-16be"
+        : "utf-8");
+  let body: string;
+  try {
+    body = new TextDecoder(charset).decode(raw);
+  } catch {
+    body = raw.toString("utf8");
+  }
+  const header = result.retryAfter;
+  const now = Date.now();
+  const retry =
+    header &&
+    (/^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header));
+  return {
+    url,
+    status: result.status,
+    body,
+    links: result.links,
+    etag: result.etag,
+    lastModified: result.lastModified,
+    retryAt:
+      typeof retry === "number" && Number.isFinite(retry) && retry > now
+        ? new Date(Math.min(retry, now + 7 * 86400_000))
+        : null,
+  };
+}
+
+export async function fetchRssInBrowser(
+  db: PrismaClient,
+  settings: Settings,
+  source: RssBrowserSource,
+  input: string,
+  signal: AbortSignal,
+  validators: Parameters<FeedRequest>[2],
+  resolvePublic = publicAddresses,
+) {
+  const url = browserFeedUrl(input, source);
+  if (!settings.enabled || !url || signal.aborted) return null;
+  if (
+    !(await db.companionBrowser.findFirst({
+      where: activeBrowserWhere(settings),
+      select: { clientId: true },
+    }))
+  )
+    return null;
+  const waitMs = settings.waitSeconds * 1000;
+  const expiresAt = new Date(Date.now() + waitMs);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitMs)]);
+  try {
+    await Promise.race([
+      resolvePublic(url.hostname),
+      delay(waitMs, undefined, { signal: deadline }).then(() => {
+        throw new Error("RSS_BROWSER_DNS_TIMEOUT");
+      }),
+    ]);
+  } catch {
+    return null;
+  }
+  if (deadline.aborted) return null;
+  const task = await db.rssBrowserJob.create({
+    data: {
+      url: url.href,
+      etag: validators?.etag?.slice(0, 512),
+      lastModified: validators?.lastModified?.slice(0, 128),
+      maxBytes: settings.maxKiB * 1024,
+      expiresAt,
+    },
+    select: { id: true },
+  });
+  try {
+    while (!deadline.aborted) {
+      await delay(350, undefined, { signal: deadline });
+      const row = await db.rssBrowserJob.findUnique({
+        where: { id: task.id },
+        select: { completedAt: true, expiresAt: true, result: true },
+      });
+      if (!row) return null;
+      if (row.completedAt) {
+        const result = rssBrowserResult.safeParse(row.result);
+        return result.success ? resultResponse(url.href, result.data) : null;
+      }
+      if (row.expiresAt <= new Date()) return null;
+    }
+  } catch (error) {
+    if (!deadline.aborted) throw error;
+  } finally {
+    await db.rssBrowserJob.updateMany({
+      where: { id: task.id },
+      data: { expiresAt: new Date(), result: Prisma.DbNull },
+    });
+  }
+  return null;
+}
+
+type Client = {
+  userId: string;
+  tokenId: string;
+  clientId: string;
+  version?: string;
+};
+export async function exchangeRssBrowser(
+  db: PrismaClient,
+  client: Client,
+  result?: BrowserResult,
+) {
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(190482, hashtext(${"rss-browser:" + client.userId}))`;
+    const settings = await readRssBrowserSettings(tx);
+    const now = new Date();
+    const token = await tx.apiToken.findFirst({
+      where: {
+        id: client.tokenId,
+        userId: client.userId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+        user: { status: "ACTIVE" },
+      },
+      select: { user: { select: { rssBrowserEnabled: true } } },
+    });
+    if (!token) return { enabled: false };
+    const allowed = browserRssAccount(token.user.rssBrowserEnabled, settings);
+    if (!allowed && !result) return { enabled: false };
+    const browserKey = { tokenId: client.tokenId, clientId: client.clientId };
+    if (allowed)
+      await tx.companionBrowser.upsert({
+        where: { tokenId_clientId: browserKey },
+        create: {
+          ...browserKey,
+          version: client.version,
+          lastSeenAt: now,
+          lastRssSeenAt: now,
+        },
+        update: { lastRssSeenAt: now },
+      });
+
+    if (result) {
+      const where = {
+        id: result.jobId,
+        leaseId: result.leaseId,
+        ...browserKey,
+        userId: client.userId,
+        completedAt: null,
+        expiresAt: { gt: new Date(+now - graceMs) },
+      };
+      const job = await tx.rssBrowserJob.findFirst({
+        where,
+        select: {
+          assignedAt: true,
+          url: true,
+          expiresAt: true,
+          maxBytes: true,
+        },
+      });
+      if (job?.assignedAt) {
+        const bodyBytes = Buffer.byteLength(result.body, "base64");
+        const valid =
+          bodyBytes <= job.maxBytes &&
+          (!result.body ||
+            (/^[A-Za-z0-9+/]+={0,2}$/.test(result.body) &&
+              result.body.length % 4 === 0));
+        const saved = await tx.rssBrowserJob.updateMany({
+          where,
+          data: {
+            completedAt: now,
+            result:
+              allowed && valid && job.expiresAt > now ? result : Prisma.DbNull,
+          },
+        });
+        if (saved.count) {
+          const traffic = rssTrafficBatch(tx);
+          traffic.track("extension", job.assignedAt, {
+            requests: 1,
+            networkErrors: valid && result.status !== null ? 0 : 1,
+            requestBytes: Buffer.byteLength(job.url) + 128,
+            responseHeaders: result.headerBytes,
+            responseBody: Math.min(
+              result.responseBytes,
+              job.maxBytes + 64 * 1024,
+            ),
+          });
+          await traffic.save();
+        }
+      }
+    }
+
+    if (!allowed) return { enabled: false };
+    const enabled = { enabled: true, pollMs: settings.pollSeconds * 1000 };
+    if (result) return enabled;
+    const available = await tx.rssBrowserJob.findFirst({
+      where: { leaseId: null, expiresAt: { gt: new Date(+now + 2000) } },
+      select: { id: true },
+    });
+    if (!available) return enabled;
+    const assignments = await tx.rssBrowserJob.findMany({
+      where: {
+        userId: client.userId,
+        completedAt: null,
+        expiresAt: { gt: now },
+      },
+      select: { tokenId: true, clientId: true },
+    });
+    if (
+      assignments.length >= settings.perAccount ||
+      assignments.some(
+        (job) =>
+          job.tokenId === client.tokenId && job.clientId === client.clientId,
+      )
+    )
+      return enabled;
+    const leaseId = randomUUID();
+    const [job] = await tx.$queryRaw<
+      {
+        id: string;
+        url: string;
+        maxBytes: number;
+        etag: string | null;
+        lastModified: string | null;
+        expiresAt: Date;
+      }[]
+    >`
+      WITH due AS (
+        SELECT id FROM "RssBrowserJob" WHERE "leaseId" IS NULL AND "expiresAt" > now() + interval '2 seconds'
+        ORDER BY "expiresAt", id LIMIT 1 FOR UPDATE SKIP LOCKED
+      )
+      UPDATE "RssBrowserJob" j SET "leaseId" = ${leaseId}::uuid, "tokenId" = ${client.tokenId}::uuid,
+        "userId" = ${client.userId}::uuid, "clientId" = ${client.clientId}, "assignedAt" = now()
+      FROM due WHERE j.id = due.id
+      RETURNING j.id, j.url, j."maxBytes", j.etag, j."lastModified", j."expiresAt"
+    `;
+    return job
+      ? {
+          ...enabled,
+          job: {
+            ...job,
+            leaseId,
+            timeoutMs: Math.max(
+              600,
+              Math.min(8000, +job.expiresAt - Date.now() - 1200),
+            ),
+          },
+        }
+      : enabled;
+  });
+}

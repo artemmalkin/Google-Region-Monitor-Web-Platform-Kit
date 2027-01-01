@@ -1,3 +1,4 @@
+import { startRssRelay } from "./rss.js";
 import { pageAccess, siteOrigin } from "./protocol.js";
 import {
   diagnosticBatch,
@@ -105,6 +106,7 @@ export async function processCompanion(settings, resolve, signal, work) {
   if (work)
     work.backoffMs = pulse ? 0 : failure?.statusCode === 429 ? 15000 : 5000;
   if (pulse?.capabilities) {
+    work?.onRssMode?.(pulse.rss === true);
     await updateDiagnostics(
       settings,
       pulse.diagnostics === true,
@@ -191,6 +193,7 @@ export function startBackgroundConnection(resolve) {
   let timer;
   let work;
   let browserId;
+  const rss = startRssRelay(extensionRequest);
 
   async function getBrowserId() {
     if (browserId) return browserId;
@@ -235,7 +238,13 @@ export function startBackgroundConnection(resolve) {
       if (!settings || cycle.signal.aborted) return;
       const clientId = await getBrowserId();
       if (cycle.signal.aborted) return;
-      work ??= { clientId, results: [] };
+      work ??= {
+        clientId, results: [],
+        onRssMode(enabled) {
+          if (enabled) rss.start(settings, clientId);
+          else rss.stop();
+        },
+      };
       if (await processCompanion(settings, resolve, cycle.signal, work)) {
         if (cycle.signal.aborted) return;
         const delay =
@@ -263,6 +272,7 @@ export function startBackgroundConnection(resolve) {
   function restart() {
     clearTimeout(timer);
     active?.abort();
+    rss.stop();
     work = undefined;
     void verifyAlarm()
       .then(() => poll())

@@ -45,7 +45,12 @@ type ClientEvent = z.infer<typeof companionLogBatch>[number];
 type CompanionLogInput = Partial<
   Pick<ClientEvent, "reason" | "statusCode" | "count" | "matched">
 > & {
-  action: ClientEvent["action"] | "pulse" | "history_request" | "goto_complete";
+  action:
+    | ClientEvent["action"]
+    | "pulse"
+    | "history_request"
+    | "goto_complete"
+    | "rss_pulse";
   error: boolean;
   source: "browser" | "server";
   version?: string;

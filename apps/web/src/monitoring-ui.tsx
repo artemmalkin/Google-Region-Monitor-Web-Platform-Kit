@@ -97,12 +97,14 @@ export function launchForProfile(
 export function ProfileMonitoring({
   profile,
   shared = false,
+  supplemental = false,
   internal = false,
   initial,
   onSubmitted,
   onSearchChange,
 }: {
   shared?: boolean;
+  supplemental?: boolean;
   internal?: boolean;
   initial?: LaunchDefaults;
   profile: ProfileDetail;
@@ -111,8 +113,10 @@ export function ProfileMonitoring({
 }) {
   const panel = profile.monitoring;
   const [submitted, setSubmitted] = useState<Submitted>();
-  const [kind, setKind] = useState(panel.canQuickSearch ? "quick" : "personal");
-  const quick = kind === "quick" && !shared;
+  const [kind, setKind] = useState(
+    !shared && panel.canQuickSearch ? "quick" : "personal",
+  );
+  const quick = kind === "quick" && (!shared || supplemental);
   const config = profile.config;
   let queryIndex = 0;
   const queryGroups = (
@@ -150,7 +154,7 @@ export function ProfileMonitoring({
     dateRange: initial?.dateRange,
     query: "",
   });
-  const readDomains = (data: FormData, name: string) =>
+  const readLines = (data: FormData, name: string) =>
     String(data.get(name) ?? "")
       .split(/\r?\n/)
       .map((part) => part.trim())
@@ -169,8 +173,8 @@ export function ProfileMonitoring({
       region: String(data.get("region") ?? ""),
       interfaceLang: String(data.get("interfaceLang") ?? ""),
       resultLangs: String(data.get("resultLangs") ?? ""),
-      allowedDomains: readDomains(data, "allowedDomains"),
-      excludedDomains: readDomains(data, "excludedDomains"),
+      allowedDomains: readLines(data, "allowedDomains"),
+      excludedDomains: readLines(data, "excludedDomains"),
       period: period.period,
       dateRange: period.dateRange,
       query: String(data.get("query") ?? "").trim(),
@@ -208,7 +212,9 @@ export function ProfileMonitoring({
       ...readPeriod(fields),
       profileRevision: profile.revision,
       ...(quick
-        ? { query: fields.get("query") }
+        ? supplemental
+          ? { queries: readLines(fields, "query") }
+          : { query: fields.get("query") }
         : { queryIndexes: [...selected] }),
     };
     const payload = JSON.stringify(
@@ -227,10 +233,10 @@ export function ProfileMonitoring({
               region: String(fields.get("region") ?? ""),
               interfaceLang: String(fields.get("interfaceLang") ?? ""),
               resultLangs: String(fields.get("resultLangs") ?? ""),
-              allowedDomains: readDomains(fields, "allowedDomains"),
-              excludedDomains: readDomains(fields, "excludedDomains"),
+              allowedDomains: readLines(fields, "allowedDomains"),
+              excludedDomains: readLines(fields, "excludedDomains"),
             },
-            ...(!quick && { forceRefresh: shared }),
+            ...(!quick && !supplemental && { forceRefresh: shared }),
           },
     );
     if (nextRequest.current?.payload !== payload)
@@ -239,7 +245,13 @@ export function ProfileMonitoring({
     void action.run(async () => {
       const result = await api<Submitted>(
         path +
-          (internal ? "/internal-report" : quick ? "/search" : "/generate"),
+          (internal
+            ? "/internal-report"
+            : supplemental
+              ? "/supplement"
+              : quick
+                ? "/search"
+                : "/generate"),
         {
           method: "POST",
           headers: {
@@ -271,46 +283,70 @@ export function ProfileMonitoring({
         <h2>
           {internal
             ? "Внутренний отчёт"
-            : shared
-              ? "Обновление общего отчёта"
-              : "Отчёт по моему запросу"}
+            : supplemental
+              ? "Дополняющий запуск общего отчёта"
+              : shared
+                ? "Обновление общего отчёта"
+                : "Отчёт по моему запросу"}
         </h2>
         <p className="muted">
           {internal
             ? "Поиск по сохранённым отчётам профиля и RSS-кэшу. Результат появится в разделе «Мои запросы»."
-            : shared
-              ? "После завершения новый отчёт станет доступен всем, у кого есть доступ к профилю."
-              : "Статус и результат появятся в разделе «Мои запросы» этого профиля."}
+            : supplemental
+              ? "Новые статьи из выбранных запросов добавятся в последний общий отчёт профиля."
+              : shared
+                ? "После завершения новый отчёт станет доступен всем, у кого есть доступ к профилю."
+                : "Статус и результат появятся в разделе «Мои запросы» этого профиля."}
         </p>
-        {!shared && panel.canGenerate && panel.canQuickSearch && (
-          <label>
-            Тип запроса
-            <select
-              value={kind}
-              onChange={(event) => {
-                setKind(event.target.value);
-                setPreviewFields((previous) => ({ ...previous, query: "" }));
-                setSubmitted(undefined);
-              }}
-            >
-              <option value="quick">Своё ключевое слово</option>
-              <option value="personal">Выбрать запросы профиля</option>
-            </select>
-          </label>
-        )}
+        {(!shared || supplemental) &&
+          panel.canGenerate &&
+          panel.canQuickSearch && (
+            <label>
+              Тип запроса
+              <select
+                value={kind}
+                onChange={(event) => {
+                  setKind(event.target.value);
+                  setPreviewFields((previous) => ({ ...previous, query: "" }));
+                  setSubmitted(undefined);
+                }}
+              >
+                <option value="quick">
+                  {supplemental ? "Свои запросы" : "Своё ключевое слово"}
+                </option>
+                <option value="personal">Выбрать запросы профиля</option>
+              </select>
+            </label>
+          )}
         {quick && (
           <>
             <label>
-              Ключевое слово или фраза
-              <textarea name="query" rows={2} maxLength={2048} required />
-            </label>
-            {!internal && previewFields.query && (
-              <SearchQueryLink
-                query={previewFields.query}
-                label="Проверить запрос в Google"
-                settings={search}
+              {supplemental
+                ? "Свои запросы, по одному на строку"
+                : "Ключевое слово или фраза"}
+              <textarea
+                name="query"
+                rows={supplemental ? 4 : 2}
+                maxLength={supplemental ? 20_000 : 2048}
+                required
               />
-            )}
+            </label>
+            {!internal &&
+              previewFields.query &&
+              (supplemental
+                ? previewFields.query
+                    .split(/\r?\n/)
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                : [previewFields.query]
+              ).map((query, index) => (
+                <SearchQueryLink
+                  key={index}
+                  query={query}
+                  label={supplemental ? query : "Проверить запрос в Google"}
+                  settings={search}
+                />
+              ))}
           </>
         )}
         {!internal && (
@@ -510,9 +546,11 @@ export function ProfileMonitoring({
           <button disabled={action.busy || (!quick && !selected.size)}>
             {internal
               ? "Составить внутренний отчёт"
-              : shared
-                ? "Обновить общий отчёт"
-                : "Сформировать отчёт"}
+              : supplemental
+                ? "Запустить дополнение"
+                : shared
+                  ? "Обновить общий отчёт"
+                  : "Сформировать отчёт"}
           </button>
         </div>
       </form>

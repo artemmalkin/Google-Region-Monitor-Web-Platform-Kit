@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fetchRssJob } from "../rss.js";
+
+const job = {
+  id: "id", leaseId: "lease", url: "https://news.example.org/feed",
+  etag: '"etag"', timeoutMs: 2000, maxBytes: 65536,
+};
+
+test("RSS extension fetch is anonymous, bounded and returns source byte counts", async () => {
+  const xml = "<rss><channel>Notícias</channel></rss>";
+  const result = await fetchRssJob(job, new AbortController().signal, async (url, options) => {
+    assert.equal(url.href, job.url);
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.targetAddressSpace, "public");
+    assert.equal(options.headers["if-none-match"], '"etag"');
+    return new Response(xml, { headers: { "content-length": "32", "content-type": "application/rss+xml" } });
+  });
+  assert.equal(Buffer.from(result.body, "base64").toString("utf8"), xml);
+  assert.equal(result.responseBytes, 32);
+  assert.equal(result.status, 200);
+
+  const large = await fetchRssJob({ ...job, maxBytes: 5 }, new AbortController().signal, async () => new Response(xml));
+  assert.equal(large.status, null);
+  assert.equal(large.body, "");
+  assert.equal(large.responseBytes, Buffer.byteLength(xml));
+});
+
+test("RSS extension refuses private-style URLs and preserves Retry-After", async () => {
+  const signal = new AbortController().signal;
+  for (const url of ["https://127.0.0.1/feed", "https://feed.internal/rss", "http://news.example.org/feed", "https://news.example.org/feed?token=hidden"]) {
+    const result = await fetchRssJob({ ...job, url }, signal, async () => assert.fail("Invalid address was used"));
+    assert.equal(result.status, null);
+  }
+  const busy = await fetchRssJob(job, signal, async () => new Response("pause", { status: 429, headers: { "retry-after": "60" } }));
+  assert.equal(busy.status, 429);
+  assert.equal(busy.retryAfter, "60");
+  assert.equal(busy.body, "");
+});

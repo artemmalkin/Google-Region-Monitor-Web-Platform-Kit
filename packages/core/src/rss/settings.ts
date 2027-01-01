@@ -148,3 +148,23 @@ export function rssSearchWindow(
 export const rssCountryInput = z.strictObject({
   enabled: z.boolean().nullable(),
 });
+
+// Published reports retain their original monitoring window. Allow discoveries
+// after publication up to the end of the report's local date or explicit range.
+export function routedReportWindow(
+  period: string,
+  dates: { from: string; to: string } | undefined,
+  publishedAt: Date,
+  now: Date,
+  timeZone: string,
+) {
+  const window = rssSearchWindow(period, dates, publishedAt, timeZone);
+  if (period === "custom" || !window.gte) return { ...window, lte: now };
+  const local = localFormatter(timeZone);
+  const end = localStart(local, calendarOffset(local.format(publishedAt), 1));
+  const lte =
+    period === "hour"
+      ? new Date(Math.min(+now, +publishedAt + 3_600_000))
+      : now;
+  return { ...window, lt: end, lte };
+}

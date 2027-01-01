@@ -117,6 +117,9 @@ async function main() {
         database.companionBrowser.deleteMany({
           where: { lastSeenAt: { lt: new Date(Date.now() - 30 * 86_400_000) } },
         }),
+        database.rssBrowserJob.deleteMany({
+          where: { expiresAt: { lt: new Date(Date.now() - 120_000) } },
+        }),
         database.rssTrafficDay.deleteMany({
           where: { day: { lt: new Date(Date.now() - 90 * 86_400_000) } },
         }),

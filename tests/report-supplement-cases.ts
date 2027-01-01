@@ -16,11 +16,13 @@ type Request = (
   path: string,
   method: string,
   body?: unknown,
+  key?: string,
 ) => Promise<Response>;
 
 export async function testReportSupplements(
   db: PrismaClient,
   request: Request,
+  withoutPublishRights: Request,
 ) {
   const name = "Vietnam supplement fixture";
   const config = {
@@ -32,6 +34,11 @@ export async function testReportSupplements(
   const creation = await request("profiles", "POST", { config });
   assert.equal(creation.status, 201);
   const profile: { id: string; revision: number } = await creation.json();
+  await db.profile.update({
+    where: { id: profile.id },
+    data: { visibility: "SHARED" },
+  });
+  const supplement = "profiles/" + profile.id + "/supplement";
   const schedule = "admin/schedules/profiles/" + profile.id;
   const now = new Date();
   const reportAt = new Date(+now - 15 * 60_000);
@@ -129,6 +136,14 @@ export async function testReportSupplements(
     },
   };
   try {
+    assert.equal(
+      (await withoutPublishRights(supplement, "POST", {}, randomUUID())).status,
+      403,
+    );
+    assert.equal(
+      (await request(supplement, "POST", {}, randomUUID())).status,
+      409,
+    );
     assert.equal((await request(schedule, "PUT", primary)).status, 200);
     await db.profileSchedule.update({
       where: { id: "profile:" + profile.id },
@@ -346,6 +361,135 @@ export async function testReportSupplements(
     );
     assert.ok(updated.gotoRevision > merged.gotoRevision);
     assert.equal(await db.reportCacheUpdate.count({ where: { domain } }), 0);
+
+    const profileOptions = {
+      ...secondary.options,
+      profileRevision: profile.revision + 1,
+    };
+    const manualKey = randomUUID();
+    const manual = await request(supplement, "POST", profileOptions, manualKey);
+    assert.equal(manual.status, 202);
+    const manualRun = (await manual.json()) as { taskId: string };
+    const repeated = await request(
+      supplement,
+      "POST",
+      profileOptions,
+      manualKey,
+    );
+    assert.equal(repeated.status, 202);
+    assert.equal((await repeated.json()).taskId, manualRun.taskId);
+    const manualTask = await db.task.findUniqueOrThrow({
+      where: { id: manualRun.taskId },
+    });
+    assert.equal(manualTask.type, "SUPPLEMENTAL_REPORT");
+    const selected = collectionRequest.parse(manualTask.requestConfig);
+    assert.equal(selected.mode, "2captcha_scrape");
+    assert.equal(selected.maxPages, 2);
+    assert.deepEqual(
+      selected.queries.map(({ text }) => text),
+      ["extra selected query"],
+    );
+    await publish(
+      manualTask.id,
+      buildReport(selected, due, [{ page: 1, slug: ["manual"] }], "scrape"),
+      due,
+    );
+    const afterManual = await db.reportVersion.findUniqueOrThrow({
+      where: { id: target.id },
+    });
+    assert.ok(isRenderedReport(afterManual.content));
+    assert.ok(
+      afterManual.content.entries.some(({ url }) => url === link("manual")),
+    );
+
+    const customParameters = {
+      mode: "combined",
+      searchType: "web",
+      maxPages: 3,
+      period: "custom",
+      dateRange: { from: "2027-01-01", to: "2027-01-02" },
+      queries: ["custom supplement terms", "another custom check"],
+      profileRevision: profile.revision + 1,
+    };
+    assert.equal(
+      (
+        await request(
+          supplement,
+          "POST",
+          {
+            ...customParameters,
+            queryIndexes: [1],
+          },
+          randomUUID(),
+        )
+      ).status,
+      400,
+    );
+    const custom = await request(
+      supplement,
+      "POST",
+      customParameters,
+      randomUUID(),
+    );
+    assert.equal(custom.status, 202);
+    const customRun = (await custom.json()) as { taskId: string };
+    const customTask = await db.task.findUniqueOrThrow({
+      where: { id: customRun.taskId },
+    });
+    const parsed = collectionRequest.parse(customTask.requestConfig);
+    assert.equal(customTask.type, "SUPPLEMENTAL_REPORT");
+    assert.equal(parsed.mode, "combined");
+    assert.equal(parsed.maxPages, 3);
+    assert.deepEqual(parsed.dateRange, customParameters.dateRange);
+    assert.deepEqual(
+      parsed.queries.map(({ text }) => text),
+      customParameters.queries,
+    );
+
+    assert.ok(await startTask(db, customTask.id, 1, due));
+    await finishTask(
+      db,
+      customTask.id,
+      1,
+      { kind: "failure", error: "PROVIDER_UNAVAILABLE" },
+      due,
+    );
+    const retry = await request(
+      "tasks/" + customTask.id + "/retry",
+      "POST",
+      undefined,
+      randomUUID(),
+    );
+    assert.equal(retry.status, 202);
+    const retried = (await retry.json()) as { taskId: string };
+    const retryTask = await db.task.findUniqueOrThrow({
+      where: { id: retried.taskId },
+    });
+    assert.equal(retryTask.type, "SUPPLEMENTAL_REPORT");
+    assert.deepEqual(
+      collectionRequest
+        .parse(retryTask.requestConfig)
+        .queries.map(({ text }) => text),
+      customParameters.queries,
+    );
+    await publish(
+      retryTask.id,
+      buildReport(parsed, due, [{ page: 1, slug: ["manual-custom"] }], "web"),
+      due,
+    );
+    const completed = await db.reportVersion.findUniqueOrThrow({
+      where: { id: target.id },
+    });
+    assert.ok(isRenderedReport(completed.content));
+    assert.ok(
+      completed.content.entries.some(
+        ({ url }) => url === link("manual-custom"),
+      ),
+    );
+    assert.equal(
+      await db.reportVersion.count({ where: { reportId: shared.id } }),
+      1,
+    );
 
     await db.profileRevision.create({
       data: {

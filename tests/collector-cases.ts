@@ -1,3 +1,7 @@
+import {
+  fetchRssInBrowser,
+  rssBrowserDefaults,
+} from "../packages/core/src/rss/browser";
 import { createRssNetwork } from "../packages/core/src/rss/proxy";
 import { RssProxyFailure } from "../packages/core/src/rss/network";
 import { rssTrafficBatch } from "../packages/core/src/rss/traffic";
@@ -3841,6 +3845,227 @@ export async function testCollector(
       } finally {
         await db.rssProxySettings.deleteMany();
         await db.rssTrafficDay.deleteMany();
+      }
+    },
+  );
+
+  await t.test(
+    "RSS falls back through authorized browsers before proxy and counts result uploads once",
+    async () => {
+      const owner = await db.user.findUniqueOrThrow({
+        where: { email: root.email },
+      });
+      const bearer = "grm_" + randomToken();
+      const token = await db.apiToken.create({
+        data: {
+          userId: owner.id,
+          name: "RSS browser fixture",
+          scopes: ["companion.connect"],
+          tokenHash: tokenHash(bearer),
+          expiresAt: new Date(Date.now() + 120_000),
+        },
+      });
+      const clientId = randomUUID();
+      async function pulse(
+        device: string,
+        result?: Record<string, unknown>,
+        version = "0.5.5",
+      ) {
+        const response = await fetch(
+          base + "/api/v1/companion/v1/extension/rss/pulse",
+          {
+            method: "POST",
+            headers: {
+              Origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+              Authorization: "Bearer " + bearer,
+              "X-GRM-Extension-Version": version,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              clientId: device,
+              ...(result && { result }),
+            }),
+          },
+        );
+        assert.equal(response.status, 200);
+        return response.json();
+      }
+      const source = {
+        domain: "feeds.example.org",
+        url: "https://feeds.example.org/feed.xml",
+        additionalUrls: [],
+      };
+      const proxyHost = "proxy.example.org";
+      const direct = new MockAgent();
+      direct.disableNetConnect();
+      const upstream = direct.get("https://feeds.example.org");
+      const fail = () =>
+        Object.assign(new Error("network"), { code: "ECONNRESET" });
+      upstream.intercept({ path: "/feed.xml" }).replyWithError(fail());
+      upstream.intercept({ path: "/fallback.xml" }).replyWithError(fail());
+      upstream
+        .intercept({ path: "/busy" })
+        .reply(429, "", { headers: { "retry-after": "120" } });
+      const trace: string[] = [];
+      const network = createRssNetwork(db, process.env.DATABASE_URL!, {
+        direct,
+        browser: (database, policy, source, url, signal, validators) => {
+          trace.push("browser");
+          return fetchRssInBrowser(
+            database,
+            policy,
+            source,
+            url,
+            signal,
+            validators,
+            async () => [{ address: "93.184.215.14", family: 4 }],
+          );
+        },
+        proxy: (_settings, _password, port) => {
+          trace.push("proxy:" + port);
+          const agent = new MockAgent();
+          agent.disableNetConnect();
+          agent
+            .get("https://feeds.example.org")
+            .intercept({ path: "/fallback.xml" })
+            .reply(200, "<rss/>");
+          return {
+            agent,
+            close: async () => {
+              agent.assertNoPendingInterceptors();
+              await agent.close();
+            },
+          };
+        },
+      });
+      const abort = new AbortController();
+      try {
+        assert.equal((await pulse(clientId)).enabled, false);
+        assert.equal(
+          (
+            await request("admin/rss/browser", "PUT", cookie, {
+              ...rssBrowserDefaults,
+              enabled: true,
+              perAccount: 1,
+              maxKiB: 512,
+            })
+          ).status,
+          200,
+        );
+        assert.equal((await pulse(clientId)).enabled, false);
+        const accountPath = "admin/rss/browser/users/" + owner.id;
+        assert.equal(
+          (await request(accountPath, "PUT", cookie, { enabled: true })).status,
+          200,
+        );
+        assert.equal(
+          (await pulse(clientId, undefined, "0.5.4")).enabled,
+          false,
+        );
+        assert.equal((await pulse(clientId)).enabled, true);
+        assert.equal(
+          (await (await request("admin/rss/browser", "GET", cookie)).json())
+            .online,
+          1,
+        );
+        await db.rssProxySettings.create({
+          data: { id: "rss", host: proxyHost, mode: "direct_then_proxy" },
+        });
+
+        const connection = await network.batch((route) => trace.push(route));
+        try {
+          const feed = connection.request(source);
+          const delivery = feed(source.url, abort.signal);
+          const observer = delivery.catch(() => null);
+          let claimed;
+          for (let attempt = 0; attempt < 12 && !claimed; attempt++) {
+            claimed = (await pulse(clientId)).job;
+            if (!claimed) await delay(100);
+          }
+          assert.ok(claimed);
+          assert.equal(claimed.url, source.url);
+          const extra = await db.rssBrowserJob.create({
+            data: {
+              url: source.url,
+              maxBytes: 64 * 1024,
+              expiresAt: new Date(Date.now() + 5000),
+            },
+          });
+          assert.equal((await pulse(randomUUID())).job, undefined);
+          await db.rssBrowserJob.delete({ where: { id: extra.id } });
+          const xml =
+            "<rss><channel><title>" +
+            "a".repeat(145_000) +
+            "</title></channel></rss>";
+          const result = {
+            jobId: claimed.id,
+            leaseId: claimed.leaseId,
+            status: 200,
+            body: Buffer.from(xml).toString("base64"),
+            contentType: "application/rss+xml",
+            etag: null,
+            lastModified: null,
+            links: "",
+            retryAfter: null,
+            headerBytes: 120,
+            responseBytes: 925,
+          };
+          await pulse(randomUUID(), result);
+          assert.equal(
+            (
+              await db.rssBrowserJob.findUniqueOrThrow({
+                where: { id: claimed.id },
+              })
+            ).completedAt,
+            null,
+          );
+          await pulse(clientId, result);
+          await pulse(clientId, result);
+          assert.equal((await observer)?.body, xml);
+          assert.deepEqual(trace, ["direct", "browser"]);
+          const summary = await (
+            await request("admin/rss/traffic", "GET", cookie)
+          ).json();
+          assert.equal(
+            summary.find((row: { route: string }) => row.route === "extension")
+              ?.requests,
+            1,
+          );
+
+          assert.equal(
+            (await feed("https://feeds.example.org/busy", abort.signal)).status,
+            429,
+          );
+          assert.deepEqual(trace, ["direct", "browser", "direct"]);
+          await request(accountPath, "PUT", cookie, { enabled: false });
+          assert.equal((await pulse(clientId)).enabled, false);
+          assert.equal(
+            (await feed("https://feeds.example.org/fallback.xml", abort.signal))
+              .body,
+            "<rss/>",
+          );
+          assert.deepEqual(trace.slice(-4), [
+            "direct",
+            "browser",
+            "proxy:10000",
+            "proxy",
+          ]);
+        } finally {
+          abort.abort();
+          await connection.close();
+        }
+        direct.assertNoPendingInterceptors();
+      } finally {
+        await direct.close();
+        await db.user.update({
+          where: { id: owner.id },
+          data: { rssBrowserEnabled: null },
+        });
+        await db.apiToken.delete({ where: { id: token.id } });
+        await db.rssBrowserJob.deleteMany();
+        await db.rssBrowserSettings.deleteMany();
+        await db.rssProxySettings.deleteMany();
+        await db.rssTrafficDay.deleteMany({ where: { route: "extension" } });
       }
     },
   );

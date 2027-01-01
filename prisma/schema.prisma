@@ -41,6 +41,7 @@ model User {
   updatedAt    DateTime   @updatedAt @db.Timestamptz(3)
 
   companionLogsEnabled Boolean @default(false)
+  rssBrowserEnabled Boolean?
 
   groupAssignment   UserGroupAssignment?
   overrides         UserPermissionOverride[]
@@ -434,6 +435,7 @@ model ReportVersion {
   gotoLastServedAt DateTime?    @db.Timestamptz(3)
   gotoEntries      ReportGoto[]
   routingPending   Boolean      @default(false)
+  routedCachePending Boolean    @default(false)
 
   mediaEnabled Boolean @default(false)
   mediaDueAt   DateTime? @db.Timestamptz(3)
@@ -904,11 +906,13 @@ model CompanionBrowser {
   clientId String
   version String?
   lastSeenAt DateTime @db.Timestamptz(3)
+  lastRssSeenAt DateTime? @db.Timestamptz(3)
 
   token ApiToken @relation(fields: [tokenId], references: [id], onDelete: Cascade)
 
   @@id([tokenId, clientId])
   @@index([lastSeenAt])
+  @@index([lastRssSeenAt])
 }
 
 model RssProxySettings {
@@ -937,4 +941,34 @@ model RssTrafficDay {
   responseBody BigInt
 
   @@id([day, route])
+}
+
+model RssBrowserSettings {
+  id String @id
+  enabled Boolean @default(false)
+  accountsDefault Boolean @default(false)
+  waitSeconds Int @default(10)
+  pollSeconds Int @default(4)
+  perAccount Int @default(2)
+  maxKiB Int @default(512)
+}
+
+model RssBrowserJob {
+  id String @id @default(uuid()) @db.Uuid
+  url String
+  etag String?
+  lastModified String?
+  maxBytes Int
+  expiresAt DateTime @db.Timestamptz(3)
+  userId String? @db.Uuid
+  tokenId String? @db.Uuid
+  clientId String?
+  leaseId String? @db.Uuid
+  assignedAt DateTime? @db.Timestamptz(3)
+  completedAt DateTime? @db.Timestamptz(3)
+  result Json?
+
+  @@index([expiresAt])
+  @@index([userId, expiresAt])
+  @@index([tokenId, clientId, expiresAt])
 }

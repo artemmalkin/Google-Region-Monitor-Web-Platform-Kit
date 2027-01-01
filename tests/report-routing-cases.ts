@@ -60,8 +60,8 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     data: { timezone: "UTC" },
   });
   await db.reportVersion.updateMany({
-    where: { routingPending: true },
-    data: { routingPending: false },
+    where: { OR: [{ routingPending: true }, { routedCachePending: true }] },
+    data: { routingPending: false, routedCachePending: false },
   });
   await db.mediaDomain.createMany({
     data: [
@@ -84,6 +84,7 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     date = day,
     article?: { title: string; url: string | null; redirect?: string },
     type: TaskType = "PROFILE_REPORT",
+    rollingReportDay?: string,
   ) {
     const text =
       type === "USER_REPORT" || type === "CUSTOM_QUERY"
@@ -91,7 +92,14 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
         : region === "BD"
           ? "zirconium"
           : "domestic";
-    const config = requestFor(region, text, date);
+    const config = rollingReportDay
+      ? collectionRequest.parse({
+          region,
+          mode: "google_api",
+          period: "day",
+          queries: [{ text, groupId: null }],
+        })
+      : requestFor(region, text, date);
     const task = await db.task.create({
       data: {
         type,
@@ -104,7 +112,7 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
       },
     });
     assert.ok(await startTask(db, task.id, 1));
-    const generatedAt = new Date(day + "T" + at + ":00Z");
+    const generatedAt = new Date((rollingReportDay ?? day) + "T" + at + ":00Z");
     const operation = {
       source: "web" as const,
       queryIndex: 0,
@@ -341,6 +349,23 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     );
     assert.equal(internal.summary.routedLinks, 1);
 
+    const rebuilt = await save(target, "BD", "11:31");
+    assert.ok(isRenderedReport(rebuilt.content));
+    assert.equal(rebuilt.content.entries.length, 0);
+    assert.equal(rebuilt.routedCachePending, true);
+    assert.equal(await run(), true);
+    const reconciled = await db.reportVersion.findUniqueOrThrow({
+      where: { id: rebuilt.id },
+    });
+    assert.ok(isRenderedReport(reconciled.content));
+    assert.ok(
+      reconciled.content.entries.some(
+        (entry) => entry.url === url + "out-of-period",
+      ),
+    );
+    assert.match(reconciled.html ?? "", /Из другого отчёта/);
+    assert.equal(reconciled.routedCachePending, false);
+
     const shared = await save(origin, "MY", "11:35", day, {
       title: "Domestic story already present",
       url: localUrl + "already-present",
@@ -422,6 +447,49 @@ export async function testCrossCountryRouting(db: PrismaClient, email: string) {
     assert.deepEqual(
       localCache.map(({ url }) => url),
       [localUrl + "local-search"],
+    );
+    const oldRolling = await save(
+      target,
+      "BD",
+      "23:55",
+      yesterday,
+      undefined,
+      "PROFILE_REPORT",
+      yesterday,
+    );
+    await save(origin, "MY", "11:55", day, {
+      title: "Neodymium since yesterday",
+      url: url + "next-calendar-day",
+    });
+    assert.equal(await run(), true);
+    assert.equal(await run(), true);
+    const oldAfter = await db.reportVersion.findUniqueOrThrow({
+      where: { id: oldRolling.id },
+    });
+    assert.deepEqual(oldAfter.content, oldRolling.content);
+    assert.ok(
+      await db.routedArticle.findFirst({
+        where: { url: url + "next-calendar-day" },
+      }),
+    );
+    const currentRolling = await save(
+      target,
+      "BD",
+      "11:58",
+      day,
+      undefined,
+      "PROFILE_REPORT",
+      day,
+    );
+    assert.equal(await run(), true);
+    const currentAfter = await db.reportVersion.findUniqueOrThrow({
+      where: { id: currentRolling.id },
+    });
+    assert.ok(isRenderedReport(currentAfter.content));
+    assert.ok(
+      currentAfter.content.entries.some(
+        (entry) => entry.url === url + "next-calendar-day",
+      ),
     );
   } finally {
     await db.mediaDomain.deleteMany({

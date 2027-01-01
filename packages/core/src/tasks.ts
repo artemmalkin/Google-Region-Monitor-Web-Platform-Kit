@@ -62,6 +62,7 @@ type Request = (
 ) & {
   global?: boolean;
   supplemental?: boolean;
+  supplementalQueries?: string[];
   internal?: true;
   profileId: string;
   profileRevision: number;
@@ -147,8 +148,11 @@ export async function enqueueProfile(
     ...prepareGeneration(
       request.profileConfig,
       request.options,
-      request.quickQuery,
+      request.supplementalQueries ?? request.quickQuery,
     ),
+    ...(request.supplementalQueries && {
+      supplementalQueries: request.supplementalQueries,
+    }),
     ...(request.internal && {
       mode: "internal",
       mediaRegionality: false,
@@ -510,6 +514,8 @@ async function saveVersion(
       generatedAt: now,
       routingPending:
         outcome.kind !== "failure" && reportRoutingSources.includes(task.type),
+      routedCachePending:
+        outcome.kind !== "failure" && globalReportTypes.includes(task.type),
       mediaEnabled,
       mediaDueAt: mediaEnabled ? now : null,
       status:

@@ -9,7 +9,7 @@ import {
 import { NestFactory } from "@nestjs/core";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import type { NestExpressApplication } from "@nestjs/platform-express";
-import type { NextFunction, Request, Response } from "express";
+import { json, type NextFunction, type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import helmet from "helmet";
@@ -176,6 +176,10 @@ export async function makeApp() {
     }
     next();
   });
+  app.use(
+    "/api/v1/companion/v1/extension/rss/pulse",
+    json({ limit: "1100kb", inflate: false }),
+  );
   app.useBodyParser("json", { limit: "128kb" });
   app.useGlobalPipes(
     new ValidationPipe({

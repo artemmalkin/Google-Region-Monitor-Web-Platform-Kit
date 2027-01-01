@@ -4,8 +4,9 @@ import { profileLock } from "../access";
 import { mediaAddress } from "../media-regionality";
 import { gdeltCountry } from "../rss/countries";
 import { rssSettings } from "../rss/refresh";
-import { rssRetentionStart, rssSearchWindow } from "../rss/settings";
+import { routedReportWindow, rssRetentionStart } from "../rss/settings";
 import {
+  globalReportTypes,
   personalReportTypes,
   reportRendererVersion,
   reportRoutingSources,
@@ -21,10 +22,16 @@ import {
 import {
   augmentationData,
   commitAugmentation,
+  latestGlobalReport,
   readGlobalReport,
 } from "./report-augmentation";
+import { collectionRequest } from "./plan";
 import { collectionResultSchema } from "./results";
-import { routedMatcher, routingProfile } from "./routed-articles";
+import {
+  collectRoutedArticles,
+  routedMatcher,
+  routingProfile,
+} from "./routed-articles";
 
 type Candidate = Pick<
   RoutedReportItem,
@@ -110,29 +117,97 @@ export async function routeNextReport(
       taskType: TaskType;
       profileId: string;
       profileConfig: Prisma.JsonValue;
+      requestConfig: Prisma.JsonValue;
+      rendererVersion: string | null;
+      routingPending: boolean;
+      routedCachePending: boolean;
     }[]
   >`
     SELECT v.id, v."gotoRevision", v.content, v."generatedAt", v."taskId",
-      t.type AS "taskType", t."profileId", r."configJson" AS "profileConfig"
+      v."rendererVersion", v."routingPending", v."routedCachePending",
+      t.type AS "taskType", t."profileId", t."requestConfig", r."configJson" AS "profileConfig"
     FROM "ReportVersion" v JOIN "Task" t ON t.id = v."taskId"
     JOIN "ProfileRevision" r ON r."profileId" = t."profileId" AND r.revision = t."profileRevision"
-    WHERE v."routingPending" AND v."generatedAt" <= ${now}
+    WHERE (v."routingPending" OR v."routedCachePending") AND v."generatedAt" <= ${now}
     ORDER BY v."generatedAt", v.id LIMIT 1
   `;
   if (!source) return false;
   const snapshot = {
     id: source.id,
     gotoRevision: source.gotoRevision,
-    routingPending: true,
+    routingPending: source.routingPending,
+    routedCachePending: source.routedCachePending,
   };
+  const clear = { routingPending: false, routedCachePending: false };
   const clearPending = async () => {
-    await db.reportVersion.updateMany({
+    // A report may finish reading the cache just before an article is routed to it.
+    // Reconcile once after publication to cover that gap on the latest version.
+    if (
+      source.routedCachePending &&
+      globalReportTypes.includes(source.taskType) &&
+      isRenderedReport(source.content) &&
+      (await latestGlobalReport(db, source.profileId))?.id === source.id
+    ) {
+      const report = source.content;
+      const request = collectionRequest.safeParse(source.requestConfig);
+      const profile = await db.profile.findUnique({
+        where: { id: source.profileId },
+        select: { isActive: true, deletedAt: true, currentRevision: true },
+      });
+      if (request.success && profile?.isActive && !profile.deletedAt) {
+        const revision = await db.profileRevision.findUnique({
+          where: {
+            profileId_revision: {
+              profileId: source.profileId,
+              revision: profile.currentRevision,
+            },
+          },
+          select: { configJson: true },
+        });
+        const items = await collectRoutedArticles(
+          db,
+          {
+            ...request.data,
+            period: report.period,
+            dateRange: report.dateRange,
+            region: report.options.region ?? request.data.region,
+          },
+          source.generatedAt,
+          revision?.configJson ?? source.profileConfig,
+        );
+        const merged = appendRoutedArticles(report, items, secret);
+        if (merged !== report) {
+          const data = { ...augmentationData(source, merged), ...clear };
+          return db.$transaction(async (tx) => {
+            await profileLock(tx);
+            await taskLock(tx);
+            const current = await tx.profile.findUnique({
+              where: { id: source.profileId },
+              select: {
+                isActive: true,
+                deletedAt: true,
+                currentRevision: true,
+              },
+            });
+            if (
+              !current?.isActive ||
+              current.deletedAt ||
+              current.currentRevision !== profile.currentRevision
+            )
+              return false;
+            return commitAugmentation(tx, source.profileId, source, data);
+          });
+        }
+      }
+    }
+    const result = await db.reportVersion.updateMany({
       where: snapshot,
-      data: { routingPending: false },
+      data: clear,
     });
-    return true;
+    return result.count === 1;
   };
   if (
+    !source.routingPending ||
     !reportRoutingSources.includes(source.taskType) ||
     !isRenderedReport(source.content)
   )
@@ -275,22 +350,15 @@ export async function routeNextReport(
     const version = await readGlobalReport(db, profileId);
     if (!version || !isRenderedReport(version.content)) continue;
     const { period, dateRange } = version.content;
-    const previousWindow = rssSearchWindow(
+    const window = routedReportWindow(
       period,
       dateRange,
       version.generatedAt,
-      settings.timezone,
-    );
-    const currentWindow = rssSearchWindow(
-      period,
-      dateRange,
       now,
       settings.timezone,
     );
     const eligible = items.flatMap(({ key, item }) => {
       const detectedAt = timestamps.get(key) ?? item.detectedAt;
-      const window =
-        detectedAt > version.generatedAt ? currentWindow : previousWindow;
       return detectedAt <= window.lte &&
         (!window.gte || detectedAt >= window.gte) &&
         (!window.lt || detectedAt < window.lt)

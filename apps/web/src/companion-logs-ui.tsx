@@ -6,6 +6,7 @@ import { dateLabel, ErrorNotice, useAction } from "./security-ui";
 const actions: Record<string, string> = {
   pulse: "Связь с сайтом",
   history_request: "Запрос к истории ссылок",
+  rss_pulse: "Загрузка RSS через расширение",
   goto_complete: "Приём результата GOTO",
   connection: "Подключение",
   permissions: "Разрешения браузера",

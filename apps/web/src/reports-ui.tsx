@@ -315,7 +315,7 @@ function ProfileWorkspace({
   const [editing, setEditing] = useState(false);
   const [personalSearch, setPersonalSearch] = useState<GoogleSearchSettings>();
   const [sharedSearch, setSharedSearch] = useState<GoogleSearchSettings>();
-  const [publishing, setPublishing] = useState(false);
+  const [publishing, setPublishing] = useState<"refresh" | "supplement">();
   const [error, setError] = useState("");
   const [latestError, setLatestError] = useState("");
   const [refresh, setRefresh] = useState(0);
@@ -396,6 +396,11 @@ function ProfileWorkspace({
   );
   const shared =
     profile.visibility === "SHARED" && profile.monitoring.canReadReports;
+  const canPublish = hasSource && panel?.canGenerate && panel.canForceRefresh;
+  function togglePublishing(mode: "refresh" | "supplement") {
+    setSharedSearch(undefined);
+    setPublishing((current) => (current === mode ? undefined : mode));
+  }
   return (
     <>
       <div className="report-breadcrumb">
@@ -515,33 +520,46 @@ function ProfileWorkspace({
                       Открыть отчёт
                     </button>
                   )}
-                  {hasSource && panel?.canGenerate && panel.canForceRefresh && (
-                    <button
-                      className="outline"
-                      aria-expanded={publishing}
-                      disabled={latest === undefined && !latestError}
-                      onClick={() => {
-                        setSharedSearch(undefined);
-                        setPublishing(!publishing);
-                      }}
-                    >
-                      {publishing
-                        ? "Закрыть форму обновления"
-                        : "Обновить общий отчёт"}
-                    </button>
+                  {canPublish && (
+                    <>
+                      <button
+                        className="outline"
+                        aria-expanded={publishing === "refresh"}
+                        disabled={latest === undefined && !latestError}
+                        onClick={() => togglePublishing("refresh")}
+                      >
+                        {publishing === "refresh"
+                          ? "Закрыть форму обновления"
+                          : "Обновить общий отчёт"}
+                      </button>
+                      <button
+                        className="outline"
+                        aria-expanded={publishing === "supplement"}
+                        disabled={!latest}
+                        onClick={() => togglePublishing("supplement")}
+                      >
+                        {publishing === "supplement"
+                          ? "Закрыть форму дополнения"
+                          : "Дополнить общий отчёт"}
+                      </button>
+                    </>
                   )}
                 </div>
               </section>
             )}
-            {detail && publishing && (
-              <ProfileMonitoring
-                key={detail.revision + "-shared"}
-                profile={detail}
-                initial={launch}
-                onSearchChange={setSharedSearch}
-                shared
-              />
-            )}
+            {detail &&
+              canPublish &&
+              publishing &&
+              (publishing !== "supplement" || latest) && (
+                <ProfileMonitoring
+                  key={detail.revision + "-" + publishing}
+                  profile={detail}
+                  initial={launch}
+                  onSearchChange={setSharedSearch}
+                  supplemental={publishing === "supplement"}
+                  shared
+                />
+              )}
             {detail &&
               panel?.canReadReports &&
               (panel.canGenerate || panel.canQuickSearch) &&

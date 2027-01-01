@@ -251,7 +251,10 @@ export class ExternalGuard implements CanActivate {
     request.apiTokenId = entry.id;
     request.account = { id: entry.userId };
     request.scopes = entry.scopes;
-    await this.limit("token:" + entry.id, 60);
+    const rss = /^\/api\/v1\/companion\/v1\/extension\/rss\/pulse\/?$/i.test(
+      request.path,
+    );
+    await this.limit((rss ? "rss:" : "token:") + entry.id, rss ? 100 : 60);
     await this.runtime.database.apiToken.update({
       where: { id: entry.id },
       data: { lastUsedAt: new Date() },

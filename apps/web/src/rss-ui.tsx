@@ -3,6 +3,7 @@ import { api, messageFor, write } from "./api";
 import { Pagination, type Page } from "./pagination";
 import { CountryChoices, countryName } from "./profile-choices";
 import { ErrorNotice, useAction } from "./security-ui";
+import { RssBrowserPanel } from "./rss-browser-ui";
 import { useSessionSelection } from "./session-selection";
 import {
   RssActivityContents,
@@ -426,6 +427,7 @@ export function RssPanel() {
           <ErrorNotice>{error || action.error}</ErrorNotice>
           <RssActivityContents />
           <RssTrafficPanel />
+          <RssBrowserPanel />
           <RssProxyPanel />
           <RssFeedTestPanel />
           {settings && (

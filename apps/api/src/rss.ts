@@ -31,6 +31,12 @@ import {
 } from "../../../packages/core/src/rss/proxy";
 import { feedTransport } from "../../../packages/core/src/rss/network";
 import { probeRssUrl } from "../../../packages/core/src/rss/probe";
+import {
+  countRssBrowsers,
+  readRssBrowserSettings,
+  rssBrowserInput,
+  rssBrowserSettingsId,
+} from "../../../packages/core/src/rss/browser";
 import { readRssTraffic } from "../../../packages/core/src/rss/traffic";
 import { rssSettings } from "../../../packages/core/src/rss/refresh";
 import {
@@ -49,7 +55,7 @@ import {
   rssUrlsInput,
 } from "../../../packages/core/src/rss/settings";
 import { readAccess } from "./access";
-import { ApiInput, input } from "./inputs";
+import { ApiInput, input, uuid } from "./inputs";
 import { optionalOffset, pageResult, paging } from "./pagination";
 import { Runtime } from "./runtime";
 import { SessionGuard, type SessionRequest } from "./session";
@@ -91,6 +97,119 @@ export class RssController {
     if (!access.allows("admin.settings.manage"))
       access.require("admin.system_monitor.view");
     return readRssTraffic(db);
+  }
+
+  @Get("browser")
+  async browser(@Req() request: SessionRequest) {
+    await this.access(request);
+    const db = this.runtime.database;
+    const settings = await readRssBrowserSettings(db);
+    return { ...settings, online: await countRssBrowsers(db, settings) };
+  }
+
+  @Put("browser")
+  @ApiInput(rssBrowserInput)
+  async updateBrowser(@Req() request: SessionRequest, @Body() value: unknown) {
+    await this.access(request);
+    const data = input(rssBrowserInput, value);
+    return this.runtime.database.$transaction(async (tx) => {
+      await identityLock(tx);
+      (await readAccess(tx, request.account.id, request.sessionId)).require(
+        "admin.settings.manage",
+      );
+      await tx.rssBrowserSettings.upsert({
+        where: { id: rssBrowserSettingsId },
+        create: { id: rssBrowserSettingsId, ...data },
+        update: data,
+      });
+      if (!data.enabled) {
+        const now = new Date();
+        await tx.rssBrowserJob.updateMany({
+          where: { expiresAt: { gt: now }, completedAt: null },
+          data: { expiresAt: now },
+        });
+      }
+      await recordAudit(
+        tx,
+        request.account.id,
+        "rss.browser_settings_updated",
+        rssBrowserSettingsId,
+        data,
+      );
+      return data;
+    });
+  }
+
+  @Get("browser/users")
+  async browserUsers(
+    @Req() request: SessionRequest,
+    @Query("offset") offset?: string,
+    @Query("q") raw?: string,
+  ) {
+    await this.access(request);
+    const start = optionalOffset(offset) ?? 0;
+    const q = input(z.string().trim().max(100), raw ?? "");
+    const rows = await this.runtime.database.user.findMany({
+      where: {
+        status: { in: ["ACTIVE", "BLOCKED", "DISABLED"] },
+        ...(q && {
+          OR: [
+            { displayName: { contains: q, mode: "insensitive" } },
+            { email: { contains: q, mode: "insensitive" } },
+          ],
+        }),
+      },
+      orderBy: [{ displayName: "asc" }, { id: "asc" }],
+      ...paging(start),
+      select: {
+        id: true,
+        displayName: true,
+        email: true,
+        status: true,
+        rssBrowserEnabled: true,
+      },
+    });
+    return pageResult(rows, start);
+  }
+
+  @Put("browser/users/:id")
+  async browserUser(
+    @Req() request: SessionRequest,
+    @Param("id") rawId: string,
+    @Body() value: unknown,
+  ) {
+    await this.access(request);
+    const id = input(uuid, rawId);
+    const { enabled } = input(
+      z.strictObject({ enabled: z.boolean().nullable() }),
+      value,
+    );
+    return this.runtime.database.$transaction(async (tx) => {
+      await identityLock(tx);
+      (await readAccess(tx, request.account.id, request.sessionId)).require(
+        "admin.settings.manage",
+      );
+      const updated = await tx.user.updateMany({
+        where: { id },
+        data: { rssBrowserEnabled: enabled },
+      });
+      if (!updated.count) throw new NotFoundException();
+      if (enabled === false) {
+        const now = new Date();
+        await tx.rssBrowserJob.updateMany({
+          where: { userId: id, expiresAt: { gt: now }, completedAt: null },
+          data: { expiresAt: now },
+        });
+      }
+      await recordAudit(
+        tx,
+        request.account.id,
+        "rss.browser_user_updated",
+        id,
+        { enabled },
+      );
+      return { enabled };
+    });
   }
 
   @Get("proxy")

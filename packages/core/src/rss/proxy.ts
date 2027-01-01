@@ -14,6 +14,11 @@ import {
   RssProxyFailure,
   type FeedRequest,
 } from "./network";
+import {
+  fetchRssInBrowser,
+  readRssBrowserSettings,
+  type RssBrowserSource,
+} from "./browser";
 import type { TrackTraffic } from "./traffic";
 
 export const rssProxyId = "rss";
@@ -176,6 +181,7 @@ export function createRssNetwork(
   databaseUrl: string,
   transport: {
     direct?: Dispatcher;
+    browser?: typeof fetchRssInBrowser;
     proxy?: (
       settings: Proxy,
       password: string,
@@ -190,15 +196,17 @@ export function createRssNetwork(
   const cooling = new Map<number, number>();
   return {
     async batch(track: TrackTraffic) {
-      const settings = await readRssProxy(db);
+      const [settings, browser] = await Promise.all([
+        readRssProxy(db),
+        readRssBrowserSettings(db),
+      ]);
+      const useProxy = Boolean(settings && settings.mode !== "direct");
       const direct = feedTransport({
         dispatcher: transport.direct,
         timeoutMs: settings?.timeoutMs,
         track,
       });
-      if (!settings || settings.mode === "direct")
-        return { request: () => direct, close: async () => {} };
-      if (revision !== settings.revision) {
+      if (settings && useProxy && revision !== settings.revision) {
         password = await readProxyPassword(settings, databaseUrl).catch(
           () => null,
         );
@@ -208,16 +216,29 @@ export function createRssNetwork(
         next = settings.firstPort;
       }
       const ports = new Map<number, ProxyConnection>();
-      const request = (): FeedRequest => {
+      const request = (source?: RssBrowserSource): FeedRequest => {
         let sticky: number | undefined;
         return async (url, signal, validators) => {
-          if (settings.mode === "direct_then_proxy") {
+          // Browser fallback uses a direct first attempt, even if the proxy alone was previously selected.
+          if (browser.enabled || settings?.mode !== "proxy") {
             try {
               return await direct(url, signal, validators);
             } catch (error) {
               if (signal.aborted || !canFallbackToRssProxy(error)) throw error;
+              if (source && browser.enabled) {
+                const alternate = await (
+                  transport.browser ?? fetchRssInBrowser
+                )(db, browser, source, url, signal, validators).catch(
+                  () => null,
+                );
+                if (alternate) return alternate;
+                signal.throwIfAborted();
+              }
+              if (!useProxy) throw error;
             }
           }
+          if (!settings || !useProxy)
+            throw new RssProxyFailure("RSS_PROXY_UNAVAILABLE");
           if (password === null) throw new RssProxyFailure("RSS_PROXY_AUTH");
           let lastError = new RssProxyFailure("RSS_PROXY_UNAVAILABLE");
           const used = new Set<number>();

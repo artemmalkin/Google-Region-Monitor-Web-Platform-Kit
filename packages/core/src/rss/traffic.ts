@@ -1,6 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 
-export type TrafficRoute = "direct" | "proxy";
+export type TrafficRoute = "direct" | "proxy" | "extension";
 export type Traffic = {
   requests: number;
   networkErrors: number;
@@ -24,7 +24,7 @@ function zero() {
   };
 }
 
-export function rssTrafficBatch(db: PrismaClient) {
+export function rssTrafficBatch(db: Prisma.TransactionClient) {
   const counts = new Map<
     string,
     { day: string; route: TrafficRoute; count: Traffic }

@@ -210,7 +210,8 @@ async function submitProfile(
     return { taskId: task.id, status: task.status, deduplicated: reused };
   } catch (error) {
     if (!(error instanceof GenerationError)) throw error;
-    if (error.code === "KEY_CONFLICT") throw new ConflictException();
+    if (error.code === "KEY_CONFLICT" || error.code === "NO_BASE_REPORT")
+      throw new ConflictException();
     if (error.code === "QUEUE_LIMIT")
       throw new HttpException("Queue limit", 429);
     throw new BadRequestException();
@@ -223,6 +224,22 @@ const quickQueryBody = generationInput
     query: z.string().trim().min(1).max(2048),
   })
   .refine(validSearchPeriod, { path: ["dateRange"] });
+
+const supplementQueries = z
+  .array(z.string().trim().min(1).max(2048))
+  .min(1)
+  .max(100)
+  .transform((queries) => [...new Set(queries)]);
+
+const supplementBody = generationInput
+  .omit({ forceRefresh: true })
+  .extend({ queries: supplementQueries.optional() })
+  .refine(validSearchPeriod, { path: ["dateRange"] })
+  .refine(
+    ({ queries, groupIds, queryIndexes }) =>
+      !queries || (!groupIds.length && !queryIndexes),
+    { path: ["queries"] },
+  );
 
 const internalReportBody = generationInput
   .pick({
@@ -333,8 +350,14 @@ export class MonitoringService {
     id: string,
     key: string,
     body: z.infer<typeof generationOptions>,
-    quickQuery?: string,
+    mode?:
+      | { kind: "quick"; query: string }
+      | { kind: "supplement"; queries?: string[] },
   ) {
+    const quickQuery = mode?.kind === "quick" ? mode.query : undefined;
+    const supplemental = mode?.kind === "supplement";
+    const ownQueries = supplemental ? mode.queries : undefined;
+    const global = supplemental || body.forceRefresh;
     return this.mutate(request, async (tx, access) => {
       const userId = request.account.id;
       const profile = await visibleProfile(tx, access, userId, id);
@@ -346,12 +369,13 @@ export class MonitoringService {
         access.require("reports.media_regionality", scope);
       this.checkProvider(options);
       requireGeneration(access, id, options, quickQuery !== undefined);
+      if (ownQueries) access.require("reports.generate_custom_query", scope);
       if (
         body.profileRevision !== undefined &&
         body.profileRevision !== profile.currentRevision
       )
         throw new ConflictException();
-      if (body.forceRefresh) {
+      if (global) {
         access.require("reports.force_refresh", scope);
         if (profile.visibility !== "SHARED") throw new ConflictException();
       }
@@ -369,7 +393,9 @@ export class MonitoringService {
         ...(quickQuery === undefined
           ? {}
           : { quickQuery, initiatedById: userId }),
-        global: body.forceRefresh,
+        global,
+        supplemental,
+        supplementalQueries: ownQueries,
         profileId: id,
         profileRevision: profile.currentRevision,
         profileConfig: revision.configJson,
@@ -382,8 +408,12 @@ export class MonitoringService {
           intent: hashGeneration([
             id,
             options,
-            body.forceRefresh,
-            ...(quickQuery ? [quickQuery] : []),
+            global,
+            ...(supplemental
+              ? ["supplement", ownQueries ?? null]
+              : quickQuery
+                ? [quickQuery]
+                : []),
           ]),
         },
       });
@@ -646,7 +676,19 @@ export class MonitoringService {
       if (!personalReportTypes.includes(task.type))
         access.require("reports.force_refresh", "profile:" + task.profileId);
       requireGeneration(access, task.profileId, options);
+      const supplementalQueries =
+        task.type === "SUPPLEMENTAL_REPORT"
+          ? z
+              .object({ supplementalQueries: supplementQueries })
+              .safeParse(task.requestConfig).data?.supplementalQueries
+          : undefined;
+      if (supplementalQueries)
+        access.require(
+          "reports.generate_custom_query",
+          "profile:" + task.profileId,
+        );
       return submitProfile(tx, {
+        supplementalQueries,
         global:
           globalReportTypes.includes(task.type) ||
           task.type === "SUPPLEMENTAL_REPORT",
@@ -1512,6 +1554,26 @@ export class MonitoringController {
     );
   }
 
+  @Post("profiles/:id/supplement")
+  @HttpCode(202)
+  @ApiHeader({ name: "Idempotency-Key", required: true })
+  @ApiInput(supplementBody)
+  supplement(
+    @Req() request: SessionRequest,
+    @Param("id") id: string,
+    @Headers("idempotency-key") key: string,
+    @Body() value: unknown,
+  ) {
+    const { queries, ...options } = input(supplementBody, value ?? {});
+    return this.service.generate(
+      request,
+      input(profileId, id),
+      input(keySchema, key),
+      { ...options, forceRefresh: true },
+      { kind: "supplement", queries },
+    );
+  }
+
   @Post("profiles/:id/search")
   @HttpCode(202)
   @ApiHeader({ name: "Idempotency-Key", required: true })
@@ -1528,7 +1590,7 @@ export class MonitoringController {
       input(profileId, id),
       input(keySchema, key),
       { ...options, groupIds: [], forceRefresh: false },
-      query,
+      { kind: "quick", query },
     );
   }
 

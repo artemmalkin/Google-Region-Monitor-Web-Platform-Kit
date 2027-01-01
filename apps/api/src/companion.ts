@@ -29,6 +29,13 @@ import {
   promoteVisit,
   visitKey,
 } from "../../../packages/core/src/report-visits";
+import {
+  browserRssAccount,
+  browserRssVersion,
+  exchangeRssBrowser,
+  readRssBrowserSettings,
+  rssBrowserResult,
+} from "../../../packages/core/src/rss/browser";
 import { readReportPolicy } from "../../../packages/core/src/report-retention";
 import { readAccess } from "./access";
 import { bearer, ExternalGuard, type ExternalRequest } from "./external";
@@ -50,6 +57,10 @@ const pulseBody = z.strictObject({
     })
     .optional(),
 });
+const rssPulseBody = z.strictObject({
+  clientId: uuid,
+  result: rssBrowserResult.optional(),
+});
 export const companionScope = "companion.connect";
 
 function companionAction(request: Request) {
@@ -62,6 +73,7 @@ function companionAction(request: Request) {
   if (request.method !== "POST") return;
   if (route === "extension/pulse") return "pulse";
   if (route === "extension/complete") return "goto_complete";
+  if (route === "extension/rss/pulse") return "rss_pulse";
 }
 
 // The extension endpoints authenticate an explicit bearer credential.
@@ -257,8 +269,17 @@ export class ExtensionController {
     `.catch(() => console.error("Could not save companion browser presence."));
     const account = await db.user.findUnique({
       where: { id: request.account.id },
-      select: { companionLogsEnabled: true },
+      select: { companionLogsEnabled: true, rssBrowserEnabled: true },
     });
+    const rss = Boolean(
+      batch &&
+      account &&
+      browserRssVersion(version) &&
+      browserRssAccount(
+        account.rssBrowserEnabled,
+        await readRssBrowserSettings(db),
+      ),
+    );
     const diagnostics = account?.companionLogsEnabled;
     const diagnosticsAccepted =
       diagnostics && events?.length
@@ -276,6 +297,7 @@ export class ExtensionController {
         : false;
     return {
       capabilities,
+      ...(rss && { rss: true }),
       ...(diagnostics && { diagnostics: true }),
       ...(diagnosticsAccepted && { diagnosticsAccepted: true }),
       ...(batch &&
@@ -292,6 +314,26 @@ export class ExtensionController {
           ? await this.queue.claim(request.account.id)
           : null,
     };
+  }
+
+  @Post("rss/pulse")
+  @HttpCode(200)
+  @ApiInput(rssPulseBody)
+  async rssPulse(@Req() request: ExternalRequest, @Body() value: unknown) {
+    const { clientId, result } = input(rssPulseBody, value);
+    await this.connect(request);
+    const version = extensionVersion(request);
+    if (!browserRssVersion(version)) return { enabled: false };
+    return exchangeRssBrowser(
+      this.runtime.database,
+      {
+        clientId,
+        version,
+        userId: request.account.id,
+        tokenId: request.apiTokenId,
+      },
+      result,
+    );
   }
 
   @Post("complete")

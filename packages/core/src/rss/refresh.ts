@@ -409,7 +409,7 @@ export async function refreshRss(
             retryAt,
           } = await collectDomainFeeds(
             source,
-            transport?.request() ?? request,
+            transport?.request(source) ?? request,
             signal,
             settings.aggregatorFallback,
           );
