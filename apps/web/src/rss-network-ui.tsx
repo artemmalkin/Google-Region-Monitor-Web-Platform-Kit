@@ -266,7 +266,7 @@ export function RssProxyPanel() {
 }
 
 type FeedProbeResult = {
-  route: "direct" | "proxy";
+  route: "direct" | "extension" | "proxy";
   port: number | null;
   status: number | null;
   durationMs: number;
@@ -279,6 +279,16 @@ type FeedProbeResult = {
 const feedTestErrors: Record<string, string> = {
   ...proxyErrors,
   RSS_TIMEOUT: "Истекло время ожидания.",
+  RSS_PROXY_UNAVAILABLE: "Прокси для проверки не настроен.",
+  RSS_BROWSER_DISABLED:
+    "Включите «Сканирование RSS через расширения» в настройках RSS.",
+  RSS_BROWSER_OFFLINE:
+    "Сейчас нет подключённых расширений с разрешением на RSS.",
+  RSS_BROWSER_UNSUPPORTED_URL:
+    "Расширение проверяет публичные HTTPS-адреса без закрытых параметров.",
+  RSS_BROWSER_DNS: "Не удалось подтвердить, что адрес источника публичный.",
+  RSS_BROWSER_TIMEOUT: "Расширение не вернуло результат вовремя.",
+  RSS_BROWSER_REQUEST_FAILED: "Расширение не смогло прочитать ответ источника.",
   RSS_PROBE_FAILED: "Не удалось получить ответ от источника.",
   INVALID_FEED:
     "Источник ответил, но в ответе нет распознаваемой ленты RSS, Atom или JSON Feed.",
@@ -290,7 +300,12 @@ function FeedProbeForm() {
   const [route, setRoute] = useState("direct");
   const [results, setResults] = useState<FeedProbeResult[]>();
   const action = useAction();
-  const useProxy = route !== "direct";
+  const useProxy = route === "proxy" || route === "both" || route === "all";
+  const useExtension = route === "extension" || route === "all";
+  const browser = useSnapshot<{ enabled: boolean; online: number }>(
+    useExtension ? "admin/rss/browser" : null,
+    10_000,
+  );
   function check(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -300,7 +315,7 @@ function FeedProbeForm() {
         await write<FeedProbeResult[]>("admin/rss/feeds/test", "POST", {
           url: fields.get("url"),
           route,
-          ...(useProxy && { port: Number(fields.get("port")) }),
+          ...(pool && useProxy && { port: Number(fields.get("port")) }),
         }),
       );
     });
@@ -331,9 +346,11 @@ function FeedProbeForm() {
               <option value="proxy" disabled={!pool}>
                 Через прокси
               </option>
+              <option value="extension">Через расширение</option>
               <option value="both" disabled={!pool}>
-                Сравнить оба способа
+                Сравнить напрямую и через прокси
               </option>
+              <option value="all">Сравнить три способа</option>
             </select>
           </label>
           {pool && useProxy && (
@@ -351,14 +368,24 @@ function FeedProbeForm() {
             </label>
           )}
         </div>
-        {snapshot?.data && !pool && (
+        {snapshot?.data && !pool && (route === "direct" || useProxy) && (
           <p className="muted">
             Для проверки через прокси сначала сохраните адрес пула в настройках
             RSS.
           </p>
         )}
+        {useExtension && browser?.data && (
+          <p className="muted">
+            {browser.data.enabled
+              ? "Расширений на связи для RSS · " + browser.data.online
+              : feedTestErrors.RSS_BROWSER_DISABLED}
+          </p>
+        )}
         <div className="actions">
-          <button type="submit" disabled={action.busy || (useProxy && !pool)}>
+          <button
+            type="submit"
+            disabled={action.busy || (useProxy && route !== "all" && !pool)}
+          >
             {action.busy ? "Проверяем…" : "Проверить ленту"}
           </button>
         </div>
@@ -370,7 +397,10 @@ function FeedProbeForm() {
               <strong>
                 {result.route === "direct"
                   ? "Напрямую"
-                  : "Через прокси · порт " + result.port}
+                  : result.route === "extension"
+                    ? "Через расширение"
+                    : "Через прокси" +
+                      (result.port ? " · порт " + result.port : "")}
               </strong>
               <span>
                 {result.status === null

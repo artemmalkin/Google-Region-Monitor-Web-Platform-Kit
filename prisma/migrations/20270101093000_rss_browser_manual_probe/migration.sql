@@ -1,0 +1,1 @@
+ALTER TABLE "RssBrowserJob" ADD COLUMN "manualCheck" BOOLEAN NOT NULL DEFAULT false;

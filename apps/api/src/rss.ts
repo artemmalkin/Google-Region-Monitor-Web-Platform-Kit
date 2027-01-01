@@ -29,9 +29,14 @@ import {
   singleRssProxy,
   testRssProxy,
 } from "../../../packages/core/src/rss/proxy";
-import { feedTransport } from "../../../packages/core/src/rss/network";
+import {
+  feedTransport,
+  RssProxyFailure,
+  type FeedRequest,
+} from "../../../packages/core/src/rss/network";
 import { probeRssUrl } from "../../../packages/core/src/rss/probe";
 import {
+  browserRssProbe,
   countRssBrowsers,
   readRssBrowserSettings,
   rssBrowserInput,
@@ -62,7 +67,7 @@ import { SessionGuard, type SessionRequest } from "./session";
 
 const feedProbeInput = z.strictObject({
   url: rssUrlInput,
-  route: z.enum(["direct", "proxy", "both"]),
+  route: z.enum(["direct", "proxy", "both", "extension", "all"]),
   port: z.int().min(1).max(65535).optional(),
 });
 
@@ -297,46 +302,51 @@ export class RssController {
   async testFeed(@Req() request: SessionRequest, @Body() value: unknown) {
     await this.access(request);
     const { url, route, port } = input(feedProbeInput, value);
-    const settings = await readRssProxy(this.runtime.database);
+    const db = this.runtime.database;
     const signal = AbortSignal.timeout(15_000);
-    const direct = feedTransport({ timeoutMs: settings?.timeoutMs });
-    if (route === "direct")
-      return [
-        {
-          route: "direct",
-          port: null,
-          ...(await probeRssUrl(url, direct, signal)),
-        },
-      ];
-
-    const chosen = port ?? settings?.firstPort;
+    const routes: ("direct" | "extension" | "proxy")[] =
+      route === "all"
+        ? ["direct", "extension", "proxy"]
+        : route === "both"
+          ? ["direct", "proxy"]
+          : [route];
+    const proxy =
+      routes.includes("direct") || routes.includes("proxy")
+        ? await readRssProxy(db)
+        : null;
+    const chosen = port ?? proxy?.firstPort;
     if (
-      !settings?.host ||
-      chosen === undefined ||
-      chosen < settings.firstPort ||
-      chosen > settings.lastPort
+      routes.includes("proxy") &&
+      ((route !== "all" && !proxy?.host) ||
+        (port !== undefined &&
+          (!proxy?.host || port < proxy.firstPort || port > proxy.lastPort)))
     )
       throw new BadRequestException();
 
-    const viaProxy = singleRssProxy(
-      settings,
-      this.runtime.config.DATABASE_URL,
-      chosen,
+    return Promise.all(
+      routes.map(async (kind) => {
+        let transport: FeedRequest;
+        if (kind === "direct")
+          transport = feedTransport({ timeoutMs: proxy?.timeoutMs });
+        else if (kind === "extension")
+          transport = browserRssProbe(db, await readRssBrowserSettings(db));
+        else if (proxy?.host && chosen !== undefined)
+          transport = singleRssProxy(
+            proxy,
+            this.runtime.config.DATABASE_URL,
+            chosen,
+          );
+        else
+          transport = async () => {
+            throw new RssProxyFailure("RSS_PROXY_UNAVAILABLE");
+          };
+        return {
+          route: kind,
+          port: kind === "proxy" && proxy?.host ? (chosen ?? null) : null,
+          ...(await probeRssUrl(url, transport, signal)),
+        };
+      }),
     );
-    const proxyResult = async () => ({
-      route: "proxy",
-      port: chosen,
-      ...(await probeRssUrl(url, viaProxy, signal)),
-    });
-    if (route === "proxy") return [await proxyResult()];
-    return Promise.all([
-      probeRssUrl(url, direct, signal).then((result) => ({
-        route: "direct",
-        port: null,
-        ...result,
-      })),
-      proxyResult(),
-    ]);
   }
 
   @Get("feeds/:domain/articles")

@@ -101,23 +101,14 @@ export function countRssBrowsers(db: PrismaClient, settings: Settings) {
     : Promise.resolve(0);
 }
 
-// A browser may receive public HTTPS feed/source addresses only. Keep URLs with
-// private query parameters, arbitrary third-party links and redirect following on the server.
-export function browserFeedUrl(input: string, source: RssBrowserSource) {
+// Keep public HTTPS as a requirement for every browser request. Query values
+// other than the public WordPress feed selector stay on the server.
+function publicBrowserFeedUrl(input: string) {
   const url = publicLink(input);
   if (
     !url ||
     url.protocol !== "https:" ||
-    isIP(url.hostname.replace(/^\[|\]$/g, ""))
-  )
-    return null;
-  const host = url.hostname.replace(/\.$/, "");
-  const registered =
-    host === source.domain ||
-    host.endsWith("." + source.domain) ||
-    [source.url, ...source.additionalUrls].some((value) => value === url.href);
-  if (
-    !registered ||
+    isIP(url.hostname.replace(/^\[|\]$/g, "")) ||
     [...url.searchParams].some(
       ([key, value]) => key !== "feed" || !/^[a-z0-9_-]{1,24}$/i.test(value),
     )
@@ -125,6 +116,33 @@ export function browserFeedUrl(input: string, source: RssBrowserSource) {
     return null;
   url.hash = "";
   return url;
+}
+
+export function browserFeedUrl(input: string, source: RssBrowserSource) {
+  const url = publicBrowserFeedUrl(input);
+  if (!url) return null;
+  const host = url.hostname.replace(/\.$/, "");
+  const registered =
+    host === source.domain ||
+    host.endsWith("." + source.domain) ||
+    [source.url, ...source.additionalUrls].some(
+      (value) => value && publicBrowserFeedUrl(value)?.href === url.href,
+    );
+  return registered ? url : null;
+}
+
+export class RssBrowserFailure extends Error {
+  constructor(
+    readonly code:
+      | "RSS_BROWSER_DISABLED"
+      | "RSS_BROWSER_OFFLINE"
+      | "RSS_BROWSER_UNSUPPORTED_URL"
+      | "RSS_BROWSER_DNS"
+      | "RSS_BROWSER_TIMEOUT"
+      | "RSS_BROWSER_REQUEST_FAILED",
+  ) {
+    super(code);
+  }
 }
 
 export const rssBrowserResult = z.strictObject({
@@ -195,38 +213,48 @@ function resultResponse(url: string, result: BrowserResult) {
   };
 }
 
-export async function fetchRssInBrowser(
+async function requestBrowserRss(
   db: PrismaClient,
   settings: Settings,
-  source: RssBrowserSource,
-  input: string,
+  url: URL | null,
   signal: AbortSignal,
-  validators: Parameters<FeedRequest>[2],
-  resolvePublic = publicAddresses,
+  options: {
+    validators?: Parameters<FeedRequest>[2];
+    resolvePublic?: typeof publicAddresses;
+    manualCheck?: boolean;
+  } = {},
 ) {
-  const url = browserFeedUrl(input, source);
-  if (!settings.enabled || !url || signal.aborted) return null;
+  if (!settings.enabled) throw new RssBrowserFailure("RSS_BROWSER_DISABLED");
+  if (!url) throw new RssBrowserFailure("RSS_BROWSER_UNSUPPORTED_URL");
+  signal.throwIfAborted();
   if (
     !(await db.companionBrowser.findFirst({
       where: activeBrowserWhere(settings),
       select: { clientId: true },
     }))
   )
-    return null;
+    throw new RssBrowserFailure("RSS_BROWSER_OFFLINE");
+
+  const {
+    validators,
+    resolvePublic = publicAddresses,
+    manualCheck = false,
+  } = options;
   const waitMs = settings.waitSeconds * 1000;
   const expiresAt = new Date(Date.now() + waitMs);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitMs)]);
   try {
     await Promise.race([
       resolvePublic(url.hostname),
-      delay(waitMs, undefined, { signal: deadline }).then(() => {
-        throw new Error("RSS_BROWSER_DNS_TIMEOUT");
-      }),
+      delay(waitMs, undefined, { signal: deadline }),
     ]);
+    deadline.throwIfAborted();
   } catch {
-    return null;
+    throw new RssBrowserFailure(
+      deadline.aborted ? "RSS_BROWSER_TIMEOUT" : "RSS_BROWSER_DNS",
+    );
   }
-  if (deadline.aborted) return null;
+
   const task = await db.rssBrowserJob.create({
     data: {
       url: url.href,
@@ -234,6 +262,7 @@ export async function fetchRssInBrowser(
       lastModified: validators?.lastModified?.slice(0, 128),
       maxBytes: settings.maxKiB * 1024,
       expiresAt,
+      manualCheck,
     },
     select: { id: true },
   });
@@ -244,12 +273,16 @@ export async function fetchRssInBrowser(
         where: { id: task.id },
         select: { completedAt: true, expiresAt: true, result: true },
       });
-      if (!row) return null;
+      if (!row) break;
       if (row.completedAt) {
         const result = rssBrowserResult.safeParse(row.result);
-        return result.success ? resultResponse(url.href, result.data) : null;
+        const response = result.success
+          ? resultResponse(url.href, result.data)
+          : null;
+        if (response) return response;
+        throw new RssBrowserFailure("RSS_BROWSER_REQUEST_FAILED");
       }
-      if (row.expiresAt <= new Date()) return null;
+      if (row.expiresAt <= new Date()) break;
     }
   } catch (error) {
     if (!deadline.aborted) throw error;
@@ -259,7 +292,40 @@ export async function fetchRssInBrowser(
       data: { expiresAt: new Date(), result: Prisma.DbNull },
     });
   }
-  return null;
+  throw new RssBrowserFailure("RSS_BROWSER_TIMEOUT");
+}
+
+export async function fetchRssInBrowser(
+  db: PrismaClient,
+  settings: Settings,
+  source: RssBrowserSource,
+  input: string,
+  signal: AbortSignal,
+  validators: Parameters<FeedRequest>[2],
+  resolvePublic = publicAddresses,
+) {
+  try {
+    return await requestBrowserRss(
+      db,
+      settings,
+      browserFeedUrl(input, source),
+      signal,
+      { validators, resolvePublic },
+    );
+  } catch (error) {
+    if (!(error instanceof RssBrowserFailure) && !signal.aborted) throw error;
+    return null;
+  }
+}
+
+export function browserRssProbe(
+  db: PrismaClient,
+  settings: Settings,
+): FeedRequest {
+  return (input, signal) =>
+    requestBrowserRss(db, settings, publicBrowserFeedUrl(input), signal, {
+      manualCheck: true,
+    });
 }
 
 type Client = {
@@ -319,6 +385,7 @@ export async function exchangeRssBrowser(
           url: true,
           expiresAt: true,
           maxBytes: true,
+          manualCheck: true,
         },
       });
       if (job?.assignedAt) {
@@ -336,7 +403,7 @@ export async function exchangeRssBrowser(
               allowed && valid && job.expiresAt > now ? result : Prisma.DbNull,
           },
         });
-        if (saved.count) {
+        if (saved.count && !job.manualCheck) {
           const traffic = rssTrafficBatch(tx);
           traffic.track("extension", job.assignedAt, {
             requests: 1,

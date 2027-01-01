@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import {
   fetchRssInBrowser,
   rssBrowserDefaults,
@@ -3850,8 +3851,22 @@ export async function testCollector(
   );
 
   await t.test(
-    "RSS falls back through authorized browsers before proxy and counts result uploads once",
-    async () => {
+    "RSS falls back through authorized browsers before proxy and isolates manual test traffic",
+    async (fixture) => {
+      const lookup = dns.lookup;
+      fixture.mock.method(dns, "lookup", ((
+        hostname: string,
+        ...args: unknown[]
+      ) => {
+        if (hostname === "rss-probe.example.org")
+          return Promise.resolve([{ address: "93.184.215.14", family: 4 }]);
+        if (hostname === "private-probe.example.org")
+          return Promise.resolve([{ address: "127.0.0.1", family: 4 }]);
+        return Reflect.apply(lookup, dns, [hostname, ...args]);
+      }) as typeof dns.lookup);
+      const probe = (url: string, route = "extension") =>
+        request("admin/rss/feeds/test", "POST", cookie, { url, route });
+
       const owner = await db.user.findUniqueOrThrow({
         where: { email: root.email },
       });
@@ -3941,6 +3956,18 @@ export async function testCollector(
       const abort = new AbortController();
       try {
         assert.equal((await pulse(clientId)).enabled, false);
+        const comparison = await probe(
+          "https://private-probe.example.org/feed.xml",
+          "all",
+        );
+        assert.equal(comparison.status, 200);
+        const cards = await comparison.json();
+        assert.deepEqual(
+          cards.map(({ route }: { route: string }) => route),
+          ["direct", "extension", "proxy"],
+        );
+        assert.equal(cards[1].error, "RSS_BROWSER_DISABLED");
+        assert.equal(cards[2].error, "RSS_PROXY_UNAVAILABLE");
         assert.equal(
           (
             await request("admin/rss/browser", "PUT", cookie, {
@@ -3953,6 +3980,9 @@ export async function testCollector(
           200,
         );
         assert.equal((await pulse(clientId)).enabled, false);
+        const offline = await probe("https://rss-probe.example.org/feed.xml");
+        assert.equal(offline.status, 200);
+        assert.equal((await offline.json())[0].error, "RSS_BROWSER_OFFLINE");
         const accountPath = "admin/rss/browser/users/" + owner.id;
         assert.equal(
           (await request(accountPath, "PUT", cookie, { enabled: true })).status,
@@ -4031,6 +4061,59 @@ export async function testCollector(
               ?.requests,
             1,
           );
+
+          const unsafe = await probe(
+            "https://rss-probe.example.org/feed.xml?token=private",
+          );
+          assert.equal(unsafe.status, 200);
+          assert.equal(
+            (await unsafe.json())[0].error,
+            "RSS_BROWSER_UNSUPPORTED_URL",
+          );
+          const privateDns = await probe(
+            "https://private-probe.example.org/feed.xml",
+          );
+          assert.equal(privateDns.status, 200);
+          assert.equal((await privateDns.json())[0].error, "RSS_BROWSER_DNS");
+
+          const probeUrl = "https://rss-probe.example.org/feed.xml";
+          const pendingProbe = probe(probeUrl);
+          let probeJob;
+          for (let attempt = 0; attempt < 12 && !probeJob; attempt++) {
+            probeJob = (await pulse(clientId)).job;
+            if (!probeJob) await delay(100);
+          }
+          assert.ok(probeJob);
+          assert.equal(probeJob.url, probeUrl);
+          assert.equal(
+            (
+              await db.rssBrowserJob.findUniqueOrThrow({
+                where: { id: probeJob.id },
+              })
+            ).manualCheck,
+            true,
+          );
+          const probeXml =
+            "<rss><channel><item><title>Browser RSS preview</title><link>https://rss-probe.example.org/item</link></item></channel></rss>";
+          await pulse(clientId, {
+            ...result,
+            jobId: probeJob.id,
+            leaseId: probeJob.leaseId,
+            body: Buffer.from(probeXml).toString("base64"),
+          });
+          const manual = await pendingProbe;
+          assert.equal(manual.status, 200);
+          const [parsed] = await manual.json();
+          assert.equal(parsed.route, "extension");
+          assert.equal(parsed.status, 200);
+          assert.equal(parsed.finalUrl, probeUrl);
+          assert.equal(parsed.items, 1);
+          assert.deepEqual(parsed.titles, ["Browser RSS preview"]);
+          assert.equal(parsed.error, null);
+          const afterProbe = await (
+            await request("admin/rss/traffic", "GET", cookie)
+          ).json();
+          assert.deepEqual(afterProbe, summary);
 
           assert.equal(
             (await feed("https://feeds.example.org/busy", abort.signal)).status,

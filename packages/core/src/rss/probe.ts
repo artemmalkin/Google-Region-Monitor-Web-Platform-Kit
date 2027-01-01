@@ -1,3 +1,4 @@
+import { RssBrowserFailure } from "./browser";
 import { RssProxyFailure, type FeedRequest } from "./network";
 import { parseFeed } from "./parse";
 
@@ -28,7 +29,7 @@ export async function probeRssUrl(
       items: null,
       titles: [],
       error:
-        error instanceof RssProxyFailure
+        error instanceof RssProxyFailure || error instanceof RssBrowserFailure
           ? error.code
           : error instanceof Error &&
               (error.name === "TimeoutError" || signal.aborted)
