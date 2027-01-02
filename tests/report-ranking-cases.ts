@@ -8,9 +8,10 @@ import {
   renderReport,
 } from "../packages/core/src/collection/report";
 import { rerankNextGlobalReport } from "../packages/core/src/collection/report-ranking";
-import { rankNextReport } from "../apps/worker/src/report-relevance";
-import { createRelevanceModel } from "../packages/core/src/collection/report-relevance";
-import { scanRelevanceExamples } from "../packages/core/src/collection/report-relevance-scan";
+import {
+  createReportRelevanceRun,
+  relevanceWorkSchedule,
+} from "../apps/worker/src/report-relevance";
 import { dailyLinkKey } from "../packages/core/src/daily-links";
 import { finishTask, startTask } from "../packages/core/src/tasks";
 
@@ -182,8 +183,30 @@ export async function testSavedReportRanking(
         relevanceEnabled: true,
       });
       assert.equal(enabled.status, 200);
-      for (let batch = 0; batch < 24; batch++)
-        await scanRelevanceExamples(db, new Date(Date.now() + batch * 2000));
+      const run = createReportRelevanceRun(db);
+      const constrained = relevanceWorkSchedule(2871 * 1024 ** 2, 2.25, 2);
+      assert.deepEqual(constrained, { batchSize: 128, intervalMs: 16_000 });
+      const now = Date.now();
+      await run(
+        new Date(now),
+        relevanceWorkSchedule(256 * 1024 ** 2, 2.25, 2).batchSize,
+      );
+      assert.equal(await db.reportRelevanceScan.count(), 0);
+
+      await run(new Date(now), 1);
+      assert.equal(await db.reportRelevanceScan.count(), 4);
+      assert.equal(
+        await db.reportVersion.count({
+          where: { id: { in: reportIds }, relevanceRankedAt: { not: null } },
+        }),
+        0,
+      );
+
+      for (let tick = 1; tick <= 32; tick++)
+        await run(
+          new Date(now + tick * constrained.intervalMs),
+          constrained.batchSize,
+        );
       const samples = await db.reportRelevanceExample.findMany({
         where: { key: { in: keys } },
       });
@@ -193,8 +216,6 @@ export async function testSavedReportRanking(
       );
       assert.equal(samples.find(({ url }) => url === rssUrl)?.priority, 4);
 
-      for (let report = 0; report < 10; report++)
-        await rankNextReport(db, createRelevanceModel(samples), new Date(0));
       const stored = await db.reportVersion.findMany({
         where: { id: { in: reportIds } },
       });

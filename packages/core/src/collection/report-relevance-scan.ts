@@ -44,7 +44,8 @@ export async function readRelevanceArticleBatch(
   db: PrismaClient,
   id: string,
   offset: number,
-  revision?: number,
+  revision: number,
+  batchSize: number,
 ) {
   const [row] = await db.$queryRaw<
     {
@@ -56,7 +57,7 @@ export async function readRelevanceArticleBatch(
   >`
     WITH doc AS MATERIALIZED (
       SELECT "gotoRevision" AS revision,
-        CASE WHEN "gotoRevision" = ${revision ?? -1} THEN ${offset}::int ELSE 0 END AS start_index,
+        CASE WHEN "gotoRevision" = ${revision} THEN ${offset}::int ELSE 0 END AS start_index,
         CASE WHEN jsonb_typeof(content->'entries') = 'array'
           THEN content->'entries' ELSE '[]'::jsonb END AS entries
       FROM "ReportVersion" WHERE id = ${id}::uuid
@@ -68,20 +69,25 @@ export async function readRelevanceArticleBatch(
         'url', left(article->>'url', 4097),
         'redirectUrl', left(article->>'redirectUrl', 4097)
       ) ORDER BY n)
-      FROM generate_series(doc.start_index, LEAST(doc.start_index + ${relevanceBatchSize}::int, jsonb_array_length(entries)) - 1) AS slot(n)
+      FROM generate_series(doc.start_index, LEAST(doc.start_index + ${batchSize}::int, jsonb_array_length(entries)) - 1) AS slot(n)
       CROSS JOIN LATERAL (VALUES (entries->slot.n)) AS item(article)
     ), '[]'::jsonb) AS articles FROM doc
   `;
   return row;
 }
 
-async function scanReport(db: PrismaClient, cursor?: ReportScan) {
+async function scanReport(
+  db: PrismaClient,
+  batchSize: number,
+  cursor?: ReportScan,
+) {
   if (cursor && cursor.offset >= 0) {
     const row = await readRelevanceArticleBatch(
       db,
       cursor.id,
       cursor.offset,
       cursor.revision,
+      batchSize,
     );
     if (row)
       return {
@@ -108,7 +114,7 @@ async function scanReport(db: PrismaClient, cursor?: ReportScan) {
     ORDER BY "generatedAt" DESC, id DESC LIMIT 1
   `;
   if (!next) return null;
-  return scanReport(db, {
+  return scanReport(db, batchSize, {
     id: next.id,
     generatedAt: next.generatedAt.toISOString(),
     revision: next.gotoRevision,
@@ -119,6 +125,7 @@ async function scanReport(db: PrismaClient, cursor?: ReportScan) {
 async function scanCache(
   db: PrismaClient,
   id: keyof typeof caches,
+  batchSize: number,
   cursor?: CacheScan,
 ) {
   const { table, snippet, priority } = caches[id];
@@ -128,7 +135,7 @@ async function scanCache(
   const articles = await db.$queryRaw<(RelevanceArticle & CacheScan)[]>`
     SELECT domain, key, left(url, 4097) AS url,
            left(title, 550) AS title, left(${snippet}, 1000) AS snippet
-    FROM ${table} ${after} ORDER BY domain, key LIMIT ${relevanceBatchSize}::int
+    FROM ${table} ${after} ORDER BY domain, key LIMIT ${batchSize}::int
   `;
   const last = articles.at(-1);
   return last
@@ -176,6 +183,7 @@ async function saveExamples(
 export async function scanRelevanceExamples(
   db: PrismaClient,
   now = new Date(),
+  batchSize = relevanceBatchSize,
 ) {
   await db.reportRelevanceScan.createMany({
     data: scans.map((id) => ({ id, nextAt: now })),
@@ -190,10 +198,11 @@ export async function scanRelevanceExamples(
   const cursor = (state.cursor ?? undefined) as ScanCursor | undefined;
   const batch =
     id === "report"
-      ? await scanReport(db, cursor as ReportScan | undefined)
+      ? await scanReport(db, batchSize, cursor as ReportScan | undefined)
       : await scanCache(
           db,
           id as keyof typeof caches,
+          batchSize,
           cursor as CacheScan | undefined,
         );
   const completed = batch === null;

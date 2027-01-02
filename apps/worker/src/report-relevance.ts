@@ -6,6 +6,7 @@ import { createRelevanceModel } from "../../../packages/core/src/collection/repo
 import {
   readRelevanceArticleBatch,
   relevanceArticleKey,
+  relevanceBatchSize,
   scanRelevanceExamples,
 } from "../../../packages/core/src/collection/report-relevance-scan";
 
@@ -13,11 +14,16 @@ const sampleSize = 1200;
 const modelIntervalMs = 120_000;
 const tickIntervalMs = 4000;
 
-function resourcesAvailable() {
-  return (
-    process.availableMemory() >= 512 * 1024 * 1024 &&
-    loadavg()[0] < Math.max(1, availableParallelism() * 0.9)
-  );
+export function relevanceWorkSchedule(
+  memoryBytes: number,
+  minuteLoad: number,
+  cores: number,
+) {
+  if (memoryBytes < 512 * 1024 * 1024)
+    return { batchSize: 0, intervalMs: tickIntervalMs };
+  if (minuteLoad >= Math.max(1, cores * 0.9))
+    return { batchSize: 128, intervalMs: 16_000 };
+  return { batchSize: relevanceBatchSize, intervalMs: tickIntervalMs };
 }
 
 type Version = {
@@ -44,47 +50,54 @@ async function nextVersion(db: PrismaClient, modelSince: Date) {
   });
 }
 
-export async function rankNextReport(
+type Ranking = {
+  version: Version;
+  scores: { position: number; score: number }[];
+};
+
+async function rankReportBatch(
   db: PrismaClient,
   score: ReturnType<typeof createRelevanceModel>,
   modelSince: Date,
-  keepGoing = () => true,
-) {
-  const version = await nextVersion(db, modelSince);
+  now: Date,
+  batchSize: number,
+  previous?: Ranking,
+): Promise<Ranking | undefined> {
+  const version = previous?.version ?? (await nextVersion(db, modelSince));
   if (!version) return;
   const { id, gotoRevision } = version;
-  const scores: { position: number; score: number }[] = [];
-  let offset = 0;
-  let total: number;
-  do {
-    if (!keepGoing()) return;
-    const batch = await readRelevanceArticleBatch(db, id, offset, gotoRevision);
-    if (!batch || batch.revision !== gotoRevision) return;
-    total = batch.total;
-    const keys = batch.articles.map(relevanceArticleKey);
-    const chosenKeys = [...new Set(keys.filter((key) => key !== null))];
-    const chosen = new Set(
-      chosenKeys.length
-        ? (
-            await db.dailyLink.findMany({
-              where: { key: { in: chosenKeys } },
-              select: { key: true },
-            })
-          ).map(({ key }) => key)
-        : [],
-    );
-    for (const [index, article] of batch.articles.entries()) {
-      if (index % 64 === 0) await yieldToWorker();
-      const key = keys[index];
-      scores.push({
-        position: offset + index + 1,
-        score: score(article, key !== null && chosen.has(key)),
-      });
-    }
-    offset += batch.articles.length;
-  } while (offset < total);
+  const scores = previous?.scores ?? [];
+  const offset = scores.length;
+  const batch = await readRelevanceArticleBatch(
+    db,
+    id,
+    offset,
+    gotoRevision,
+    batchSize,
+  );
+  if (!batch || batch.revision !== gotoRevision) return;
 
-  if (!keepGoing()) return;
+  const keys = batch.articles.map(relevanceArticleKey);
+  const chosenKeys = [...new Set(keys.filter((key) => key !== null))];
+  const chosen = new Set(
+    chosenKeys.length
+      ? (
+          await db.dailyLink.findMany({
+            where: { key: { in: chosenKeys } },
+            select: { key: true },
+          })
+        ).map(({ key }) => key)
+      : [],
+  );
+  for (const [index, article] of batch.articles.entries()) {
+    if (index % 64 === 0) await yieldToWorker();
+    const key = keys[index];
+    scores.push({
+      position: offset + index + 1,
+      score: score(article, key !== null && chosen.has(key)),
+    });
+  }
+  if (scores.length < batch.total) return { version, scores };
   scores.sort(
     (first, second) =>
       second.score - first.score || first.position - second.position,
@@ -95,16 +108,15 @@ export async function rankNextReport(
   await db.reportVersion.updateMany({
     where: { id, gotoRevision, relevanceRankedAt: version.relevanceRankedAt },
     data: {
-      relevanceRankedAt: new Date(),
+      relevanceRankedAt: now,
       relevanceRevision: gotoRevision,
       relevanceOrder: order,
     },
   });
 }
 
-export function startReportRelevance(db: PrismaClient) {
-  let active: Promise<void> | undefined;
-  let stopped = false;
+export function createReportRelevanceRun(db: PrismaClient) {
+  let ranking: Ranking | undefined;
   let model:
     | {
         signature: string;
@@ -115,7 +127,7 @@ export function startReportRelevance(db: PrismaClient) {
   let refreshAt = 0;
   let historyCount = 0;
 
-  async function run() {
+  return async (now: Date, batchSize: number) => {
     const enabled = Boolean(
       (
         await db.reportPolicy.findUnique({
@@ -126,14 +138,14 @@ export function startReportRelevance(db: PrismaClient) {
     );
     if (!enabled) {
       model = undefined;
+      ranking = undefined;
       refreshAt = 0;
       historyCount = 0;
       return;
     }
-    if (stopped || !resourcesAvailable()) return;
-    const now = new Date();
-    if (historyCount > 0) await scanRelevanceExamples(db, now);
-    if (now.getTime() >= refreshAt) {
+    if (!batchSize) return;
+    // Finish a multi-batch report with one model; load fresh examples on the next pass.
+    if (!ranking && now.getTime() >= refreshAt) {
       const [history, samples] = await Promise.all([
         db.dailyLink.aggregate({ _count: true, _max: { addedAt: true } }),
         db.reportRelevanceExample.findMany({
@@ -150,29 +162,43 @@ export function startReportRelevance(db: PrismaClient) {
         model = { signature, since: now, score: createRelevanceModel(samples) };
       refreshAt = now.getTime() + modelIntervalMs;
     }
-    if (model) {
-      await rankNextReport(
+    if (historyCount > 0) await scanRelevanceExamples(db, now, batchSize);
+    if (model)
+      ranking = await rankReportBatch(
         db,
         model.score,
         model.since,
-        () => !stopped && resourcesAvailable(),
+        now,
+        batchSize,
+        ranking,
       );
-    }
-  }
+  };
+}
 
-  const timer = setInterval(() => {
-    active ??= run()
+export function startReportRelevance(db: PrismaClient) {
+  const run = createReportRelevanceRun(db);
+  let active: Promise<void> | undefined;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  function tick() {
+    const { batchSize, intervalMs } = relevanceWorkSchedule(
+      process.availableMemory(),
+      loadavg()[0],
+      availableParallelism(),
+    );
+    active = run(new Date(), batchSize)
       .catch(() => {
         if (!stopped) console.error("DOCX report relevance update failed.");
       })
       .finally(() => {
-        active = undefined;
+        if (!stopped) timer = setTimeout(tick, intervalMs);
       });
-  }, tickIntervalMs);
+  }
+  timer = setTimeout(tick, tickIntervalMs);
 
   return async () => {
     stopped = true;
-    clearInterval(timer);
+    clearTimeout(timer);
     await active;
   };
 }
