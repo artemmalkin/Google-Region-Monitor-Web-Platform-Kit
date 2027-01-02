@@ -207,12 +207,16 @@ export async function reportPage(
   const byMedia = range.mediaFilter !== "all";
   const publisher = source.live
     ? Prisma.sql`SELECT preview AS content, "taskId", "taskId"::text || '.' || "liveRevision"::text AS cursor,
-        NULL::jsonb AS "mediaResults"
+        NULL::jsonb AS "mediaResults", NULL::int[] AS entry_order
         FROM "CollectionRun" WHERE "taskId" = ${source.id}::uuid`
     : Prisma.sql`SELECT content, "taskId", id::text || CASE WHEN "gotoRevision" = 0 THEN ''
         ELSE '.' || "gotoRevision"::text END ||
         CASE WHEN "mediaEnabled" OR "mediaRevision" > 0 THEN '.m' || "mediaRevision"::text ELSE '' END AS cursor,
-        "mediaResults"
+        "mediaResults",
+        CASE WHEN "relevanceRevision" = "gotoRevision"
+          AND "relevanceRankedAt" IS NOT NULL AND cardinality("relevanceOrder") > 0
+          AND (SELECT "relevanceEnabled" FROM "ReportPolicy" WHERE id = 'reports')
+          THEN "relevanceOrder" END AS entry_order
         FROM "ReportVersion" WHERE id = ${source.id}::uuid`;
   const queryFilter = range.queries.length
     ? Prisma.sql`
@@ -266,10 +270,17 @@ export async function reportPage(
         : range.mediaFilter === "with_pending"
           ? Prisma.sql`AND (${mediaMatch} OR ${pending})`
           : Prisma.empty;
+  const orderedItems = Prisma.sql`FROM LATERAL (
+    SELECT entry, position FROM jsonb_array_elements(entries) WITH ORDINALITY AS original(entry, position)
+    WHERE entry_order IS NULL
+    UNION ALL
+    SELECT entries->(slot.entry_index - 1), slot.position
+    FROM unnest(entry_order) WITH ORDINALITY AS slot(entry_index, position)
+  ) AS item`;
   const filtered = hasFilters
-    ? Prisma.sql`SELECT content, cursor, "mediaResults", COALESCE((
+    ? Prisma.sql`SELECT content, cursor, "mediaResults", NULL::int[] AS entry_order, COALESCE((
         SELECT jsonb_agg(${byMedia ? annotatedArticle : Prisma.sql`item.entry`} ORDER BY item.position)
-        FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)
+        ${orderedItems}
         ${hostColumn}
         ${byMedia ? mediaJoin(Prisma.sql`true`) : Prisma.empty}
         WHERE true ${queryFilter} ${keywordFilter} ${allowedFilter} ${excludedFilter} ${mediaFilter}
@@ -289,8 +300,11 @@ export async function reportPage(
   // Materialize the JSON array once, then read the requested positions for bounded pages.
   const pageItems = bounded
     ? Prisma.sql`FROM generate_series(${start}, (${stop}) - 1) AS slot(entry_offset)
-        CROSS JOIN LATERAL (VALUES (entries->slot.entry_offset, slot.entry_offset + 1)) AS item(entry, position)`
-    : Prisma.sql`FROM jsonb_array_elements(entries) WITH ORDINALITY AS item(entry, position)`;
+        CROSS JOIN LATERAL (VALUES (
+          entries->(COALESCE(entry_order[slot.entry_offset + 1], slot.entry_offset + 1) - 1),
+          slot.entry_offset + 1
+        )) AS item(entry, position)`
+    : orderedItems;
   // Keep the filtered array for both counting matches and extracting the page.
   const [policy, session, [row]] = await Promise.all([
     readReportPolicy(runtime.database),
@@ -315,7 +329,9 @@ export async function reportPage(
         SELECT content, cursor || COALESCE((
           SELECT '.c' || "cacheRevision"::text FROM "MediaSettings"
           WHERE id = 'media-regionality' AND "cacheRevision" > 0
-        ), '') AS cursor, "mediaResults", CASE WHEN jsonb_typeof(content->'entries') = 'array'
+        ), '') || CASE WHEN entry_order IS NOT NULL
+          THEN '.r' || left(md5(entry_order::text), 12) ELSE '' END AS cursor,
+        "mediaResults", entry_order, CASE WHEN jsonb_typeof(content->'entries') = 'array'
           THEN content->'entries' ELSE '[]'::jsonb END AS entries FROM doc
       ),
       data AS ${hasFilters ? Prisma.sql`MATERIALIZED` : Prisma.empty} (${filtered}), totals AS (

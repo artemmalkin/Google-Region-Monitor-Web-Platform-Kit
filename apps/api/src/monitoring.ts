@@ -3,7 +3,7 @@ import {
   watchReportGoto,
 } from "../../../packages/core/src/goto-queue";
 import { optionalOffset, pageResult, paging } from "./pagination";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   Body,
   ConflictException,
@@ -72,6 +72,11 @@ import {
   renderReport,
 } from "../../../packages/core/src/collection/report";
 import { object } from "../../../packages/core/src/collection/results";
+import {
+  relevanceOrderFor,
+  reorderReportEntries,
+  reportRelevanceFields,
+} from "../../../packages/core/src/collection/report-relevance";
 import { readAccess, type Access } from "./access";
 import { ApiInput, input, profileId, uuid } from "./inputs";
 import { readProfile } from "./profiles";
@@ -91,6 +96,7 @@ import { SessionGuard, type SessionRequest } from "./session";
 export const keySchema = z.string().regex(/^[A-Za-z0-9._-]{8,128}$/);
 
 const reportHtmlFields = {
+  ...reportRelevanceFields,
   id: true,
   html: true,
   content: true,
@@ -305,6 +311,27 @@ function displayContent(content: Prisma.JsonValue) {
   const view = { ...content };
   delete view.debugLinks;
   return view;
+}
+
+function reportOrderCursor(cursor: string, order: number[] | null) {
+  if (!order) return cursor;
+  const checksum = createHash("md5")
+    .update("{" + order.join(",") + "}")
+    .digest("hex")
+    .slice(0, 12);
+  return cursor + ".r" + checksum;
+}
+
+function orderedReportContent(
+  content: Prisma.JsonValue,
+  order: number[] | null,
+) {
+  const view = object(content);
+  if (!order || !Array.isArray(view.entries)) return content;
+  return {
+    ...view,
+    entries: reorderReportEntries(view.entries, order),
+  } as Prisma.JsonObject;
 }
 
 type MonitoringActor = {
@@ -966,19 +993,40 @@ export class MonitoringService {
           ...page,
         };
     }
-    if (cursor === known) return { cursor };
+    const policy = version && (await readReportPolicy(db));
+    if (!policy?.relevanceEnabled && cursor === known) return { cursor };
+    const rank =
+      version && policy?.relevanceEnabled
+        ? await db.reportVersion.findUnique({
+            where: { id: version.id },
+            select: { gotoRevision: true, ...reportRelevanceFields },
+          })
+        : null;
+    const rankedCursor = reportOrderCursor(
+      cursor,
+      rank && relevanceOrderFor(true, rank),
+    );
+    if (rankedCursor === known) return { cursor: rankedCursor };
     const stored =
       version &&
       (await db.reportVersion.findUnique({
         where: { id: version.id },
-        select: { content: true },
+        select: { content: true, gotoRevision: true, ...reportRelevanceFields },
       }));
     if (version && !stored)
       return { cursor: "empty", live: false, content: null };
+    const order =
+      stored && relevanceOrderFor(Boolean(policy?.relevanceEnabled), stored);
+    const baseCursor =
+      version && stored
+        ? version.id + (stored.gotoRevision ? "." + stored.gotoRevision : "")
+        : cursor;
     return {
-      cursor,
+      cursor: reportOrderCursor(baseCursor, order),
       live: false,
-      content: displayContent(stored?.content ?? null),
+      content: displayContent(
+        orderedReportContent(stored?.content ?? null, order),
+      ),
       version: versionInfo,
     };
   }
@@ -1060,14 +1108,21 @@ export class MonitoringService {
     if (!isRenderedReport(report.content)) return report.html;
     const db = this.runtime.database;
     const policy = await readReportPolicy(db);
+    const order = relevanceOrderFor(policy.relevanceEnabled, report);
     if (
+      !order &&
       report.rendererVersion === reportRendererVersion &&
       !policy.highlightKeywords &&
       !report.mediaEnabled
     )
       return report.html;
 
-    let content = report.content;
+    let content = order
+      ? {
+          ...report.content,
+          entries: reorderReportEntries(report.content.entries, order),
+        }
+      : report.content;
     if (report.mediaEnabled) {
       const results = await readReportExportMedia(db, report.id);
       if (results.size)
@@ -1370,7 +1425,12 @@ export class MonitoringService {
     }
     if (format === "html" && version.html)
       return this.storedReportHtml(version);
-    if (format === "json" && version.content !== null) {
+    const policy = await readReportPolicy(db);
+    const content = orderedReportContent(
+      version.content,
+      relevanceOrderFor(policy.relevanceEnabled, version),
+    );
+    if (format === "json" && content !== null) {
       const debugLinks =
         isRenderedReport(version.content) && !version.content.debugLinks
           ? await recoverReportDebugLinks(
@@ -1387,16 +1447,14 @@ export class MonitoringService {
           status: version.status,
           generatedAt: version.generatedAt,
           summary: version.summary,
-          content: debugLinks
-            ? { ...object(version.content), debugLinks }
-            : version.content,
+          content: debugLinks ? { ...object(content), debugLinks } : content,
         },
         null,
         2,
       );
     }
     if (format === "csv") {
-      const csv = exportReportCsv(version.content);
+      const csv = exportReportCsv(content);
       if (csv !== null) return csv;
     }
     throw new NotFoundException();
@@ -1701,7 +1759,7 @@ export class MonitoringController {
     return this.service.reportPreview(
       request,
       input(profileId, id),
-      input(z.string().max(80), known ?? ""),
+      input(z.string().max(112), known ?? ""),
       articleRange(
         page,
         items,
@@ -1736,7 +1794,7 @@ export class MonitoringController {
     return this.service.taskPreview(
       request,
       input(uuid, id),
-      input(z.string().max(80), known ?? ""),
+      input(z.string().max(112), known ?? ""),
       articleRange(
         page,
         items,
@@ -1771,7 +1829,7 @@ export class MonitoringController {
     return this.service.versionPreview(
       request,
       input(uuid, id),
-      input(z.string().max(80), known ?? ""),
+      input(z.string().max(112), known ?? ""),
       articleRange(
         page,
         items,

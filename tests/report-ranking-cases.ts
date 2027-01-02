@@ -8,6 +8,10 @@ import {
   renderReport,
 } from "../packages/core/src/collection/report";
 import { rerankNextGlobalReport } from "../packages/core/src/collection/report-ranking";
+import { rankNextReport } from "../apps/worker/src/report-relevance";
+import { createRelevanceModel } from "../packages/core/src/collection/report-relevance";
+import { scanRelevanceExamples } from "../packages/core/src/collection/report-relevance-scan";
+import { dailyLinkKey } from "../packages/core/src/daily-links";
 import { finishTask, startTask } from "../packages/core/src/tasks";
 
 export async function testSavedReportRanking(
@@ -27,8 +31,8 @@ export async function testSavedReportRanking(
   const initialRevision = profile.revision;
   let latestRevision = initialRevision;
   const urls = [
-    "https://news.example.org/first",
-    "https://news.example.org/second",
+    "https://relevance-report.example.org/first",
+    "https://relevance-report.example.org/second",
   ];
   const titles = ["Zirconium bulletin", "Tungsten bulletin"];
   const prepared = {
@@ -125,6 +129,161 @@ export async function testSavedReportRanking(
     assert.equal(await queued(), 0);
   }
 
+  async function checkDocxRelevance(reportIds: string[]) {
+    const domain = "relevance-cache.example.org";
+    const rssUrl = "https://" + domain + "/rss-article";
+    const gdeltUrl = "https://" + domain + "/gdelt-article";
+    const unmatchedUrl = "https://" + domain + "/not-collected";
+    const picked = [urls[1], rssUrl, gdeltUrl, unmatchedUrl];
+    const keys = picked.map(dailyLinkKey);
+    const settings = { reportDays: null, visitDays: 30 };
+    const policy = "admin/report-policy";
+    const reportPath = "reports/" + reportIds[0];
+
+    try {
+      await db.mediaDomain.create({
+        data: { domain, kind: "media", country: "VN" },
+      });
+      await db.rssFeed.create({ data: { domain, enabled: false } });
+      await db.rssArticle.create({
+        data: {
+          domain,
+          key: keys[1],
+          url: rssUrl + "?utm_source=feed#headline",
+          title: "Rare metal supply agreement",
+          description: "Published from RSS",
+          publishedAt: new Date(),
+        },
+      });
+      await db.gdeltArticle.create({
+        data: {
+          domain,
+          key: keys[2],
+          url: gdeltUrl,
+          title: "Overseas mining policy",
+          description: "Published from GDELT",
+          context: "",
+          detectedAt: new Date(),
+        },
+      });
+      await db.dailyLink.createMany({
+        data: picked.map((url, index) => ({
+          url,
+          key: keys[index],
+          preserveWithoutSources: true,
+        })),
+      });
+      const base = await (
+        await request(reportPath + "/preview?items=25", "GET")
+      ).json();
+      assert.equal(base.content.entries[0].url, urls[0]);
+      const enabled = await request(policy, "PUT", {
+        ...settings,
+        relevanceEnabled: true,
+      });
+      assert.equal(enabled.status, 200);
+      for (let batch = 0; batch < 24; batch++)
+        await scanRelevanceExamples(db, new Date(Date.now() + batch * 2000));
+      const samples = await db.reportRelevanceExample.findMany({
+        where: { key: { in: keys } },
+      });
+      assert.deepEqual(
+        new Set(samples.map(({ url }) => url)),
+        new Set(picked.slice(0, 3)),
+      );
+      assert.equal(samples.find(({ url }) => url === rssUrl)?.priority, 4);
+
+      for (let report = 0; report < 10; report++)
+        await rankNextReport(db, createRelevanceModel(samples), new Date(0));
+      const stored = await db.reportVersion.findMany({
+        where: { id: { in: reportIds } },
+      });
+      assert.equal(stored.length, reportIds.length);
+      for (const version of stored) {
+        assert.ok(isRenderedReport(version.content));
+        assert.deepEqual(
+          version.content.entries.map(({ url }) => url),
+          urls,
+        );
+        assert.deepEqual(version.relevanceOrder, [2, 1]);
+      }
+
+      for (const query of [
+        "",
+        "?items=25",
+        "?items=all&q=bulletin",
+        "?items=all&batch=0:1",
+        "?items=25&q=tungsten",
+      ]) {
+        const response = await request(reportPath + "/preview" + query, "GET");
+        assert.equal(response.status, 200, await response.clone().text());
+        const view = await response.json();
+        assert.equal(view.content.entries[0].url, urls[1]);
+      }
+      for (const format of ["html", "csv", "json"]) {
+        const response = await request(
+          reportPath + "/content?format=" + format,
+          "GET",
+        );
+        assert.equal(response.status, 200);
+        const body = await response.text();
+        assert.ok(
+          body.indexOf(urls[1]) >= 0 &&
+            body.indexOf(urls[1]) < body.indexOf(urls[0]),
+        );
+      }
+
+      // A newer report revision invalidates scores while a rerank is pending.
+      await db.reportVersion.update({
+        where: { id: reportIds[1] },
+        data: { gotoRevision: { increment: 1 } },
+      });
+      const changed = await (
+        await request("reports/" + reportIds[1] + "/preview?items=25", "GET")
+      ).json();
+      assert.equal(changed.content.entries[0].url, urls[0]);
+
+      const ranked = await (
+        await request(reportPath + "/preview?items=25", "GET")
+      ).json();
+      assert.notEqual(ranked.cursor, base.cursor);
+      await db.reportVersion.update({
+        where: { id: reportIds[0] },
+        data: { relevanceRankedAt: new Date(Date.now() + 1000) },
+      });
+      const unchanged = await (
+        await request(
+          reportPath +
+            "/preview?items=25&known=" +
+            encodeURIComponent(ranked.cursor),
+          "GET",
+        )
+      ).json();
+      assert.equal(unchanged.cursor, ranked.cursor);
+      assert.equal(unchanged.content, undefined);
+
+      await request(policy, "PUT", { ...settings, relevanceEnabled: false });
+      const restored = await (
+        await request(
+          reportPath +
+            "/preview?items=25&known=" +
+            encodeURIComponent(ranked.cursor),
+          "GET",
+        )
+      ).json();
+      assert.equal(restored.cursor, base.cursor);
+      assert.equal(restored.content.entries[0].url, urls[0]);
+    } finally {
+      await request(policy, "PUT", { ...settings, relevanceEnabled: false });
+      await db.dailyLink.deleteMany({ where: { key: { in: keys } } });
+      assert.equal(
+        await db.reportRelevanceExample.count({ where: { key: { in: keys } } }),
+        0,
+      );
+      await db.mediaDomain.deleteMany({ where: { domain } });
+    }
+  }
+
   try {
     const older = await save("SCHEDULED_REPORT");
     const latest = await save("PROFILE_REPORT", "partial");
@@ -180,6 +339,7 @@ export async function testSavedReportRanking(
       assert.equal(after.content.importantKeywords, undefined);
     }
     assert.equal(await db.task.count({ where: { profileId: profile.id } }), 4);
+    await checkDocxRelevance([latest.id, late.id, older.id, personal.id]);
   } finally {
     await db.reportRankingUpdate.deleteMany({
       where: { profileId: profile.id },

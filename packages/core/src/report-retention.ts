@@ -10,6 +10,7 @@ export const reportPolicyInput = z.strictObject({
   reportDays: z.number().int().min(1).max(3650).nullable(),
   visitDays: z.number().int().min(1).max(3650),
   highlightKeywords: z.boolean().optional(),
+  relevanceEnabled: z.boolean().optional(),
   importantKeywordColor: z
     .string()
     .regex(keywordColorPattern)
@@ -29,12 +30,14 @@ export async function readReportPolicy(db: Prisma.TransactionClient) {
         reportDays: true,
         visitDays: true,
         highlightKeywords: true,
+        relevanceEnabled: true,
         importantKeywordColor: true,
       },
     })) ?? {
       reportDays: null,
       visitDays: 30,
       highlightKeywords: true,
+      relevanceEnabled: false,
       importantKeywordColor: defaultImportantKeywordColor,
     }
   );

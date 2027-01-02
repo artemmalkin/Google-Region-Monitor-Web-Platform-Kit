@@ -19,14 +19,14 @@ export class ReportPolicyController {
     const db = this.runtime.database;
     const access = await readAccess(db, request.account.id, request.sessionId);
     access.require("admin.report_retention.manage");
-    return readReportPolicy(db);
+    return this.policyWithRelevance();
   }
 
   @Put()
   @ApiInput(reportPolicyInput)
-  update(@Req() request: SessionRequest, @Body() value: unknown) {
+  async update(@Req() request: SessionRequest, @Body() value: unknown) {
     const body = input(reportPolicyInput, value);
-    return this.runtime.database.$transaction(async (tx) => {
+    await this.runtime.database.$transaction(async (tx) => {
       await identityLock(tx);
       const access = await readAccess(
         tx,
@@ -46,7 +46,25 @@ export class ReportPolicyController {
         "reports",
         body,
       );
-      return readReportPolicy(tx);
     });
+    return this.policyWithRelevance();
+  }
+
+  private async policyWithRelevance() {
+    const db = this.runtime.database;
+    const policy = await readReportPolicy(db);
+    if (!policy.relevanceEnabled) return policy;
+    const [examples, last] = await Promise.all([
+      db.reportRelevanceExample.count(),
+      db.reportVersion.findFirst({
+        where: { relevanceRankedAt: { not: null } },
+        orderBy: { relevanceRankedAt: "desc" },
+        select: { relevanceRankedAt: true },
+      }),
+    ]);
+    return {
+      ...policy,
+      relevance: { examples, lastRankedAt: last?.relevanceRankedAt ?? null },
+    };
   }
 }

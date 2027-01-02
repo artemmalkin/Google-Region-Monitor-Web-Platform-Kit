@@ -10,6 +10,8 @@ type Policy = {
   reportDays: number | null;
   visitDays: number;
   highlightKeywords: boolean;
+  relevanceEnabled: boolean;
+  relevance?: { examples: number; lastRankedAt: string | null };
   importantKeywordColor: string;
 };
 
@@ -53,6 +55,7 @@ export function ReportPolicy() {
         reportDays,
         visitDays: Number(fields.get("visitDays")),
         highlightKeywords: fields.has("highlightKeywords"),
+        relevanceEnabled: fields.has("relevanceEnabled"),
         importantKeywordColor: color,
       });
       setPolicy(value);
@@ -82,7 +85,33 @@ export function ReportPolicy() {
               />{" "}
               Выделять важные ключевые слова в заголовках и аннотациях
             </label>
+            <label>
+              <input
+                type="checkbox"
+                name="relevanceEnabled"
+                defaultChecked={policy.relevanceEnabled}
+              />{" "}
+              Сортировать статьи по истории ежедневных отчётов DOCX
+            </label>
           </div>
+          <small>
+            Сайт сопоставляет ссылки из DOCX с сохранёнными статьями. Заголовок
+            сильнее влияет на порядок, чем аннотация. Обработка идёт в фоне, и
+            новые результаты появляются постепенно.
+            {policy.relevanceEnabled && policy.relevance && (
+              <>
+                {" "}
+                Найдено примеров:{" "}
+                {policy.relevance.examples.toLocaleString("ru-RU")}.
+                {policy.relevance.lastRankedAt &&
+                  " Последний пересчёт: " +
+                    new Date(policy.relevance.lastRankedAt).toLocaleString(
+                      "ru-RU",
+                    ) +
+                    "."}
+              </>
+            )}
+          </small>
           <div className="field-grid">
             <label>
               Хранить отчёты, дней

@@ -435,6 +435,9 @@ model ReportVersion {
   gotoWatchedUntil DateTime?    @db.Timestamptz(3)
   gotoLastServedAt DateTime?    @db.Timestamptz(3)
   gotoEntries      ReportGoto[]
+  relevanceOrder    Int[]     @default([])
+  relevanceRevision Int?
+  relevanceRankedAt DateTime? @db.Timestamptz(3)
   routingPending   Boolean      @default(false)
   routedCachePending Boolean    @default(false)
 
@@ -445,6 +448,7 @@ model ReportVersion {
   mediaResults Json?
   mediaError   String?
 
+  @@index([relevanceRankedAt])
   @@index([mediaEnabled, mediaDueAt])
   @@unique([reportId, version])
   @@index([generatedAt, id])
@@ -603,6 +607,7 @@ model ReportPolicy {
   visitDays             Int     @default(30)
   highlightKeywords     Boolean @default(true)
   importantKeywordColor String  @default("#ffd5b5")
+  relevanceEnabled     Boolean @default(false)
 }
 
 enum GotoMode {
@@ -626,8 +631,27 @@ model DailyLink {
   addedAt                DateTime          @default(now()) @db.Timestamptz(3)
   sources                DailyLinkSource[]
   preserveWithoutSources Boolean           @default(false)
+  relevanceExample       ReportRelevanceExample?
 
   @@index([addedAt])
+}
+
+model ReportRelevanceExample {
+  key      String    @id @db.Char(64)
+  link     DailyLink @relation(fields: [key], references: [key], onDelete: Cascade)
+  url      String
+  title    String
+  snippet  String
+  priority Int
+  addedAt  DateTime  @db.Timestamptz(3)
+
+  @@index([addedAt, key])
+}
+
+model ReportRelevanceScan {
+  id     String   @id
+  cursor Json?
+  nextAt DateTime @default(now()) @db.Timestamptz(3)
 }
 
 model DailyUpload {

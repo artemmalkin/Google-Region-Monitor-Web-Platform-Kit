@@ -11,6 +11,28 @@ import {
   verifyPassword,
 } from "../packages/core/src/identity";
 
+import { createRelevanceModel } from "../packages/core/src/collection/report-relevance";
+
+test("DOCX relevance rewards a matching headline above an annotation mentioning the same topic", () => {
+  const relevant = {
+    title: "Reactores nucleares para Bolivia",
+    snippet: "Cooperación científica industrial",
+  };
+  const unrelated = { title: "Resultados de fútbol", snippet: "" };
+  const score = createRelevanceModel([
+    relevant,
+    { title: "巴西核能合作计划", snippet: "" },
+  ]);
+  assert.ok(
+    score(relevant, false) >
+      score({ ...unrelated, snippet: relevant.title }, false),
+  );
+  assert.ok(score({ title: "巴西核能合作新计划", snippet: "" }, false) > 0);
+  assert.equal(score(unrelated, false), 0);
+  assert.ok(score(unrelated, true) > score(relevant, false));
+  assert.equal(createRelevanceModel([])(relevant, false), 0);
+});
+
 test("bundled catalog keeps 19 stable IDs, 78 query groups and both sets of 84 queries", async () => {
   const { profiles } = await readCatalog();
   assert.equal(profiles.length, 19);

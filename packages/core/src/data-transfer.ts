@@ -492,6 +492,7 @@ export async function importData(
             reports,
             settings.reports.map((row) => ({
               highlightKeywords: true,
+              relevanceEnabled: false,
               importantKeywordColor: defaultImportantKeywordColor,
               ...row,
             })),
