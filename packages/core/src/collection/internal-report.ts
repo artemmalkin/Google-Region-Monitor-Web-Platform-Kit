@@ -25,6 +25,7 @@ const archivedArticle = z.object({
   snippet: z.string().default(""),
   url: z.string().nullish(),
   display: z.string().default(""),
+  publisherDomain: z.string().optional(),
   redirectUrl: z.string().nullish(),
   publishedAt: z.string().nullish(),
   detectedAt: z.string().nullish(),
@@ -97,7 +98,12 @@ async function savedReportItems(
         const target = direct ?? redirect;
         if (!target) continue;
         const searchable = articleSearchText(
-          { title: data.title, description: data.snippet, url: target.href },
+          {
+            title: data.title,
+            description: data.snippet,
+            url: target.href,
+            publisherDomain: data.publisherDomain,
+          },
           config,
         );
         const matches: number[] = [];
@@ -113,6 +119,7 @@ async function savedReportItems(
           previous.publishedAt ??= publishedAt?.toISOString();
           previous.detectedAt ??= detectedAt?.toISOString();
           previous.media ??= data.media;
+          previous.publisherDomain ??= data.publisherDomain;
           if (!previous.snippet) previous.snippet = data.snippet;
           continue;
         }
@@ -120,6 +127,9 @@ async function savedReportItems(
           title: data.title,
           snippet: data.snippet,
           display: direct?.hostname ?? data.display,
+          ...(data.publisherDomain && {
+            publisherDomain: data.publisherDomain,
+          }),
           url: direct?.href ?? null,
           ...(!direct && redirect && { redirectUrl: redirect.href }),
           visitAlias: data.visitAlias,

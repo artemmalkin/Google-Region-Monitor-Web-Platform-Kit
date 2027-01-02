@@ -144,6 +144,8 @@ async function reportBatch(
     const previous = object(row.mediaResults) as Record<string, MediaResult>;
     const candidates = new Map<string, Candidate>();
     for (const link of links) {
+      if (typeof link.publisherDomain === "string" && link.publisherDomain)
+        continue;
       const address = mediaAddress(link.url);
       if (!address || address.social || Object.hasOwn(previous, address.url))
         continue;

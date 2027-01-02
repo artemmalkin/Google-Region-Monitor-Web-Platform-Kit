@@ -248,14 +248,21 @@ function searchField(value: string, chinese: boolean) {
 }
 
 export function articleSearchText(
-  article: { title: string; description: string; url: string },
+  article: {
+    title: string;
+    description: string;
+    url: string;
+    publisherDomain?: string;
+  },
   options: KeywordOptions = {},
 ) {
   const chinese = languageCodes(options).includes("zh");
   return {
     title: searchField(article.title, chinese),
     description: searchField(article.description, chinese),
-    host: new URL(article.url).hostname.replace(/\.$/, ""),
+    host:
+      article.publisherDomain ??
+      new URL(article.url).hostname.replace(/\.$/, ""),
   };
 }
 

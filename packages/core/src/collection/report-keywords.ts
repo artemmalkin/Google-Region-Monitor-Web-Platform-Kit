@@ -11,6 +11,7 @@ export type ReportKeywordArticle = {
   snippet: string;
   url?: string | null;
   redirectUrl?: string;
+  publisherDomain?: string;
 };
 
 export type ReportKeywordContent = {

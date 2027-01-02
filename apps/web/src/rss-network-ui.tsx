@@ -284,8 +284,10 @@ const feedTestErrors: Record<string, string> = {
     "Включите «Сканирование RSS через расширения» в настройках RSS.",
   RSS_BROWSER_OFFLINE:
     "Сейчас нет подключённых расширений с разрешением на RSS.",
+  RSS_BROWSER_UPDATE_REQUIRED:
+    "Для проверки Google News RSS подключите расширение версии 0.5.6 или новее.",
   RSS_BROWSER_UNSUPPORTED_URL:
-    "Расширение проверяет публичные HTTPS-адреса без закрытых параметров.",
+    "Нужен публичный HTTPS-адрес. Поддерживаются параметры RSS WordPress и поиска Google Новостей.",
   RSS_BROWSER_DNS: "Не удалось подтвердить, что адрес источника публичный.",
   RSS_BROWSER_TIMEOUT: "Расширение не вернуло результат вовремя.",
   RSS_BROWSER_REQUEST_FAILED: "Расширение не смогло прочитать ответ источника.",

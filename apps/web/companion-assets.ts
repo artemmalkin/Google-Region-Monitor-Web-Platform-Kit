@@ -8,6 +8,7 @@ const files = [
   "background.js",
   "connection.js",
   "rss.js",
+  "rss-url.mjs",
   "diagnostics.js",
   "content-runtime.js",
   "permissions.js",

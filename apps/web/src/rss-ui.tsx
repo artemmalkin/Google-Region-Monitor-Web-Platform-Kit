@@ -152,7 +152,7 @@ function FeedEditor({
           )}
         {rss?.usingAggregator && (
           <small className="muted">
-            Последние данные получены из кэша Feedly.
+            В последней проверке использован агрегатор RSS.
           </small>
         )}
         {rss?.endpointErrors.discovery && (
@@ -447,7 +447,7 @@ export function RssPanel() {
                     name="aggregatorFallback"
                     defaultChecked={settings.aggregatorFallback}
                   />{" "}
-                  Искать недоступные ленты в Feedly
+                  Искать недоступные ленты в Google Новостях и Feedly
                 </label>
                 <label>
                   <input

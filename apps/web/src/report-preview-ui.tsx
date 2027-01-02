@@ -43,6 +43,7 @@ type ReportArticle = {
   title: string;
   snippet: string;
   display: string;
+  publisherDomain?: string;
   url: string | null;
   redirectUrl?: string;
   publishedAt?: string;
@@ -872,7 +873,9 @@ export function ReportPreview({
                           : undefined
                       }
                     >
-                      {target.hostname}
+                      {entry.publisherDomain
+                        ? entry.publisherDomain + " · через Google Новости"
+                        : target.hostname}
                       {entry.media?.kind !== "social" &&
                         entry.media?.country &&
                         " · " +

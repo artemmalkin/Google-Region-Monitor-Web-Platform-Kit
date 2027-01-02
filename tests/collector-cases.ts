@@ -3967,7 +3967,7 @@ export async function testCollector(
         hostname: string,
         ...args: unknown[]
       ) => {
-        if (hostname === "rss-probe.example.org")
+        if (["rss-probe.example.org", "news.google.com"].includes(hostname))
           return Promise.resolve([{ address: "93.184.215.14", family: 4 }]);
         if (hostname === "private-probe.example.org")
           return Promise.resolve([{ address: "127.0.0.1", family: 4 }]);
@@ -4219,6 +4219,45 @@ export async function testCollector(
           assert.equal(parsed.items, 1);
           assert.deepEqual(parsed.titles, ["Browser RSS preview"]);
           assert.equal(parsed.error, null);
+
+          const googleUrl =
+            "https://news.google.com/rss/search?q=site:163.com+when:7d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans";
+          const beforeUpdate = await probe(googleUrl);
+          assert.equal(
+            (await beforeUpdate.json())[0].error,
+            "RSS_BROWSER_UPDATE_REQUIRED",
+          );
+          const googleBrowser = randomUUID();
+          await pulse(googleBrowser, undefined, requiredReportExtensionVersion);
+          const googleProbe = probe(googleUrl);
+          let googleJob;
+          for (let attempt = 0; attempt < 12 && !googleJob; attempt++) {
+            assert.equal((await pulse(clientId)).job, undefined);
+            googleJob = (
+              await pulse(
+                googleBrowser,
+                undefined,
+                requiredReportExtensionVersion,
+              )
+            ).job;
+            if (!googleJob) await delay(100);
+          }
+          assert.equal(googleJob?.url, googleUrl);
+          await pulse(
+            googleBrowser,
+            {
+              ...result,
+              jobId: googleJob.id,
+              leaseId: googleJob.leaseId,
+              body: Buffer.from(probeXml).toString("base64"),
+            },
+            requiredReportExtensionVersion,
+          );
+          const [googleResult] = await (await googleProbe).json();
+          assert.equal(googleResult.status, 200);
+          assert.equal(googleResult.error, null);
+          assert.equal(googleResult.items, 1);
+
           const afterProbe = await (
             await request("admin/rss/traffic", "GET", cookie)
           ).json();
@@ -4366,6 +4405,117 @@ export async function testCollector(
           where: { id: "rss" },
           data: {
             enabled: previous.enabled,
+            aggregatorFallback: previous.aggregatorFallback,
+          },
+        });
+      }
+    },
+  );
+
+  await t.test(
+    "RSS discovers Google News articles for a feedless publisher and filters them by publisher in reports",
+    async () => {
+      const domain = "google-fallback.example.org";
+      const wrapper = "https://news.google.com/rss/articles/CBMiTest";
+      const published = new Date(Date.now() - 3000).toUTCString();
+      const previous = await db.rssSettings.findUniqueOrThrow({
+        where: { id: "rss" },
+      });
+      await db.rssSettings.update({
+        where: { id: "rss" },
+        data: { enabled: true, aggregatorFallback: true, retentionDays: 3 },
+      });
+      await db.mediaDomain.create({
+        data: {
+          domain,
+          country: "BO",
+          kind: "media",
+          rss: { create: { nextAt: new Date(0) } },
+        },
+      });
+      try {
+        const requested: URL[] = [];
+        await refreshRss(db, new AbortController().signal, async (address) => {
+          const target = new URL(address);
+          requested.push(target);
+          const google = target.hostname === "news.google.com";
+          return {
+            url: address,
+            status: google ? 200 : 404,
+            body: google
+              ? `<rss><channel>
+                <item><title>Zirconium mining</title><link>${wrapper}</link><pubDate>${published}</pubDate><source url="https://news.${domain}">Publisher</source></item>
+                <item><title>Zirconium elsewhere</title><link>${wrapper}2</link><pubDate>${published}</pubDate><source url="https://${domain}.example.net">Other</source></item>
+                <item><title>Zirconium with unsafe link</title><link>https://unrelated.example.net/article</link><source url="https://${domain}">Publisher</source></item>
+              </channel></rss>`
+              : "",
+            links: "",
+            etag: null,
+            lastModified: null,
+            retryAt: null,
+          };
+        });
+        const firstOfficialRequest = requested.findIndex(
+          ({ hostname }) => hostname === domain,
+        );
+        const googleIndex = requested.findIndex(
+          ({ hostname }) => hostname === "news.google.com",
+        );
+        assert.ok(
+          firstOfficialRequest >= 0 && googleIndex > firstOfficialRequest,
+        );
+        const google = requested[googleIndex];
+        assert.equal(
+          google.searchParams.get("q"),
+          "site:" + domain + " when:3d",
+        );
+        assert.equal(google.searchParams.get("hl"), "es-BO");
+        assert.equal(google.searchParams.get("ceid"), "BO:es");
+        assert.ok(!requested.some(({ hostname }) => hostname === "feedly.com"));
+
+        const saved = await db.rssFeed.findUniqueOrThrow({ where: { domain } });
+        assert.equal(saved.usingAggregator, true);
+        assert.equal(saved.url, null);
+        assert.equal(
+          saved.endpointErrors &&
+            (saved.endpointErrors as Record<string, unknown>).discovery,
+          "FEED_NOT_FOUND",
+        );
+        assert.deepEqual(
+          await db.rssArticle.findMany({
+            where: { domain },
+            select: { url: true },
+          }),
+          [{ url: wrapper }],
+        );
+        const config = collectionRequest.parse({
+          region: "BO",
+          mode: "google_api",
+          period: "day",
+          queries: [{ text: "zirconium site:" + domain, groupId: null }],
+          allowedDomains: [domain],
+        });
+        const articles = await collectRssReportItems(db, config, new Date());
+        const report = compileReport(
+          "Publisher",
+          config,
+          [],
+          new Date(),
+          secret,
+          articles,
+        );
+        assert.equal(report.content.entries.length, 1);
+        assert.equal(report.content.entries[0].url, wrapper);
+        assert.equal(report.content.entries[0].publisherDomain, domain);
+        assert.equal(report.content.entries[0].media?.country, "BO");
+        assert.match(renderReport(report.content), /через Google Новости/);
+      } finally {
+        await db.mediaDomain.delete({ where: { domain } });
+        await db.rssSettings.update({
+          where: { id: "rss" },
+          data: {
+            enabled: previous.enabled,
+            retentionDays: previous.retentionDays,
             aggregatorFallback: previous.aggregatorFallback,
           },
         });

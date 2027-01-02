@@ -163,8 +163,9 @@ function mediaJoin(when: Prisma.Sql) {
       CASE WHEN cache.domain IS NOT NULL THEN jsonb_build_object('country', cache.country, 'kind', cache.kind) END
     ) AS media
     FROM (
-      SELECT regexp_replace(lower(rtrim(
-        substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"}), '.')), '^www[.]', '') AS host
+      SELECT regexp_replace(lower(rtrim(COALESCE(
+        NULLIF(item.entry->>'publisherDomain', ''),
+        substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"})), '.')), '^www[.]', '') AS host
       OFFSET 0
     ) AS site
     LEFT JOIN "MediaDomain" cache ON cache.domain = site.host
@@ -239,6 +240,7 @@ export async function reportPage(
   const hostColumn = hasDomains
     ? Prisma.sql`CROSS JOIN LATERAL (
         VALUES (lower(rtrim(COALESCE(
+          NULLIF(item.entry->>'publisherDomain', ''),
           substring(item.entry->>'url' FROM ${"(?i)^https?://([^/:?#@[:space:]]+)(?:[/:?#]|$)"}),
           substring(btrim(item.entry->>'display') FROM ${"(?i)^(?:https?://)?([^/:?#@[:space:]›»|]+)(?:[/:?#[:space:]›»|]|$)"}),
           ''), '.')))

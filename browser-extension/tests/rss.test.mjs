@@ -38,3 +38,24 @@ test("RSS extension refuses private-style URLs and preserves Retry-After", async
   assert.equal(busy.retryAfter, "60");
   assert.equal(busy.body, "");
 });
+
+test("RSS extension accepts the public Google News search parameters", async () => {
+  const url = "https://news.google.com/rss/search?q=site:163.com+when:7d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans";
+  const signal = new AbortController().signal;
+  const feed = await fetchRssJob({ ...job, url }, signal, async (address) => {
+    assert.equal(address.href, url);
+    return new Response("<rss><channel/></rss>");
+  });
+  assert.equal(feed.status, 200);
+  for (const invalid of [
+    url + "&token=hidden",
+    url + "&q=second",
+    url.replace("news.google.com", "news.google.com.example.org"),
+    url.replace("/rss/search", "/redirect"),
+  ]) {
+    const result = await fetchRssJob({ ...job, url: invalid }, signal, async () =>
+      assert.fail("Unapproved address was used"),
+    );
+    assert.equal(result.status, null);
+  }
+});

@@ -2,6 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import { setImmediate as yieldToWorker } from "node:timers/promises";
 import type { ReportCollectionRequest } from "../collection/plan";
 import { gdeltCountry } from "./countries";
+import { googleNewsArticle } from "./google-news";
 import { articleSearchText } from "./keywords";
 import { compileRssQuery } from "./query";
 import {
@@ -17,6 +18,7 @@ export type RssReportItem = {
   url: string;
   publishedAt: Date;
   country: string;
+  publisherDomain?: string;
   queryIndexes: number[];
   source?: "gdelt";
 };
@@ -82,6 +84,8 @@ export async function collectRssReportItems(
     context?: string,
   ) {
     const { title, description, url } = row;
+    const publisherDomain =
+      !source && googleNewsArticle(url) ? row.domain : undefined;
     const searchable = articleSearchText(
       {
         title,
@@ -89,6 +93,7 @@ export async function collectRssReportItems(
           ? description + " zzgrmfragmentzz " + context
           : description,
         url,
+        publisherDomain,
       },
       config,
     );
@@ -109,6 +114,7 @@ export async function collectRssReportItems(
           url,
           publishedAt,
           country,
+          ...(publisherDomain && { publisherDomain }),
           queryIndexes,
           ...(source && { source }),
         },

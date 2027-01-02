@@ -3,6 +3,7 @@ import { setImmediate as yieldToWorker } from "node:timers/promises";
 import { profileLock } from "../access";
 import { socialMediaHost } from "../media-regionality";
 import { gdeltCountry } from "../rss/countries";
+import { googleNewsArticle } from "../rss/google-news";
 import { rssSettings } from "../rss/refresh";
 import {
   routedReportWindow,
@@ -28,7 +29,7 @@ import { object } from "./results";
 
 type CacheRow = Pick<
   RoutedReportItem,
-  "url" | "title" | "snippet" | "detectedAt" | "source"
+  "url" | "title" | "snippet" | "detectedAt" | "source" | "publisherDomain"
 > & {
   domain: string;
   context?: string;
@@ -77,6 +78,7 @@ async function* readCache(
       snippet: description,
       detectedAt: publishedAt,
       source: "rss",
+      ...(googleNewsArticle(row.url) && { publisherDomain: row.domain }),
     };
 
   for await (const { description, ...row } of cachePages((cursor) =>

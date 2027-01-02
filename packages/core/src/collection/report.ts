@@ -43,6 +43,7 @@ type Entry = {
   snippet: string;
   url: string | null;
   display: string;
+  publisherDomain?: string;
   redirectUrl?: string;
   visitAlias?: string;
   publishedAt?: string;
@@ -63,6 +64,7 @@ type DebugLink = Source & {
   url: string | null;
   redirectUrl?: string;
   filterReason: FilterReason | null;
+  publisherDomain?: string;
 };
 type CompiledContent = ReturnType<typeof compileReport>["content"];
 export type Compilation = Omit<
@@ -87,6 +89,7 @@ export type RoutedReportItem = {
   url: string;
   detectedAt: Date;
   country: string;
+  publisherDomain?: string;
   matches: string[];
   source?: "rss" | "gdelt";
 };
@@ -163,6 +166,7 @@ function addEntry(entries: Map<string, Entry>, entry: Entry, fallback: string) {
     return;
   }
   existing.visitAlias ??= entry.visitAlias;
+  existing.publisherDomain ??= entry.publisherDomain;
   existing.publishedAt ??= entry.publishedAt;
   existing.detectedAt ??= entry.detectedAt;
   existing.media ??= entry.media;
@@ -294,7 +298,10 @@ export function compileReport(
     const url = article.url ?? article.redirectUrl;
     if (!url || containsSecret(url, secret)) continue;
     const filterReason = article.url
-      ? filter(new URL(article.url).hostname.replace(/\.$/, ""))
+      ? filter(
+          article.publisherDomain ??
+            new URL(article.url).hostname.replace(/\.$/, ""),
+        )
       : null;
     const scopes: Source[] = queryIndexes.map((queryIndex) => ({
       source: "saved",
@@ -307,6 +314,9 @@ export function compileReport(
         title: article.title,
         url: article.url,
         ...(article.redirectUrl && { redirectUrl: article.redirectUrl }),
+        ...(article.publisherDomain && {
+          publisherDomain: article.publisherDomain,
+        }),
         filterReason,
       })),
     );
@@ -322,7 +332,10 @@ export function compileReport(
       ? null
       : publicLink(article.url);
     if (!destination) continue;
-    const filterReason = filter(destination.hostname.replace(/\.$/, ""));
+    const publisherDomain = article.publisherDomain;
+    const filterReason = filter(
+      publisherDomain ?? destination.hostname.replace(/\.$/, ""),
+    );
     const scopes: Source[] = article.queryIndexes.map((queryIndex) => ({
       source: article.source ?? "rss",
       page: 0,
@@ -333,6 +346,7 @@ export function compileReport(
         ...scope,
         title: article.title,
         url: destination.href,
+        ...(publisherDomain && { publisherDomain }),
         filterReason,
       })),
     );
@@ -347,6 +361,7 @@ export function compileReport(
         snippet: article.description,
         url: destination.href,
         display: destination.hostname,
+        ...(publisherDomain && { publisherDomain }),
         ...(article.source === "gdelt"
           ? { detectedAt: article.publishedAt.toISOString() }
           : { publishedAt: article.publishedAt.toISOString() }),
@@ -470,7 +485,9 @@ export function appendRoutedArticles(
     const url = containsSecret(article.url, secret)
       ? null
       : publicLink(article.url);
-    if (!url || filter(url.hostname.replace(/\.$/, ""))) continue;
+    const publisherDomain = article.publisherDomain;
+    if (!url || filter(publisherDomain ?? url.hostname.replace(/\.$/, "")))
+      continue;
     const previous = entries.get(url.href);
     const source = article.source ?? "routed";
     const origins: Source[] = [];
@@ -499,6 +516,7 @@ export function appendRoutedArticles(
         ...origin,
         url: url.href,
         title: article.title,
+        ...(publisherDomain && { publisherDomain }),
         filterReason: null,
       });
     }
@@ -509,6 +527,7 @@ export function appendRoutedArticles(
       {
         url: url.href,
         display: url.hostname,
+        ...(publisherDomain && { publisherDomain }),
         title: article.title,
         snippet: article.snippet,
         ...(source === "rss"
@@ -585,7 +604,8 @@ export function appendSupplementalReport(
     if (
       !url ||
       entries.has(url) ||
-      (direct && filter(direct.hostname.replace(/\.$/, "")))
+      (direct &&
+        filter(article.publisherDomain ?? direct.hostname.replace(/\.$/, "")))
     )
       continue;
     const sources = article.sources.flatMap((source): Source[] => {
@@ -836,7 +856,9 @@ export function renderReport(
         escape(
           entry.redirectUrl
             ? "Google /goto · конечный адрес не подтверждён"
-            : entry.display || "Адрес не разрешён",
+            : entry.publisherDomain
+              ? entry.publisherDomain + " · через Google Новости"
+              : entry.display || "Адрес не разрешён",
         ) +
         "</small>" +
         (publishedAt

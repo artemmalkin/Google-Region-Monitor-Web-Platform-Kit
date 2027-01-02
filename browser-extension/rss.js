@@ -1,3 +1,5 @@
+import { publicRssParameters } from "./rss-url.mjs";
+
 function publicSource(address) {
   try {
     const url = new URL(address);
@@ -7,7 +9,7 @@ function publicSource(address) {
     const domain = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(host) && /[a-z]/i.test(host);
     if (!domain || /(?:^|\.)(?:localhost|local|internal|onion|home\.arpa)$/i.test(host))
       return null;
-    if ([...url.searchParams].some(([name, value]) => name !== "feed" || !/^[a-z0-9_-]{1,24}$/i.test(value)))
+    if (url.href.length > 4096 || !publicRssParameters(url))
       return null;
     url.hash = "";
     return url;

@@ -1,6 +1,8 @@
 import { load, type Cheerio } from "cheerio";
 import type { AnyNode } from "domhandler";
+import { isGoogleNewsRssSearch } from "../../../../browser-extension/rss-url.mjs";
 import { publicLink } from "../collection/links";
+import { googleNewsArticle, publisherLink } from "./google-news";
 
 export type RssItem = {
   title: string;
@@ -69,9 +71,16 @@ function resolveBase(node: Cheerio<AnyNode>, base: string) {
   return feedAddress(node.attr("xml:base") ?? "", base) ?? base;
 }
 
-export function parseFeed(body: string, url: string): ParsedFeed | null {
+export function parseFeed(
+  body: string,
+  url: string,
+  publisher?: string,
+): ParsedFeed | null {
   const source = body.trim();
+  const address = publisher && publicLink(url);
+  const verifyPublisher = address && isGoogleNewsRssSearch(address);
   if (source.startsWith("{")) {
+    if (verifyPublisher) return null;
     try {
       const json = JSON.parse(source);
       if (
@@ -154,6 +163,20 @@ export function parseFeed(body: string, url: string): ParsedFeed | null {
         ),
         resolveBase(alternate, rowBase),
       );
+      if (
+        parsed &&
+        publisher &&
+        verifyPublisher &&
+        !publisherLink(parsed.url, publisher) &&
+        !(
+          googleNewsArticle(parsed.url) &&
+          publisherLink(
+            children(row, "source").first().attr("url") ?? "",
+            publisher,
+          )
+        )
+      )
+        return [];
       return parsed ? [parsed] : [];
     }),
     next: feedAddress(next.attr("href") ?? "", resolveBase(next, base)),

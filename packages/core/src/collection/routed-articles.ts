@@ -43,7 +43,12 @@ export function routedMatcher(terms: string[], options: KeywordOptions) {
   const rules = [
     ...new Set(terms.map((text) => text.trim()).filter(Boolean)),
   ].map((text) => ({ text, match: compileRssQuery(text, options) }));
-  return (article: { title: string; snippet: string; url: string }) => {
+  return (article: {
+    title: string;
+    snippet: string;
+    url: string;
+    publisherDomain?: string;
+  }) => {
     if (!rules.length || !publicLink(article.url)) return [];
     const searchable = articleSearchText(
       { ...article, description: article.snippet },

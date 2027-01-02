@@ -3,6 +3,11 @@ import { isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { Prisma, type PrismaClient, type RssFeed } from "@prisma/client";
 import { z } from "zod";
+import {
+  googleNewsRssSearch,
+  isGoogleNewsRssSearch,
+  publicRssParameters,
+} from "../../../../browser-extension/rss-url.mjs";
 import { publicLink } from "../collection/links";
 import { publicAddresses, type FeedRequest } from "./network";
 import { rssTrafficBatch } from "./traffic";
@@ -35,12 +40,13 @@ export type RssBrowserSource = Pick<
 const scopes = ["companion.connect", "daily_links.view"];
 const recentlySeenMs = 45_000;
 const graceMs = 30_000;
+const googleNewsMinBrowserPatch = 6;
 
-export function browserRssVersion(version?: string) {
+export function browserRssVersion(version?: string, minPatch = 5) {
   const [major = 0, minor = 0, patch = 0] = (version ?? "")
     .split(".")
     .map(Number);
-  return major > 0 || minor > 5 || (minor === 5 && patch >= 5);
+  return major > 0 || minor > 5 || (minor === 5 && patch >= minPatch);
 }
 
 export async function readRssBrowserSettings(
@@ -101,17 +107,13 @@ export function countRssBrowsers(db: PrismaClient, settings: Settings) {
     : Promise.resolve(0);
 }
 
-// Keep public HTTPS as a requirement for every browser request. Query values
-// other than the public WordPress feed selector stay on the server.
 function publicBrowserFeedUrl(input: string) {
   const url = publicLink(input);
   if (
     !url ||
     url.protocol !== "https:" ||
     isIP(url.hostname.replace(/^\[|\]$/g, "")) ||
-    [...url.searchParams].some(
-      ([key, value]) => key !== "feed" || !/^[a-z0-9_-]{1,24}$/i.test(value),
-    )
+    !publicRssParameters(url)
   )
     return null;
   url.hash = "";
@@ -125,6 +127,9 @@ export function browserFeedUrl(input: string, source: RssBrowserSource) {
   const registered =
     host === source.domain ||
     host.endsWith("." + source.domain) ||
+    (isGoogleNewsRssSearch(url) &&
+      url.searchParams.get("q")?.split(" ", 1)[0] ===
+        "site:" + source.domain) ||
     [source.url, ...source.additionalUrls].some(
       (value) => value && publicBrowserFeedUrl(value)?.href === url.href,
     );
@@ -136,6 +141,7 @@ export class RssBrowserFailure extends Error {
     readonly code:
       | "RSS_BROWSER_DISABLED"
       | "RSS_BROWSER_OFFLINE"
+      | "RSS_BROWSER_UPDATE_REQUIRED"
       | "RSS_BROWSER_UNSUPPORTED_URL"
       | "RSS_BROWSER_DNS"
       | "RSS_BROWSER_TIMEOUT"
@@ -227,13 +233,20 @@ async function requestBrowserRss(
   if (!settings.enabled) throw new RssBrowserFailure("RSS_BROWSER_DISABLED");
   if (!url) throw new RssBrowserFailure("RSS_BROWSER_UNSUPPORTED_URL");
   signal.throwIfAborted();
+  const googleNews = isGoogleNewsRssSearch(url);
+  const browsers = await db.companionBrowser.findMany({
+    where: activeBrowserWhere(settings),
+    select: { version: true },
+    ...(googleNews ? {} : { take: 1 }),
+  });
+  if (!browsers.length) throw new RssBrowserFailure("RSS_BROWSER_OFFLINE");
   if (
-    !(await db.companionBrowser.findFirst({
-      where: activeBrowserWhere(settings),
-      select: { clientId: true },
-    }))
+    googleNews &&
+    !browsers.some(({ version }) =>
+      browserRssVersion(version ?? undefined, googleNewsMinBrowserPatch),
+    )
   )
-    throw new RssBrowserFailure("RSS_BROWSER_OFFLINE");
+    throw new RssBrowserFailure("RSS_BROWSER_UPDATE_REQUIRED");
 
   const {
     validators,
@@ -366,7 +379,7 @@ export async function exchangeRssBrowser(
           lastSeenAt: now,
           lastRssSeenAt: now,
         },
-        update: { lastRssSeenAt: now },
+        update: { lastRssSeenAt: now, version: client.version },
       });
 
     if (result) {
@@ -457,6 +470,7 @@ export async function exchangeRssBrowser(
     >`
       WITH due AS (
         SELECT id FROM "RssBrowserJob" WHERE "leaseId" IS NULL AND "expiresAt" > now() + interval '2 seconds'
+          AND (${browserRssVersion(client.version, googleNewsMinBrowserPatch)} OR url NOT LIKE ${googleNewsRssSearch + "?%"})
         ORDER BY "expiresAt", id LIMIT 1 FOR UPDATE SKIP LOCKED
       )
       UPDATE "RssBrowserJob" j SET "leaseId" = ${leaseId}::uuid, "tokenId" = ${client.tokenId}::uuid,

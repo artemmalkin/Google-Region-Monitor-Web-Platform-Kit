@@ -1,4 +1,5 @@
-import { publicLink } from "../collection/links";
+import { isGoogleNewsRssSearch } from "../../../../browser-extension/rss-url.mjs";
+import { googleNewsFeedUrl, publisherLink } from "./google-news";
 import type { FeedRequest } from "./network";
 import { parseFeed } from "./parse";
 
@@ -6,12 +7,35 @@ const feedly = "https://feedly.com/v3/";
 const jsonFeedVersion = "https://jsonfeed.org/version/1.1";
 
 function belongsTo(address: unknown, domain: string) {
-  if (typeof address !== "string") return false;
-  const host = publicLink(address)?.hostname.replace(/\.$/, "");
-  return host === domain || host?.endsWith("." + domain) === true;
+  return typeof address === "string" && publisherLink(address, domain);
 }
 
 export async function aggregatedFeed(
+  domain: string,
+  country: string,
+  days: number,
+  unavailable: string[],
+  request: FeedRequest,
+  signal: AbortSignal,
+) {
+  const google = await request(
+    googleNewsFeedUrl(domain, country, days),
+    AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
+  ).catch(() => null);
+  if (google?.status === 200 && isGoogleNewsRssSearch(new URL(google.url))) {
+    const news = parseFeed(google.body, google.url, domain)?.items;
+    if (news?.length) return news;
+  }
+  if (signal.aborted) return [];
+  return feedlyArticles(
+    domain,
+    unavailable,
+    request,
+    AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  );
+}
+
+async function feedlyArticles(
   domain: string,
   unavailable: string[],
   request: FeedRequest,

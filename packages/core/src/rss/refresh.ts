@@ -79,7 +79,7 @@ async function discover(
   for (const homepage of origins) {
     const response = await probe(homepage);
     if (!response) continue;
-    const feed = parseFeed(response.body, response.url);
+    const feed = parseFeed(response.body, response.url, domain);
     if (feed) return { response, feed };
     for (const url of linkedFeeds(
       response.body,
@@ -88,7 +88,7 @@ async function discover(
     )) {
       const candidate = await probe(url);
       if (!candidate) continue;
-      const linked = parseFeed(candidate.body, candidate.url);
+      const linked = parseFeed(candidate.body, candidate.url, domain);
       if (linked) return { response: candidate, feed: linked };
     }
     for (const path of conventional)
@@ -103,7 +103,7 @@ async function discover(
   for (const url of [...candidateUrls].slice(0, 22)) {
     const response = await probe(url);
     if (!response) continue;
-    const feed = parseFeed(response.body, response.url);
+    const feed = parseFeed(response.body, response.url, domain);
     if (feed) return { response, feed };
   }
   throw new FeedError(signal.aborted ? "RSS_TIMEOUT" : "FEED_NOT_FOUND");
@@ -122,7 +122,7 @@ async function loadFeed(
     retryRequested(response);
     if (response.status === 304) return { response, feed: null };
     if (response.status >= 200 && response.status < 300) {
-      const feed = parseFeed(response.body, response.url);
+      const feed = parseFeed(response.body, response.url, source.domain);
       if (feed) return { response, feed };
       if (source.manual) throw new FeedError("INVALID_FEED");
     } else if (source.manual || ![404, 410].includes(response.status)) {
@@ -161,17 +161,18 @@ async function collectFeedArticles(
     )
       break;
     seen.add(next.url);
-    page = parseFeed(next.body, next.url);
+    page = parseFeed(next.body, next.url, source.domain);
     if (page) items.push(...page.items);
   }
   return { response, items };
 }
 
 async function collectDomainFeeds(
-  source: RssFeed,
+  source: RssFeed & { country: string },
   request: FeedRequest,
   signal: AbortSignal,
   fallback: boolean,
+  retentionDays: number,
 ) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
   const configured = [source.url, ...source.additionalUrls];
@@ -221,9 +222,11 @@ async function collectDomainFeeds(
     fallback && firstFailure && !signal.aborted
       ? await aggregatedFeed(
           source.domain,
+          source.country,
+          retentionDays,
           failedUrls,
           request,
-          AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+          signal,
         )
       : [];
   const usingAggregator = backup.length > 0;
@@ -377,15 +380,15 @@ export async function refreshRss(
   const transport = await network?.batch(traffic.track);
   try {
     const lease = randomUUID();
-    const selected = await db.$queryRaw<RssFeed[]>`
+    const selected = await db.$queryRaw<(RssFeed & { country: string })[]>`
     WITH due AS (
-      SELECT f.domain FROM "RssFeed" f JOIN "MediaDomain" d ON d.domain = f.domain
+      SELECT f.domain, d.country FROM "RssFeed" f JOIN "MediaDomain" d ON d.domain = f.domain
       WHERE f.enabled AND f."nextAt" <= now() AND d.kind = 'media' AND d.country IN (${Prisma.join(countries)})
       ORDER BY f."nextAt", f.domain LIMIT 4 FOR UPDATE OF f SKIP LOCKED
     )
     UPDATE "RssFeed" f SET lease = ${lease}::uuid, "nextAt" = now() + interval '2 minutes',
       "scanStartedAt" = now(), phase = CASE WHEN f.url IS NULL THEN 'discovering' ELSE 'fetching' END
-    FROM due WHERE f.domain = due.domain RETURNING f.*
+    FROM due WHERE f.domain = due.domain RETURNING f.*, due.country
   `;
     for (const result of await Promise.allSettled(
       selected.map(async (source) => {
@@ -412,6 +415,7 @@ export async function refreshRss(
             transport?.request(source) ?? request,
             signal,
             settings.aggregatorFallback,
+            settings.retentionDays,
           );
           if (signal.aborted) return;
           const phase = await db.rssFeed.updateMany({
