@@ -290,7 +290,7 @@ const feedTestErrors: Record<string, string> = {
   RSS_BROWSER_OFFLINE:
     "Сейчас нет подключённых расширений с разрешением на RSS.",
   RSS_BROWSER_UPDATE_REQUIRED:
-    "Для проверки Google News RSS подключите расширение версии 0.5.8 или новее.",
+    "Для проверки Google News RSS подключите расширение версии 0.5.9 или новее.",
   RSS_BROWSER_UNSUPPORTED_URL:
     "Нужен публичный HTTPS-адрес. Поддерживаются параметры RSS WordPress и поиска Google Новостей.",
   RSS_BROWSER_DNS: "Не удалось подтвердить, что адрес источника публичный.",
@@ -311,7 +311,7 @@ function feedProbeError(result: FeedProbeResult) {
       ? `Chrome сообщил о сетевой ошибке ${failure.networkCode}.`
       : "Chrome прервал запрос к источнику из-за сетевой ошибки.";
   if (failure?.reason === "redirect")
-    return "Google Новости перенаправили запрос. Через расширение используйте конечный адрес ленты.";
+    return "Не удалось завершить перенаправление на адрес этой ленты Google Новостей.";
   if (failure?.reason === "too_large")
     return "Лента превысила лимит размера ответа для расширения.";
   return feedTestErrors[result.error ?? ""] ?? feedTestErrors.RSS_PROBE_FAILED;

@@ -29,3 +29,27 @@ export function publicRssParameters(url) {
           locales[/** @type {keyof typeof locales} */ (name)].test(value))),
   );
 }
+
+/**
+ * @param {URL} from
+ * @param {string} location
+ */
+export function googleNewsRedirect(from, location) {
+  if (!location || !isGoogleNewsRssSearch(from)) return null;
+  try {
+    const target = new URL(location, from);
+    if (
+      !isGoogleNewsRssSearch(target) ||
+      target.username ||
+      target.password ||
+      target.href.length > 4096 ||
+      !publicRssParameters(target) ||
+      target.searchParams.get("q") !== from.searchParams.get("q")
+    )
+      return null;
+    target.hash = "";
+    return target;
+  } catch {
+    return null;
+  }
+}

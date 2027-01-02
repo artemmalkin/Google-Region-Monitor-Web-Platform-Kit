@@ -1,4 +1,5 @@
 import {
+  googleNewsRedirect,
   googleNewsRssSearch,
   isGoogleNewsRssSearch,
   publicRssParameters,
@@ -6,17 +7,27 @@ import {
 
 const activeGoogleRss = new Map();
 const extensionOrigin = globalThis.chrome?.runtime?.getURL?.("")?.replace(/\/$/, "");
+const googleRssFilter = { urls: [googleNewsRssSearch + "*"] };
+const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+
+function trackedGoogleRequest(details) {
+  if (extensionOrigin && details.initiator === extensionOrigin && details.tabId === -1)
+    return activeGoogleRss.get(details.url);
+}
+
 globalThis.chrome?.webRequest?.onErrorOccurred?.addListener((details) => {
-  const active = activeGoogleRss.get(details.url);
-  if (
-    active &&
-    extensionOrigin &&
-    details.initiator === extensionOrigin &&
-    details.tabId === -1 &&
-    /^net::ERR_[A-Z0-9_]{1,60}$/.test(details.error)
-  )
+  const active = trackedGoogleRequest(details);
+  if (active && /^net::ERR_[A-Z0-9_]{1,60}$/.test(details.error))
     active.networkCode = details.error;
-}, { urls: [googleNewsRssSearch + "*"] });
+}, googleRssFilter);
+
+globalThis.chrome?.webRequest?.onHeadersReceived?.addListener((details) => {
+  const active = trackedGoogleRequest(details);
+  if (!active || !redirectStatuses.has(details.statusCode)) return;
+  active.location = details.responseHeaders?.find(
+    ({ name }) => name.toLowerCase() === "location",
+  )?.value;
+}, googleRssFilter, ["responseHeaders"]);
 
 function publicSource(address) {
   try {
@@ -57,7 +68,8 @@ export async function fetchRssJob(job, signal, request = fetch) {
   const timeoutMs = Math.min(googleNews ? 18000 : 8000, Math.max(100, Number(job.timeoutMs) || 0));
   const timeout = AbortSignal.timeout(timeoutMs);
   const deadline = AbortSignal.any([signal, timeout]);
-  const trace = googleNews && job.failureDetails ? {} : null;
+  let target = url;
+  const trace = googleNews ? {} : null;
   if (trace) activeGoogleRss.set(url.href, trace);
   function fail(reason, networkCode) {
     if (job.failureDetails)
@@ -67,7 +79,8 @@ export async function fetchRssJob(job, signal, request = fetch) {
   let reader;
   let received = 0;
   try {
-    const options = {
+    const accept = "application/rss+xml, application/atom+xml, application/xml, text/xml, application/feed+json, text/html;q=0.8, */*;q=0.2";
+    let options = {
       method: "GET",
       credentials: "omit",
       referrerPolicy: "no-referrer",
@@ -76,28 +89,49 @@ export async function fetchRssJob(job, signal, request = fetch) {
       targetAddressSpace: "public",
       signal: deadline,
       headers: {
-        accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, application/feed+json, text/html;q=0.8, */*;q=0.2",
+        accept,
         ...(job.etag && { "if-none-match": job.etag }),
         ...(job.lastModified && { "if-modified-since": job.lastModified }),
       },
     };
-    let response = await request(url, options);
-    if (
-      googleNews &&
-      response.status === 503 &&
-      !response.headers.get("retry-after")
-    ) {
+    let response = await request(target, options);
+    let retried = false;
+    const visited = new Set([target.href]);
+    while (googleNews) {
+      if (response.status === 503 && !retried && !response.headers.get("retry-after")) {
+        retried = true;
+        await response.body?.cancel().catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (!deadline.aborted)
+          response = await request(target, options).catch(() => response);
+        continue;
+      }
+
+      const opaque = response.type === "opaqueredirect";
+      if (!opaque && !redirectStatuses.has(response.status)) break;
+      // Fetch hides Location for an opaque redirect. Chromium exposes it to the
+      // extension's read-only headers listener for its own request.
+      if (opaque && extensionOrigin && !trace?.location)
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      deadline.throwIfAborted();
+      const next = googleNewsRedirect(
+        target,
+        response.headers.get("location") ?? trace?.location ?? "",
+      );
       await response.body?.cancel().catch(() => undefined);
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      if (!deadline.aborted)
-        response = await request(url, options).catch(() => response);
+      if (!next || visited.has(next.href) || visited.size >= 5)
+        return fail("redirect");
+      if (trace) {
+        activeGoogleRss.delete(target.href);
+        trace.location = undefined;
+        trace.networkCode = undefined;
+        activeGoogleRss.set(next.href, trace);
+      }
+      target = next;
+      visited.add(target.href);
+      options = { ...options, headers: { accept } };
+      response = await request(target, options);
     }
-    if (
-      googleNews &&
-      (response.type === "opaqueredirect" ||
-        (response.status >= 300 && response.status < 400 && response.status !== 304))
-    )
-      return fail("redirect");
     const h = (name, limit) => response.headers.get(name)?.slice(0, limit) || null;
     for (const [name, value] of response.headers) result.headerBytes += name.length + value.length + 4;
     result.headerBytes = Math.min(result.headerBytes + 34, 65536);
@@ -125,15 +159,17 @@ export async function fetchRssJob(job, signal, request = fetch) {
       ? Math.min(Number(length), 16 * 1024 * 1024)
       : received;
     result.status = response.status;
+    if (job.reportFinalUrl && target.href !== url.href)
+      result.finalUrl = target.href;
   } catch {
     if (timeout.aborted) return fail("timeout");
     // Chromium can report the network code just after the rejected fetch.
-    if (trace && !trace.networkCode)
+    if (job.failureDetails && trace && !trace.networkCode)
       await new Promise((resolve) => setTimeout(resolve, 50));
     return fail("network", trace?.networkCode);
   } finally {
-    if (trace && activeGoogleRss.get(url.href) === trace)
-      activeGoogleRss.delete(url.href);
+    if (trace && activeGoogleRss.get(target.href) === trace)
+      activeGoogleRss.delete(target.href);
     if (result.status === null) result.responseBytes = Math.min(received, 16 * 1024 * 1024);
     await reader?.cancel().catch(() => undefined);
   }

@@ -4,6 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Prisma, type PrismaClient, type RssFeed } from "@prisma/client";
 import { z } from "zod";
 import {
+  googleNewsRedirect,
   googleNewsRssSearch,
   isGoogleNewsRssSearch,
   publicRssParameters,
@@ -40,7 +41,7 @@ export type RssBrowserSource = Pick<
 const scopes = ["companion.connect", "daily_links.view"];
 const recentlySeenMs = 45_000;
 const graceMs = 30_000;
-const googleNewsMinBrowserPatch = 8;
+const googleNewsMinBrowserPatch = 9;
 const googleNewsWaitMs = 25_000;
 const googleNewsFetchMaxMs = 18_000;
 
@@ -167,6 +168,7 @@ export const rssBrowserResult = z.strictObject({
   jobId: z.uuid(),
   leaseId: z.uuid(),
   status: z.int().min(200).max(599).nullable(),
+  finalUrl: z.string().max(4096).optional(),
   body: z.string().max(1_048_576),
   etag: z
     .string()
@@ -195,6 +197,9 @@ export const rssBrowserResult = z.strictObject({
 type BrowserResult = z.infer<typeof rssBrowserResult>;
 function resultResponse(url: string, result: BrowserResult) {
   if (result.status === null) return null;
+  const destination = result.finalUrl
+    ? googleNewsRedirect(new URL(url), result.finalUrl)
+    : null;
   const raw = Buffer.from(result.body, "base64");
   const charset =
     result.contentType?.match(/charset\s*=\s*["']?([\w-]+)/i)?.[1] ??
@@ -219,7 +224,7 @@ function resultResponse(url: string, result: BrowserResult) {
     header &&
     (/^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header));
   return {
-    url,
+    url: destination?.href ?? url,
     status: result.status,
     body,
     links: result.links,
@@ -503,10 +508,10 @@ export async function exchangeRssBrowser(
       job: {
         ...job,
         leaseId,
-        failureDetails: browserRssVersion(
-          client.version,
-          googleNewsMinBrowserPatch,
-        ),
+        failureDetails: browserRssVersion(client.version, 8),
+        reportFinalUrl:
+          googleNews &&
+          browserRssVersion(client.version, googleNewsMinBrowserPatch),
         timeoutMs: Math.max(
           600,
           Math.min(maxFetchMs, +job.expiresAt - Date.now() - returnMs),

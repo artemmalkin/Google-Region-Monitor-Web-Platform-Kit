@@ -4222,6 +4222,8 @@ export async function testCollector(
 
           const googleUrl =
             "https://news.google.com/rss/search?q=site%3Abdnews24.com&hl=en-US&gl=US&ceid=US%3Aen";
+          const googleFinalUrl =
+            "https://news.google.com/rss/search?q=site%3Abdnews24.com&hl=en-GB&gl=GB&ceid=GB%3Aen";
           const beforeUpdate = await probe(googleUrl);
           assert.equal(
             (await beforeUpdate.json())[0].error,
@@ -4247,6 +4249,7 @@ export async function testCollector(
           const googleJob = await claimGoogleProbe();
           assert.equal(googleJob.url, googleUrl);
           assert.equal(googleJob.failureDetails, true);
+          assert.equal(googleJob.reportFinalUrl, true);
           assert.ok(
             googleJob.timeoutMs >= 16_000 && googleJob.timeoutMs <= 18_000,
           );
@@ -4257,6 +4260,7 @@ export async function testCollector(
               ...result,
               jobId: googleJob.id,
               leaseId: googleJob.leaseId,
+              finalUrl: googleFinalUrl,
               body: Buffer.from(probeXml).toString("base64"),
             },
             requiredReportExtensionVersion,
@@ -4265,6 +4269,7 @@ export async function testCollector(
           assert.equal(googleResult.status, 200);
           assert.equal(googleResult.error, null);
           assert.equal(googleResult.items, 1);
+          assert.equal(googleResult.finalUrl, googleFinalUrl);
 
           const failedGoogleProbe = probe(googleUrl);
           const failedJob = await claimGoogleProbe();

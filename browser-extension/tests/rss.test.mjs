@@ -111,20 +111,70 @@ test("Google News distinguishes a download timeout from a redirect", async () =>
   assert.deepEqual(redirected.failure, { reason: "redirect", timeoutMs: 100 });
 });
 
-test("RSS reports the native error only for the extension's own Google News request", async (t) => {
+test("Google News follows locale redirects for the same query", async () => {
+  const url = "https://news.google.com/rss/search?q=site:te1.com.br+when:30d&hl=pt-BR&gl=BR&ceid=BR:pt";
+  const finalUrl = url + "-419";
+  const signal = new AbortController().signal;
+  const requests = [];
+  const result = await fetchRssJob(
+    { ...job, url, reportFinalUrl: true },
+    signal,
+    async (address, options) => {
+      requests.push(address.href);
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.targetAddressSpace, "public");
+      if (address.href === url) {
+        assert.equal(options.headers["if-none-match"], '"etag"');
+        return new Response(null, { status: 302, headers: { Location: new URL(finalUrl).search } });
+      }
+      assert.equal(options.headers["if-none-match"], undefined);
+      return new Response("<rss><channel/></rss>");
+    },
+  );
+  assert.deepEqual(requests, [url, finalUrl]);
+  assert.equal(result.status, 200);
+  assert.equal(result.finalUrl, finalUrl);
+
+  for (const location of [
+    url,
+    finalUrl + "&token=hidden",
+    finalUrl.replace("site:te1.com.br", "site:example.org"),
+    finalUrl.replace("https:", "http:"),
+    finalUrl.replace("news.google.com", "127.0.0.1"),
+  ]) {
+    let attempts = 0;
+    const stopped = await fetchRssJob({ ...job, url, failureDetails: true }, signal, async () => {
+      attempts++;
+      return new Response(null, { status: 302, headers: { Location: location } });
+    });
+    assert.equal(attempts, 1);
+    assert.equal(stopped.failure.reason, "redirect");
+  }
+});
+
+test("Google RSS uses Chromium errors and redirect headers for the extension's own requests", async (t) => {
   let observed;
+  let observedHeaders;
   const origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
   const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
   Object.defineProperty(globalThis, "chrome", {
     configurable: true,
     value: {
       runtime: { getURL: () => origin + "/" },
-      webRequest: { onErrorOccurred: {
-        addListener(callback, filter) {
-          assert.deepEqual(filter.urls, ["https://news.google.com/rss/search*"]);
-          observed = callback;
+      webRequest: {
+        onErrorOccurred: {
+          addListener(callback, filter) {
+            assert.deepEqual(filter.urls, ["https://news.google.com/rss/search*"]);
+            observed = callback;
+          },
         },
-      } },
+        onHeadersReceived: {
+          addListener(callback, filter) {
+            assert.deepEqual(filter.urls, ["https://news.google.com/rss/search*"]);
+            observedHeaders = callback;
+          },
+        },
+      },
     },
   });
   t.after(() => {
@@ -148,4 +198,23 @@ test("RSS reports the native error only for the extension's own Google News requ
     timeoutMs: 18_000,
     networkCode: "net::ERR_CONNECTION_RESET",
   });
+
+  const finalUrl = googleJob.url.replace("hl=hi&gl=IN&ceid=IN%3Ahi", "hl=en-IN&gl=IN&ceid=IN%3Aen");
+  const redirected = await fetchInChrome(
+    { ...googleJob, reportFinalUrl: true },
+    new AbortController().signal,
+    async (url) => {
+      if (url.href === finalUrl) return new Response("<rss><channel/></rss>");
+      observedHeaders({
+        url: url.href,
+        initiator: origin,
+        tabId: -1,
+        statusCode: 302,
+        responseHeaders: [{ name: "Location", value: finalUrl }],
+      });
+      return { type: "opaqueredirect", status: 0, headers: new Headers(), body: null };
+    },
+  );
+  assert.equal(redirected.status, 200);
+  assert.equal(redirected.finalUrl, finalUrl);
 });
