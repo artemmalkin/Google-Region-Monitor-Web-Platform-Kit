@@ -1,4 +1,22 @@
-import { isGoogleNewsRssSearch, publicRssParameters } from "./rss-url.mjs";
+import {
+  googleNewsRssSearch,
+  isGoogleNewsRssSearch,
+  publicRssParameters,
+} from "./rss-url.mjs";
+
+const activeGoogleRss = new Map();
+const extensionOrigin = globalThis.chrome?.runtime?.getURL?.("")?.replace(/\/$/, "");
+globalThis.chrome?.webRequest?.onErrorOccurred?.addListener((details) => {
+  const active = activeGoogleRss.get(details.url);
+  if (
+    active &&
+    extensionOrigin &&
+    details.initiator === extensionOrigin &&
+    details.tabId === -1 &&
+    /^net::ERR_[A-Z0-9_]{1,60}$/.test(details.error)
+  )
+    active.networkCode = details.error;
+}, { urls: [googleNewsRssSearch + "*"] });
 
 function publicSource(address) {
   try {
@@ -34,9 +52,18 @@ export async function fetchRssJob(job, signal, request = fetch) {
   };
   const url = publicSource(job.url);
   if (!url || signal.aborted) return result;
+  const googleNews = isGoogleNewsRssSearch(url);
   const maxBytes = Math.min(768 * 1024, Math.max(1, Number(job.maxBytes) || 0));
-  const timeoutMs = Math.min(8000, Math.max(100, Number(job.timeoutMs) || 0));
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  const timeoutMs = Math.min(googleNews ? 18000 : 8000, Math.max(100, Number(job.timeoutMs) || 0));
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const deadline = AbortSignal.any([signal, timeout]);
+  const trace = googleNews && job.failureDetails ? {} : null;
+  if (trace) activeGoogleRss.set(url.href, trace);
+  function fail(reason, networkCode) {
+    if (job.failureDetails)
+      result.failure = { reason, timeoutMs, ...(networkCode && { networkCode }) };
+    return result;
+  }
   let reader;
   let received = 0;
   try {
@@ -45,7 +72,7 @@ export async function fetchRssJob(job, signal, request = fetch) {
       credentials: "omit",
       referrerPolicy: "no-referrer",
       cache: "no-store",
-      redirect: "error",
+      redirect: googleNews ? "manual" : "error",
       targetAddressSpace: "public",
       signal: deadline,
       headers: {
@@ -56,7 +83,7 @@ export async function fetchRssJob(job, signal, request = fetch) {
     };
     let response = await request(url, options);
     if (
-      isGoogleNewsRssSearch(url) &&
+      googleNews &&
       response.status === 503 &&
       !response.headers.get("retry-after")
     ) {
@@ -65,6 +92,12 @@ export async function fetchRssJob(job, signal, request = fetch) {
       if (!deadline.aborted)
         response = await request(url, options).catch(() => response);
     }
+    if (
+      googleNews &&
+      (response.type === "opaqueredirect" ||
+        (response.status >= 300 && response.status < 400 && response.status !== 304))
+    )
+      return fail("redirect");
     const h = (name, limit) => response.headers.get(name)?.slice(0, limit) || null;
     for (const [name, value] of response.headers) result.headerBytes += name.length + value.length + 4;
     result.headerBytes = Math.min(result.headerBytes + 34, 65536);
@@ -80,7 +113,7 @@ export async function fetchRssJob(job, signal, request = fetch) {
         const part = await reader.read();
         if (part.done) break;
         received += part.value.byteLength;
-        if (received > maxBytes) return result;
+        if (received > maxBytes) return fail("too_large");
         for (let offset = 0; offset < part.value.length; offset += 16384)
           blocks.push(String.fromCharCode(...part.value.subarray(offset, offset + 16384)));
       }
@@ -93,8 +126,14 @@ export async function fetchRssJob(job, signal, request = fetch) {
       : received;
     result.status = response.status;
   } catch {
-    // Network failures and rejected redirects give the server a chance to use its proxy.
+    if (timeout.aborted) return fail("timeout");
+    // Chromium can report the network code just after the rejected fetch.
+    if (trace && !trace.networkCode)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    return fail("network", trace?.networkCode);
   } finally {
+    if (trace && activeGoogleRss.get(url.href) === trace)
+      activeGoogleRss.delete(url.href);
     if (result.status === null) result.responseBytes = Math.min(received, 16 * 1024 * 1024);
     await reader?.cancel().catch(() => undefined);
   }

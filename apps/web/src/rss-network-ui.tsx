@@ -274,6 +274,11 @@ type FeedProbeResult = {
   items: number | null;
   titles: string[];
   error: string | null;
+  browserFailure?: {
+    reason: "timeout" | "network" | "redirect" | "too_large";
+    timeoutMs: number;
+    networkCode?: string;
+  };
 };
 
 const feedTestErrors: Record<string, string> = {
@@ -285,7 +290,7 @@ const feedTestErrors: Record<string, string> = {
   RSS_BROWSER_OFFLINE:
     "Сейчас нет подключённых расширений с разрешением на RSS.",
   RSS_BROWSER_UPDATE_REQUIRED:
-    "Для проверки Google News RSS подключите расширение версии 0.5.7 или новее.",
+    "Для проверки Google News RSS подключите расширение версии 0.5.8 или новее.",
   RSS_BROWSER_UNSUPPORTED_URL:
     "Нужен публичный HTTPS-адрес. Поддерживаются параметры RSS WordPress и поиска Google Новостей.",
   RSS_BROWSER_DNS: "Не удалось подтвердить, что адрес источника публичный.",
@@ -296,6 +301,21 @@ const feedTestErrors: Record<string, string> = {
   INVALID_FEED:
     "Источник ответил, но в ответе нет распознаваемой ленты RSS, Atom или JSON Feed.",
 };
+
+function feedProbeError(result: FeedProbeResult) {
+  const failure = result.browserFailure;
+  if (failure?.reason === "timeout")
+    return `Chrome не получил ленту за ${(failure.timeoutMs / 1000).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} с.`;
+  if (failure?.reason === "network")
+    return failure.networkCode
+      ? `Chrome сообщил о сетевой ошибке ${failure.networkCode}.`
+      : "Chrome прервал запрос к источнику из-за сетевой ошибки.";
+  if (failure?.reason === "redirect")
+    return "Google Новости перенаправили запрос. Через расширение используйте конечный адрес ленты.";
+  if (failure?.reason === "too_large")
+    return "Лента превысила лимит размера ответа для расширения.";
+  return feedTestErrors[result.error ?? ""] ?? feedTestErrors.RSS_PROBE_FAILED;
+}
 
 function FeedProbeForm() {
   const snapshot = useSnapshot<Proxy>("admin/rss/proxy", 15_000);
@@ -417,12 +437,7 @@ function FeedProbeForm() {
                   : "HTTP " + result.status}{" "}
                 · {result.durationMs} мс
               </span>
-              {result.error && (
-                <span>
-                  {feedTestErrors[result.error] ??
-                    feedTestErrors.RSS_PROBE_FAILED}
-                </span>
-              )}
+              {result.error && <span>{feedProbeError(result)}</span>}
               {result.items !== null && (
                 <span>Лента прочитана · записей {result.items}</span>
               )}

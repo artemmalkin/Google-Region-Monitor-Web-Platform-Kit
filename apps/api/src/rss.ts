@@ -303,7 +303,6 @@ export class RssController {
     await this.access(request);
     const { url, route, port } = input(feedProbeInput, value);
     const db = this.runtime.database;
-    const signal = AbortSignal.timeout(15_000);
     const routes: ("direct" | "extension" | "proxy")[] =
       route === "all"
         ? ["direct", "extension", "proxy"]
@@ -343,7 +342,11 @@ export class RssController {
         return {
           route: kind,
           port: kind === "proxy" && proxy?.host ? (chosen ?? null) : null,
-          ...(await probeRssUrl(url, transport, signal)),
+          ...(await probeRssUrl(
+            url,
+            transport,
+            AbortSignal.timeout(kind === "extension" ? 30_000 : 15_000),
+          )),
         };
       }),
     );

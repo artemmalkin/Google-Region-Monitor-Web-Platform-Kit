@@ -4221,7 +4221,7 @@ export async function testCollector(
           assert.equal(parsed.error, null);
 
           const googleUrl =
-            "https://news.google.com/rss/search?q=site:te1.com.br+when:30d&hl=pt-BR&gl=BR&ceid=BR:pt-419";
+            "https://news.google.com/rss/search?q=site%3Abdnews24.com&hl=en-US&gl=US&ceid=US%3Aen";
           const beforeUpdate = await probe(googleUrl);
           assert.equal(
             (await beforeUpdate.json())[0].error,
@@ -4229,20 +4229,28 @@ export async function testCollector(
           );
           const googleBrowser = randomUUID();
           await pulse(googleBrowser, undefined, requiredReportExtensionVersion);
-          const googleProbe = probe(googleUrl);
-          let googleJob;
-          for (let attempt = 0; attempt < 12 && !googleJob; attempt++) {
-            assert.equal((await pulse(clientId)).job, undefined);
-            googleJob = (
-              await pulse(
+          async function claimGoogleProbe() {
+            for (let attempt = 0; attempt < 12; attempt++) {
+              assert.equal((await pulse(clientId)).job, undefined);
+              const { job } = await pulse(
                 googleBrowser,
                 undefined,
                 requiredReportExtensionVersion,
-              )
-            ).job;
-            if (!googleJob) await delay(100);
+              );
+              if (job) return job;
+              await delay(100);
+            }
+            assert.fail("RSS test was not assigned to the updated browser");
           }
-          assert.equal(googleJob?.url, googleUrl);
+          const googleProbe = probe(googleUrl);
+          await delay(2600);
+          const googleJob = await claimGoogleProbe();
+          assert.equal(googleJob.url, googleUrl);
+          assert.equal(googleJob.failureDetails, true);
+          assert.ok(
+            googleJob.timeoutMs >= 16_000 && googleJob.timeoutMs <= 18_000,
+          );
+          await delay(12_800);
           await pulse(
             googleBrowser,
             {
@@ -4257,6 +4265,30 @@ export async function testCollector(
           assert.equal(googleResult.status, 200);
           assert.equal(googleResult.error, null);
           assert.equal(googleResult.items, 1);
+
+          const failedGoogleProbe = probe(googleUrl);
+          const failedJob = await claimGoogleProbe();
+          const failure = {
+            reason: "network",
+            timeoutMs: failedJob.timeoutMs,
+            networkCode: "net::ERR_CONNECTION_RESET",
+          };
+          await pulse(
+            googleBrowser,
+            {
+              ...result,
+              jobId: failedJob.id,
+              leaseId: failedJob.leaseId,
+              status: null,
+              body: "",
+              failure,
+            },
+            requiredReportExtensionVersion,
+          );
+          const [failedProbe] = await (await failedGoogleProbe).json();
+          assert.equal(failedProbe.status, null);
+          assert.equal(failedProbe.error, "RSS_BROWSER_REQUEST_FAILED");
+          assert.deepEqual(failedProbe.browserFailure, failure);
 
           const afterProbe = await (
             await request("admin/rss/traffic", "GET", cookie)

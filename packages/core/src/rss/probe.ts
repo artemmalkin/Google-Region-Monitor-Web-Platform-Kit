@@ -33,6 +33,9 @@ export async function probeRssUrl(
       finalUrl: null,
       items: null,
       titles: [],
+      ...(error instanceof RssBrowserFailure && error.browserFailure
+        ? { browserFailure: error.browserFailure }
+        : {}),
       error:
         error instanceof RssProxyFailure || error instanceof RssBrowserFailure
           ? error.code

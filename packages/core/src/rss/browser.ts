@@ -40,7 +40,9 @@ export type RssBrowserSource = Pick<
 const scopes = ["companion.connect", "daily_links.view"];
 const recentlySeenMs = 45_000;
 const graceMs = 30_000;
-const googleNewsMinBrowserPatch = 7;
+const googleNewsMinBrowserPatch = 8;
+const googleNewsWaitMs = 25_000;
+const googleNewsFetchMaxMs = 18_000;
 
 export function browserRssVersion(version?: string, minPatch = 5) {
   const [major = 0, minor = 0, patch = 0] = (version ?? "")
@@ -146,10 +148,20 @@ export class RssBrowserFailure extends Error {
       | "RSS_BROWSER_DNS"
       | "RSS_BROWSER_TIMEOUT"
       | "RSS_BROWSER_REQUEST_FAILED",
+    readonly browserFailure?: z.infer<typeof rssBrowserFailureDetails>,
   ) {
     super(code);
   }
 }
+
+const rssBrowserFailureDetails = z.strictObject({
+  reason: z.enum(["timeout", "network", "redirect", "too_large"]),
+  timeoutMs: z.int().min(100).max(googleNewsFetchMaxMs),
+  networkCode: z
+    .string()
+    .regex(/^net::ERR_[A-Z0-9_]{1,60}$/)
+    .optional(),
+});
 
 export const rssBrowserResult = z.strictObject({
   jobId: z.uuid(),
@@ -177,6 +189,7 @@ export const rssBrowserResult = z.strictObject({
     .int()
     .min(0)
     .max(64 * 1024),
+  failure: rssBrowserFailureDetails.optional(),
 });
 
 type BrowserResult = z.infer<typeof rssBrowserResult>;
@@ -253,7 +266,7 @@ async function requestBrowserRss(
     resolvePublic = publicAddresses,
     manualCheck = false,
   } = options;
-  const waitMs = settings.waitSeconds * 1000;
+  const waitMs = googleNews ? googleNewsWaitMs : settings.waitSeconds * 1000;
   const expiresAt = new Date(Date.now() + waitMs);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitMs)]);
   try {
@@ -293,7 +306,10 @@ async function requestBrowserRss(
           ? resultResponse(url.href, result.data)
           : null;
         if (response) return response;
-        throw new RssBrowserFailure("RSS_BROWSER_REQUEST_FAILED");
+        throw new RssBrowserFailure(
+          "RSS_BROWSER_REQUEST_FAILED",
+          result.success ? result.data.failure : undefined,
+        );
       }
       if (row.expiresAt <= new Date()) break;
     }
@@ -471,25 +487,31 @@ export async function exchangeRssBrowser(
       WITH due AS (
         SELECT id FROM "RssBrowserJob" WHERE "leaseId" IS NULL AND "expiresAt" > now() + interval '2 seconds'
           AND (${browserRssVersion(client.version, googleNewsMinBrowserPatch)} OR url NOT LIKE ${googleNewsRssSearch + "?%"})
-        ORDER BY "expiresAt", id LIMIT 1 FOR UPDATE SKIP LOCKED
+        ORDER BY "manualCheck" DESC, "expiresAt", id LIMIT 1 FOR UPDATE SKIP LOCKED
       )
       UPDATE "RssBrowserJob" j SET "leaseId" = ${leaseId}::uuid, "tokenId" = ${client.tokenId}::uuid,
         "userId" = ${client.userId}::uuid, "clientId" = ${client.clientId}, "assignedAt" = now()
       FROM due WHERE j.id = due.id
       RETURNING j.id, j.url, j."maxBytes", j.etag, j."lastModified", j."expiresAt"
     `;
-    return job
-      ? {
-          ...enabled,
-          job: {
-            ...job,
-            leaseId,
-            timeoutMs: Math.max(
-              600,
-              Math.min(8000, +job.expiresAt - Date.now() - 1200),
-            ),
-          },
-        }
-      : enabled;
+    if (!job) return enabled;
+    const googleNews = job.url.startsWith(googleNewsRssSearch + "?");
+    const maxFetchMs = googleNews ? googleNewsFetchMaxMs : 8000;
+    const returnMs = googleNews ? 2200 : 1200;
+    return {
+      ...enabled,
+      job: {
+        ...job,
+        leaseId,
+        failureDetails: browserRssVersion(
+          client.version,
+          googleNewsMinBrowserPatch,
+        ),
+        timeoutMs: Math.max(
+          600,
+          Math.min(maxFetchMs, +job.expiresAt - Date.now() - returnMs),
+        ),
+      },
+    };
   });
 }

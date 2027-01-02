@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fetchRssJob } from "../rss.js";
 
 const job = {
@@ -82,4 +83,69 @@ test("Google News accepts numeric locales and retries one transient 503", async 
   assert.equal(attempts, 1);
   assert.equal(busy.status, 503);
   assert.equal(busy.retryAfter, "120");
+});
+
+test("Google News distinguishes a download timeout from a redirect", async () => {
+  const slowJob = {
+    ...job,
+    url: "https://news.google.com/rss/search?q=site%3Abdnews24.com&hl=en-US&gl=US&ceid=US%3Aen",
+    timeoutMs: 100,
+    failureDetails: true,
+  };
+  const signal = new AbortController().signal;
+  const timeout = await fetchRssJob(slowJob, signal, async (_url, options) => {
+    await delay(500, undefined, { signal: options.signal });
+    assert.fail("The download should have been canceled");
+  });
+  assert.equal(timeout.status, null);
+  assert.deepEqual(timeout.failure, { reason: "timeout", timeoutMs: 100 });
+
+  const redirected = await fetchRssJob(slowJob, signal, async (_url, options) => {
+    assert.equal(options.redirect, "manual");
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "https://example.org/" },
+    });
+  });
+  assert.equal(redirected.status, null);
+  assert.deepEqual(redirected.failure, { reason: "redirect", timeoutMs: 100 });
+});
+
+test("RSS reports the native error only for the extension's own Google News request", async (t) => {
+  let observed;
+  const origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+  const original = Object.getOwnPropertyDescriptor(globalThis, "chrome");
+  Object.defineProperty(globalThis, "chrome", {
+    configurable: true,
+    value: {
+      runtime: { getURL: () => origin + "/" },
+      webRequest: { onErrorOccurred: {
+        addListener(callback, filter) {
+          assert.deepEqual(filter.urls, ["https://news.google.com/rss/search*"]);
+          observed = callback;
+        },
+      } },
+    },
+  });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "chrome", original);
+    else delete globalThis.chrome;
+  });
+  const { fetchRssJob: fetchInChrome } = await import("../rss.js?observe-network");
+  const googleJob = {
+    ...job,
+    url: "https://news.google.com/rss/search?q=site%3Aepw.in+when%3A1d&hl=hi&gl=IN&ceid=IN%3Ahi",
+    timeoutMs: 18_000,
+    failureDetails: true,
+  };
+  const result = await fetchInChrome(googleJob, new AbortController().signal, async (url) => {
+    observed({ url: url.href, initiator: origin, tabId: -1, error: "net::ERR_CONNECTION_RESET" });
+    observed({ url: url.href, initiator: "https://example.org", tabId: 1, error: "net::ERR_ABORTED" });
+    throw new TypeError("Failed to fetch");
+  });
+  assert.deepEqual(result.failure, {
+    reason: "network",
+    timeoutMs: 18_000,
+    networkCode: "net::ERR_CONNECTION_RESET",
+  });
 });

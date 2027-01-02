@@ -20,7 +20,7 @@ export async function aggregatedFeed(
 ) {
   const google = await request(
     googleNewsFeedUrl(domain, country, period),
-    AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
+    AbortSignal.any([signal, AbortSignal.timeout(50_000)]),
   ).catch(() => null);
   if (google?.status === 200 && isGoogleNewsRssSearch(new URL(google.url))) {
     const news = parseFeed(google.body, google.url, domain)?.items;
