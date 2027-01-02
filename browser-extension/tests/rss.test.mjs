@@ -59,3 +59,27 @@ test("RSS extension accepts the public Google News search parameters", async () 
     assert.equal(result.status, null);
   }
 });
+
+test("Google News accepts numeric locales and retries one transient 503", async () => {
+  const url = "https://news.google.com/rss/search?q=site:te1.com.br+when:30d&hl=pt-BR&gl=BR&ceid=BR:pt-419";
+  const signal = new AbortController().signal;
+  let attempts = 0;
+  const result = await fetchRssJob({ ...job, url }, signal, async (address) => {
+    assert.equal(address.href, url);
+    attempts++;
+    return attempts === 1
+      ? new Response("", { status: 503 })
+      : new Response("<rss><channel/></rss>");
+  });
+  assert.equal(attempts, 2);
+  assert.equal(result.status, 200);
+
+  attempts = 0;
+  const busy = await fetchRssJob({ ...job, url }, signal, async () => {
+    attempts++;
+    return new Response("", { status: 503, headers: { "Retry-After": "120" } });
+  });
+  assert.equal(attempts, 1);
+  assert.equal(busy.status, 503);
+  assert.equal(busy.retryAfter, "120");
+});

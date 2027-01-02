@@ -19,7 +19,12 @@ export async function probeRssUrl(
       items: feed?.items.length ?? null,
       titles:
         feed?.items.slice(0, 3).map(({ title }) => title.slice(0, 240)) ?? [],
-      error: ok && !feed ? "INVALID_FEED" : null,
+      error:
+        response.status === 503
+          ? "RSS_SOURCE_UNAVAILABLE"
+          : ok && !feed
+            ? "INVALID_FEED"
+            : null,
     };
   } catch (error) {
     return {

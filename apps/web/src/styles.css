@@ -82,8 +82,8 @@ button:disabled {
   align-content: space-between;
   overflow: hidden;
   position: relative;
-  min-height: 23rem;
-  padding: clamp(1.5rem, 5vw, 4.5rem);
+  min-height: 0;
+  padding: clamp(1rem, 5vmin, 4.5rem);
   background:
     radial-gradient(ellipse at 32% 30%, #194175, transparent 70%),
     radial-gradient(ellipse at 95% 100%, #183460, transparent 85%), var(--navy);
@@ -97,7 +97,7 @@ button:disabled {
 }
 .globe {
   position: relative;
-  width: min(27rem, 33vw);
+  width: min(27rem, 33vw, 44dvh);
   aspect-ratio: 1;
   place-self: center;
   border: 1px solid #779bc5;
@@ -107,7 +107,7 @@ button:disabled {
     0 0 75px #6aa6ed35,
     inset 0 0 40px #77a7e124;
   transform: rotate(-16deg);
-  margin: 1.75rem 0;
+  margin: clamp(0.5rem, 3dvh, 1.75rem) 0;
 }
 .globe::before,
 .globe::after,
@@ -156,7 +156,7 @@ button:disabled {
   display: grid;
   align-items: center;
   justify-items: center;
-  padding: 2rem;
+  padding: clamp(1rem, 4vmin, 2rem);
   background: var(--surface);
 }
 .login-form {
@@ -351,8 +351,7 @@ button.profile-button:hover:not(:disabled),
     max-width: 100%;
   }
   .login-content {
-    padding: 2.2rem 1.35rem;
-    align-items: start;
+    padding: clamp(1rem, 4dvh, 2.2rem) 1.35rem;
   }
   .catalog-grid {
     grid-template-columns: 1fr;
@@ -363,6 +362,31 @@ button.profile-button:hover:not(:disabled),
   }
   .bar > div:last-child > span {
     display: none;
+  }
+}
+
+@media (max-height: 540px) {
+  .login-art {
+    gap: 0;
+    padding-block: 0.65rem;
+  }
+  .art-caption {
+    display: none;
+  }
+  .login-content {
+    padding-block: 0.75rem;
+  }
+  .login-form h1 {
+    font-size: 2rem;
+    margin-bottom: 0.4rem;
+  }
+  .login-form p {
+    margin-bottom: 0.75rem;
+  }
+  .login-form input {
+    min-height: 2.65rem;
+    margin: 0.2rem 0 0.55rem;
+    padding-block: 0.5rem;
   }
 }
 

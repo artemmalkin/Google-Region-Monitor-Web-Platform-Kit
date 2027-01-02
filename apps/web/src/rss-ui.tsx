@@ -1,4 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
+import {
+  googleNewsPeriods,
+  type GoogleNewsPeriod,
+} from "../../../packages/core/src/rss/google-news-period";
 import { api, messageFor, write } from "./api";
 import { Pagination, type Page } from "./pagination";
 import { CountryChoices, countryName } from "./profile-choices";
@@ -20,6 +24,16 @@ import {
 } from "./rss-network-ui";
 
 const path = "admin/rss";
+const googleNewsPeriodLabels: Record<GoogleNewsPeriod, string> = {
+  latest: "Последние доступные",
+  "1h": "За последний час",
+  "6h": "За последние 6 часов",
+  "12h": "За последние 12 часов",
+  "1d": "За последние сутки",
+  "3d": "За последние 3 дня",
+  "7d": "За последние 7 дней",
+  "30d": "За последние 30 дней",
+};
 const zones = [
   ...new Set([
     "UTC",
@@ -34,6 +48,7 @@ type Settings = {
   retentionDays: number;
   timezone: string;
   aggregatorFallback: boolean;
+  googleNewsPeriod: GoogleNewsPeriod;
   gdeltEnabled: boolean;
 };
 type Country = {
@@ -403,6 +418,7 @@ export function RssPanel() {
       await write(path, "PUT", {
         enabled: fields.has("enabled"),
         aggregatorFallback: fields.has("aggregatorFallback"),
+        googleNewsPeriod: fields.get("googleNewsPeriod"),
         gdeltEnabled: fields.has("gdeltEnabled"),
         intervalMins: Number(fields.get("intervalMins")),
         retentionDays: Number(fields.get("retentionDays")),
@@ -480,6 +496,19 @@ export function RssPanel() {
                     max={365}
                     required
                   />
+                </label>
+                <label>
+                  Период поиска в Google Новостях
+                  <select
+                    name="googleNewsPeriod"
+                    defaultValue={settings.googleNewsPeriod}
+                  >
+                    {googleNewsPeriods.map((period) => (
+                      <option key={period} value={period}>
+                        {googleNewsPeriodLabels[period]}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <label>
                   Часовой пояс RSS

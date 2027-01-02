@@ -13,13 +13,13 @@ function belongsTo(address: unknown, domain: string) {
 export async function aggregatedFeed(
   domain: string,
   country: string,
-  days: number,
+  period: string,
   unavailable: string[],
   request: FeedRequest,
   signal: AbortSignal,
 ) {
   const google = await request(
-    googleNewsFeedUrl(domain, country, days),
+    googleNewsFeedUrl(domain, country, period),
     AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
   ).catch(() => null);
   if (google?.status === 200 && isGoogleNewsRssSearch(new URL(google.url))) {

@@ -1,4 +1,5 @@
 import { probeRssUrl } from "../packages/core/src/rss/probe";
+import { googleNewsFeedUrl } from "../packages/core/src/rss/google-news";
 import { gzipSync } from "node:zlib";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -23,6 +24,20 @@ import {
   rssRetentionStart,
   rssSearchWindow,
 } from "../packages/core/src/rss/settings";
+
+test("Google News uses its canonical Brazilian edition and a configurable search window", () => {
+  const search = (region: string, period: string) =>
+    new URL(googleNewsFeedUrl("te1.com.br", region, period)).searchParams;
+  assert.deepEqual(Object.fromEntries(search("BR", "1d")), {
+    q: "site:te1.com.br when:1d",
+    hl: "pt-BR",
+    gl: "BR",
+    ceid: "BR:pt-419",
+  });
+  assert.equal(search("PT", "1h").get("ceid"), "PT:pt-150");
+  assert.equal(search("BR", "1h").get("q"), "site:te1.com.br when:1h");
+  assert.equal(search("BR", "latest").get("q"), "site:te1.com.br");
+});
 
 test("RSS discovery resolves declared links and validates RSS, Atom and JSON Feed", () => {
   const base = "https://editorial.example.org/news/";
@@ -482,6 +497,7 @@ test("manual RSS probe distinguishes a parsed feed, an HTML page and an HTTP err
     .intercept({ path: "/html" })
     .reply(200, "<html><title>A website</title></html>");
   origin.intercept({ path: "/busy" }).reply(429, "");
+  origin.intercept({ path: "/unavailable" }).reply(503, "");
   const read = feedTransport({ dispatcher: agent });
   const signal = new AbortController().signal;
   try {
@@ -495,6 +511,9 @@ test("manual RSS probe distinguishes a parsed feed, an HTML page and an HTTP err
     const busy = await probeRssUrl(base + "/busy", read, signal);
     assert.equal(busy.status, 429);
     assert.equal(busy.items, null);
+    const unavailable = await probeRssUrl(base + "/unavailable", read, signal);
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.error, "RSS_SOURCE_UNAVAILABLE");
     agent.assertNoPendingInterceptors();
   } finally {
     await agent.close();

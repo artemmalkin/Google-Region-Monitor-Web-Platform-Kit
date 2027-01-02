@@ -788,6 +788,7 @@ model RssSettings {
   retentionDays Int     @default(3)
   timezone      String  @default("UTC")
   aggregatorFallback Boolean @default(true)
+  googleNewsPeriod    String  @default("1d")
   gdeltEnabled       Boolean @default(false)
 }
 

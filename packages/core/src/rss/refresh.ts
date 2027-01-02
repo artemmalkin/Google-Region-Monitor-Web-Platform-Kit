@@ -172,7 +172,7 @@ async function collectDomainFeeds(
   request: FeedRequest,
   signal: AbortSignal,
   fallback: boolean,
-  retentionDays: number,
+  googleNewsPeriod: string,
 ) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
   const configured = [source.url, ...source.additionalUrls];
@@ -223,7 +223,7 @@ async function collectDomainFeeds(
       ? await aggregatedFeed(
           source.domain,
           source.country,
-          retentionDays,
+          googleNewsPeriod,
           failedUrls,
           request,
           signal,
@@ -415,7 +415,7 @@ export async function refreshRss(
             transport?.request(source) ?? request,
             signal,
             settings.aggregatorFallback,
-            settings.retentionDays,
+            settings.googleNewsPeriod,
           );
           if (signal.aborted) return;
           const phase = await db.rssFeed.updateMany({

@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { publicLink } from "../collection/links";
+import {
+  defaultGoogleNewsPeriod,
+  googleNewsPeriods,
+} from "./google-news-period";
 
 export const rssKeywordsInput = z
   .array(z.string().trim().min(1).max(2048))
@@ -12,6 +16,7 @@ export const defaultRssSettings = {
   retentionDays: 3,
   timezone: "UTC",
   aggregatorFallback: true,
+  googleNewsPeriod: defaultGoogleNewsPeriod,
   gdeltEnabled: false,
 };
 const rssScanInterval = z.int().min(5).max(10080);
@@ -21,6 +26,7 @@ export const rssSettingsInput = z.strictObject({
   intervalMins: rssScanInterval,
   retentionDays: z.int().min(1).max(365),
   aggregatorFallback: z.boolean().optional(),
+  googleNewsPeriod: z.enum(googleNewsPeriods).optional(),
   gdeltEnabled: z.boolean().optional(),
   timezone: z
     .string()

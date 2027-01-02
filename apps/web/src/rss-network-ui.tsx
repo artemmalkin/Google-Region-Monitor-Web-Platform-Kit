@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { write } from "./api";
+import { ApiError, messageFor, write } from "./api";
 import { ErrorNotice, useAction } from "./security-ui";
 import { useSnapshot } from "./system-panels";
 
@@ -285,13 +285,14 @@ const feedTestErrors: Record<string, string> = {
   RSS_BROWSER_OFFLINE:
     "Сейчас нет подключённых расширений с разрешением на RSS.",
   RSS_BROWSER_UPDATE_REQUIRED:
-    "Для проверки Google News RSS подключите расширение версии 0.5.6 или новее.",
+    "Для проверки Google News RSS подключите расширение версии 0.5.7 или новее.",
   RSS_BROWSER_UNSUPPORTED_URL:
     "Нужен публичный HTTPS-адрес. Поддерживаются параметры RSS WordPress и поиска Google Новостей.",
   RSS_BROWSER_DNS: "Не удалось подтвердить, что адрес источника публичный.",
   RSS_BROWSER_TIMEOUT: "Расширение не вернуло результат вовремя.",
   RSS_BROWSER_REQUEST_FAILED: "Расширение не смогло прочитать ответ источника.",
   RSS_PROBE_FAILED: "Не удалось получить ответ от источника.",
+  RSS_SOURCE_UNAVAILABLE: "Источник RSS временно недоступен и вернул HTTP 503.",
   INVALID_FEED:
     "Источник ответил, но в ответе нет распознаваемой ленты RSS, Atom или JSON Feed.",
 };
@@ -312,15 +313,21 @@ function FeedProbeForm() {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     setResults(undefined);
-    void action.run(async () => {
-      setResults(
-        await write<FeedProbeResult[]>("admin/rss/feeds/test", "POST", {
-          url: fields.get("url"),
-          route,
-          ...(pool && useProxy && { port: Number(fields.get("port")) }),
-        }),
-      );
-    });
+    void action.run(
+      async () => {
+        setResults(
+          await write<FeedProbeResult[]>("admin/rss/feeds/test", "POST", {
+            url: fields.get("url"),
+            route,
+            ...(pool && useProxy && { port: Number(fields.get("port")) }),
+          }),
+        );
+      },
+      (error) =>
+        error instanceof ApiError && error.status === 503
+          ? "Сервер Google Region Monitor временно не может выполнить проверку RSS."
+          : messageFor(error),
+    );
   }
   return (
     <div className="stack compact">

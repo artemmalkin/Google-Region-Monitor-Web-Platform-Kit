@@ -40,7 +40,7 @@ export type RssBrowserSource = Pick<
 const scopes = ["companion.connect", "daily_links.view"];
 const recentlySeenMs = 45_000;
 const graceMs = 30_000;
-const googleNewsMinBrowserPatch = 6;
+const googleNewsMinBrowserPatch = 7;
 
 export function browserRssVersion(version?: string, minPatch = 5) {
   const [major = 0, minor = 0, patch = 0] = (version ?? "")

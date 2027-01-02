@@ -4221,7 +4221,7 @@ export async function testCollector(
           assert.equal(parsed.error, null);
 
           const googleUrl =
-            "https://news.google.com/rss/search?q=site:163.com+when:7d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans";
+            "https://news.google.com/rss/search?q=site:te1.com.br+when:30d&hl=pt-BR&gl=BR&ceid=BR:pt-419";
           const beforeUpdate = await probe(googleUrl);
           assert.equal(
             (await beforeUpdate.json())[0].error,
@@ -4421,10 +4421,17 @@ export async function testCollector(
       const previous = await db.rssSettings.findUniqueOrThrow({
         where: { id: "rss" },
       });
-      await db.rssSettings.update({
-        where: { id: "rss" },
-        data: { enabled: true, aggregatorFallback: true, retentionDays: 3 },
+      assert.equal(previous.googleNewsPeriod, "1d");
+      const savedSettings = await request("admin/rss", "PUT", cookie, {
+        enabled: true,
+        aggregatorFallback: true,
+        retentionDays: 3,
+        intervalMins: previous.intervalMins,
+        timezone: previous.timezone,
+        googleNewsPeriod: "6h",
       });
+      assert.equal(savedSettings.status, 200);
+      assert.equal((await savedSettings.json()).googleNewsPeriod, "6h");
       await db.mediaDomain.create({
         data: {
           domain,
@@ -4467,10 +4474,10 @@ export async function testCollector(
         const google = requested[googleIndex];
         assert.equal(
           google.searchParams.get("q"),
-          "site:" + domain + " when:3d",
+          "site:" + domain + " when:6h",
         );
-        assert.equal(google.searchParams.get("hl"), "es-BO");
-        assert.equal(google.searchParams.get("ceid"), "BO:es");
+        assert.equal(google.searchParams.get("hl"), "es-419");
+        assert.equal(google.searchParams.get("ceid"), "US:es-419");
         assert.ok(!requested.some(({ hostname }) => hostname === "feedly.com"));
 
         const saved = await db.rssFeed.findUniqueOrThrow({ where: { domain } });
@@ -4516,6 +4523,7 @@ export async function testCollector(
           data: {
             enabled: previous.enabled,
             retentionDays: previous.retentionDays,
+            googleNewsPeriod: previous.googleNewsPeriod,
             aggregatorFallback: previous.aggregatorFallback,
           },
         });

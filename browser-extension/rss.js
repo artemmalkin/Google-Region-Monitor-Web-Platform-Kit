@@ -1,4 +1,4 @@
-import { publicRssParameters } from "./rss-url.mjs";
+import { isGoogleNewsRssSearch, publicRssParameters } from "./rss-url.mjs";
 
 function publicSource(address) {
   try {
@@ -40,7 +40,7 @@ export async function fetchRssJob(job, signal, request = fetch) {
   let reader;
   let received = 0;
   try {
-    const response = await request(url, {
+    const options = {
       method: "GET",
       credentials: "omit",
       referrerPolicy: "no-referrer",
@@ -53,7 +53,18 @@ export async function fetchRssJob(job, signal, request = fetch) {
         ...(job.etag && { "if-none-match": job.etag }),
         ...(job.lastModified && { "if-modified-since": job.lastModified }),
       },
-    });
+    };
+    let response = await request(url, options);
+    if (
+      isGoogleNewsRssSearch(url) &&
+      response.status === 503 &&
+      !response.headers.get("retry-after")
+    ) {
+      await response.body?.cancel().catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (!deadline.aborted)
+        response = await request(url, options).catch(() => response);
+    }
     const h = (name, limit) => response.headers.get(name)?.slice(0, limit) || null;
     for (const [name, value] of response.headers) result.headerBytes += name.length + value.length + 4;
     result.headerBytes = Math.min(result.headerBytes + 34, 65536);
