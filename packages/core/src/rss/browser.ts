@@ -4,9 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Prisma, type PrismaClient, type RssFeed } from "@prisma/client";
 import { z } from "zod";
 import {
-  googleNewsRedirect,
-  googleNewsRssSearch,
-  isGoogleNewsRssSearch,
+  isGoogleNewsUrl,
   publicRssParameters,
 } from "../../../../browser-extension/rss-url.mjs";
 import { publicLink } from "../collection/links";
@@ -41,9 +39,7 @@ export type RssBrowserSource = Pick<
 const scopes = ["companion.connect", "daily_links.view"];
 const recentlySeenMs = 45_000;
 const graceMs = 30_000;
-const googleNewsMinBrowserPatch = 9;
-const googleNewsWaitMs = 25_000;
-const googleNewsFetchMaxMs = 18_000;
+const googleNewsJobPattern = "^https://news[.]google[.]com[.]?/";
 
 export function browserRssVersion(version?: string, minPatch = 5) {
   const [major = 0, minor = 0, patch = 0] = (version ?? "")
@@ -116,6 +112,7 @@ function publicBrowserFeedUrl(input: string) {
     !url ||
     url.protocol !== "https:" ||
     isIP(url.hostname.replace(/^\[|\]$/g, "")) ||
+    isGoogleNewsUrl(url) ||
     !publicRssParameters(url)
   )
     return null;
@@ -130,9 +127,6 @@ export function browserFeedUrl(input: string, source: RssBrowserSource) {
   const registered =
     host === source.domain ||
     host.endsWith("." + source.domain) ||
-    (isGoogleNewsRssSearch(url) &&
-      url.searchParams.get("q")?.split(" ", 1)[0] ===
-        "site:" + source.domain) ||
     [source.url, ...source.additionalUrls].some(
       (value) => value && publicBrowserFeedUrl(value)?.href === url.href,
     );
@@ -144,7 +138,6 @@ export class RssBrowserFailure extends Error {
     readonly code:
       | "RSS_BROWSER_DISABLED"
       | "RSS_BROWSER_OFFLINE"
-      | "RSS_BROWSER_UPDATE_REQUIRED"
       | "RSS_BROWSER_UNSUPPORTED_URL"
       | "RSS_BROWSER_DNS"
       | "RSS_BROWSER_TIMEOUT"
@@ -157,7 +150,8 @@ export class RssBrowserFailure extends Error {
 
 const rssBrowserFailureDetails = z.strictObject({
   reason: z.enum(["timeout", "network", "redirect", "too_large"]),
-  timeoutMs: z.int().min(100).max(googleNewsFetchMaxMs),
+  // Accept diagnostics from jobs assigned before Google News moved to proxy.
+  timeoutMs: z.int().min(100).max(18_000),
   networkCode: z
     .string()
     .regex(/^net::ERR_[A-Z0-9_]{1,60}$/)
@@ -197,9 +191,6 @@ export const rssBrowserResult = z.strictObject({
 type BrowserResult = z.infer<typeof rssBrowserResult>;
 function resultResponse(url: string, result: BrowserResult) {
   if (result.status === null) return null;
-  const destination = result.finalUrl
-    ? googleNewsRedirect(new URL(url), result.finalUrl)
-    : null;
   const raw = Buffer.from(result.body, "base64");
   const charset =
     result.contentType?.match(/charset\s*=\s*["']?([\w-]+)/i)?.[1] ??
@@ -224,7 +215,7 @@ function resultResponse(url: string, result: BrowserResult) {
     header &&
     (/^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header));
   return {
-    url: destination?.href ?? url,
+    url,
     status: result.status,
     body,
     links: result.links,
@@ -251,27 +242,18 @@ async function requestBrowserRss(
   if (!settings.enabled) throw new RssBrowserFailure("RSS_BROWSER_DISABLED");
   if (!url) throw new RssBrowserFailure("RSS_BROWSER_UNSUPPORTED_URL");
   signal.throwIfAborted();
-  const googleNews = isGoogleNewsRssSearch(url);
-  const browsers = await db.companionBrowser.findMany({
+  const browser = await db.companionBrowser.findFirst({
     where: activeBrowserWhere(settings),
-    select: { version: true },
-    ...(googleNews ? {} : { take: 1 }),
+    select: { clientId: true },
   });
-  if (!browsers.length) throw new RssBrowserFailure("RSS_BROWSER_OFFLINE");
-  if (
-    googleNews &&
-    !browsers.some(({ version }) =>
-      browserRssVersion(version ?? undefined, googleNewsMinBrowserPatch),
-    )
-  )
-    throw new RssBrowserFailure("RSS_BROWSER_UPDATE_REQUIRED");
+  if (!browser) throw new RssBrowserFailure("RSS_BROWSER_OFFLINE");
 
   const {
     validators,
     resolvePublic = publicAddresses,
     manualCheck = false,
   } = options;
-  const waitMs = googleNews ? googleNewsWaitMs : settings.waitSeconds * 1000;
+  const waitMs = settings.waitSeconds * 1000;
   const expiresAt = new Date(Date.now() + waitMs);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(waitMs)]);
   try {
@@ -491,7 +473,7 @@ export async function exchangeRssBrowser(
     >`
       WITH due AS (
         SELECT id FROM "RssBrowserJob" WHERE "leaseId" IS NULL AND "expiresAt" > now() + interval '2 seconds'
-          AND (${browserRssVersion(client.version, googleNewsMinBrowserPatch)} OR url NOT LIKE ${googleNewsRssSearch + "?%"})
+          AND url !~ ${googleNewsJobPattern}
         ORDER BY "manualCheck" DESC, "expiresAt", id LIMIT 1 FOR UPDATE SKIP LOCKED
       )
       UPDATE "RssBrowserJob" j SET "leaseId" = ${leaseId}::uuid, "tokenId" = ${client.tokenId}::uuid,
@@ -500,21 +482,15 @@ export async function exchangeRssBrowser(
       RETURNING j.id, j.url, j."maxBytes", j.etag, j."lastModified", j."expiresAt"
     `;
     if (!job) return enabled;
-    const googleNews = job.url.startsWith(googleNewsRssSearch + "?");
-    const maxFetchMs = googleNews ? googleNewsFetchMaxMs : 8000;
-    const returnMs = googleNews ? 2200 : 1200;
     return {
       ...enabled,
       job: {
         ...job,
         leaseId,
         failureDetails: browserRssVersion(client.version, 8),
-        reportFinalUrl:
-          googleNews &&
-          browserRssVersion(client.version, googleNewsMinBrowserPatch),
         timeoutMs: Math.max(
           600,
-          Math.min(maxFetchMs, +job.expiresAt - Date.now() - returnMs),
+          Math.min(8000, +job.expiresAt - Date.now() - 1200),
         ),
       },
     };

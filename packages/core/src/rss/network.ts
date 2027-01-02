@@ -4,6 +4,7 @@ import { Transform, Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
 import { createBrotliDecompress, createGunzip, createUnzip } from "node:zlib";
 import { Agent, request, type Dispatcher } from "undici";
+import { isGoogleNewsUrl } from "../../../../browser-extension/rss-url.mjs";
 import { isPublicIp, publicLink } from "../collection/links";
 import type { TrackTraffic, Traffic, TrafficRoute } from "./traffic";
 
@@ -60,7 +61,10 @@ export type FeedRequest = (
 export class RssProxyFailure extends Error {
   constructor(
     readonly code:
-      "RSS_PROXY_CONNECT" | "RSS_PROXY_AUTH" | "RSS_PROXY_UNAVAILABLE",
+      | "RSS_PROXY_CONNECT"
+      | "RSS_PROXY_AUTH"
+      | "RSS_PROXY_UNAVAILABLE"
+      | "RSS_GOOGLE_NEWS_PROXY_ONLY",
   ) {
     super(code);
   }
@@ -157,6 +161,8 @@ export function feedTransport(
       AbortSignal.timeout(options.timeoutMs ?? 6000),
     ]);
     for (let hop = 0; target && hop <= 5; hop++) {
+      if (options.route !== "proxy" && isGoogleNewsUrl(target))
+        throw new RssProxyFailure("RSS_GOOGLE_NEWS_PROXY_ONLY");
       const headers = {
         host: target.host,
         accept:

@@ -14,5 +14,5 @@
     "sourceMap": true,
     "allowJs": true
   },
-  "include": ["apps/api/src/**/*.ts", "apps/worker/src/**/*.ts", "packages/**/*.ts", "tests/**/*.ts", "browser-extension/daily-url.mjs"]
+  "include": ["apps/api/src/**/*.ts", "apps/worker/src/**/*.ts", "packages/**/*.ts", "tests/**/*.ts", "browser-extension/daily-url.mjs", "browser-extension/rss-url.mjs"]
 }

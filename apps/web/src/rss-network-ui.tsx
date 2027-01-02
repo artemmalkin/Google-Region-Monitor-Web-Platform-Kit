@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { isGoogleNewsUrl } from "../../../browser-extension/rss-url.mjs";
 import { ApiError, messageFor, write } from "./api";
 import { ErrorNotice, useAction } from "./security-ui";
 import { useSnapshot } from "./system-panels";
@@ -82,7 +83,7 @@ function ProxyForm({ settings }: { settings: Proxy }) {
       <form className="stack compact" onSubmit={save} autoComplete="off">
         <div className="field-grid">
           <label>
-            Подключение
+            Подключение обычных RSS-лент
             <select
               value={mode}
               onChange={(event) => setMode(event.target.value)}
@@ -202,8 +203,9 @@ function ProxyForm({ settings }: { settings: Proxy }) {
           </label>
         </div>
         <p className="muted">
-          Для Proxy Master укажите сервер из кабинета и диапазон портов. При
-          HTTP 429 сайт ждёт следующей разрешённой попытки.
+          Для Proxy Master укажите сервер из кабинета и диапазон портов. Google
+          Новости используют сохранённый прокси независимо от режима остальных
+          RSS-источников.
         </p>
         <div className="actions">
           <button disabled={action.busy}>Сохранить настройки прокси</button>
@@ -289,10 +291,10 @@ const feedTestErrors: Record<string, string> = {
     "Включите «Сканирование RSS через расширения» в настройках RSS.",
   RSS_BROWSER_OFFLINE:
     "Сейчас нет подключённых расширений с разрешением на RSS.",
-  RSS_BROWSER_UPDATE_REQUIRED:
-    "Для проверки Google News RSS подключите расширение версии 0.5.9 или новее.",
+  RSS_GOOGLE_NEWS_PROXY_ONLY:
+    "Ленты Google Новостей загружаются через прокси RSS.",
   RSS_BROWSER_UNSUPPORTED_URL:
-    "Нужен публичный HTTPS-адрес. Поддерживаются параметры RSS WordPress и поиска Google Новостей.",
+    "Для расширения нужен публичный HTTPS-адрес ленты. Поддерживается параметр RSS WordPress.",
   RSS_BROWSER_DNS: "Не удалось подтвердить, что адрес источника публичный.",
   RSS_BROWSER_TIMEOUT: "Расширение не вернуло результат вовремя.",
   RSS_BROWSER_REQUEST_FAILED: "Расширение не смогло прочитать ответ источника.",
@@ -311,7 +313,7 @@ function feedProbeError(result: FeedProbeResult) {
       ? `Chrome сообщил о сетевой ошибке ${failure.networkCode}.`
       : "Chrome прервал запрос к источнику из-за сетевой ошибки.";
   if (failure?.reason === "redirect")
-    return "Не удалось завершить перенаправление на адрес этой ленты Google Новостей.";
+    return "Источник перенаправил запрос на другой адрес ленты.";
   if (failure?.reason === "too_large")
     return "Лента превысила лимит размера ответа для расширения.";
   return feedTestErrors[result.error ?? ""] ?? feedTestErrors.RSS_PROBE_FAILED;
@@ -320,11 +322,15 @@ function feedProbeError(result: FeedProbeResult) {
 function FeedProbeForm() {
   const snapshot = useSnapshot<Proxy>("admin/rss/proxy", 15_000);
   const pool = snapshot?.data?.host ? snapshot.data : undefined;
+  const [url, setUrl] = useState("");
   const [route, setRoute] = useState("direct");
   const [results, setResults] = useState<FeedProbeResult[]>();
   const action = useAction();
-  const useProxy = route === "proxy" || route === "both" || route === "all";
-  const useExtension = route === "extension" || route === "all";
+  const googleNews = isGoogleNewsUrl(url.trim());
+  const activeRoute = googleNews ? "proxy" : route;
+  const useProxy =
+    activeRoute === "proxy" || activeRoute === "both" || activeRoute === "all";
+  const useExtension = activeRoute === "extension" || activeRoute === "all";
   const browser = useSnapshot<{ enabled: boolean; online: number }>(
     useExtension ? "admin/rss/browser" : null,
     10_000,
@@ -338,7 +344,7 @@ function FeedProbeForm() {
         setResults(
           await write<FeedProbeResult[]>("admin/rss/feeds/test", "POST", {
             url: fields.get("url"),
-            route,
+            route: activeRoute,
             ...(pool && useProxy && { port: Number(fields.get("port")) }),
           }),
         );
@@ -359,6 +365,8 @@ function FeedProbeForm() {
             name="url"
             type="url"
             placeholder="https://example.com/feed.xml"
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
             required
             maxLength={4096}
           />
@@ -367,9 +375,9 @@ function FeedProbeForm() {
           <label>
             Способ проверки
             <select
-              value={route}
+              value={activeRoute}
               onChange={(event) => setRoute(event.target.value)}
-              disabled={action.busy}
+              disabled={action.busy || googleNews}
             >
               <option value="direct">Напрямую</option>
               <option value="proxy" disabled={!pool}>
@@ -397,7 +405,10 @@ function FeedProbeForm() {
             </label>
           )}
         </div>
-        {snapshot?.data && !pool && (route === "direct" || useProxy) && (
+        {googleNews && pool && (
+          <p className="muted">{feedTestErrors.RSS_GOOGLE_NEWS_PROXY_ONLY}</p>
+        )}
+        {snapshot?.data && !pool && (activeRoute === "direct" || useProxy) && (
           <p className="muted">
             Для проверки через прокси сначала сохраните адрес пула в настройках
             RSS.
@@ -413,7 +424,9 @@ function FeedProbeForm() {
         <div className="actions">
           <button
             type="submit"
-            disabled={action.busy || (useProxy && route !== "all" && !pool)}
+            disabled={
+              action.busy || (useProxy && activeRoute !== "all" && !pool)
+            }
           >
             {action.busy ? "Проверяем…" : "Проверить ленту"}
           </button>

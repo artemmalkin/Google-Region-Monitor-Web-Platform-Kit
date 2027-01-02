@@ -3960,6 +3960,83 @@ export async function testCollector(
   );
 
   await t.test(
+    "Google News RSS uses the saved proxy even in direct mode and respects a 429",
+    async () => {
+      const google = new URL(
+        "https://news.google.com/rss/search?q=site%3Abdnews24.com&hl=en-US&gl=US&ceid=US%3Aen",
+      );
+      const googlePath = google.pathname + google.search;
+      const origin = "https://feeds.example.org";
+      const redirect = { headers: { location: google.href } };
+      const direct = new MockAgent();
+      const proxy = new MockAgent();
+      direct.disableNetConnect();
+      proxy.disableNetConnect();
+      direct
+        .get(origin)
+        .intercept({ path: "/redirect" })
+        .reply(302, "", redirect);
+      proxy
+        .get(origin)
+        .intercept({ path: "/redirect" })
+        .reply(302, "", redirect);
+      proxy
+        .get(google.origin)
+        .intercept({ path: googlePath })
+        .reply(429, "", {
+          headers: { "retry-after": "120" },
+        });
+      proxy
+        .get(google.origin)
+        .intercept({ path: googlePath })
+        .reply(200, "<rss/>");
+
+      await db.rssProxySettings.create({
+        data: { id: "rss", host: "proxy.example.org", mode: "direct" },
+      });
+      await db.rssBrowserSettings.create({
+        data: { id: "rss", enabled: true },
+      });
+      const ports: number[] = [];
+      const routes: string[] = [];
+      const network = createRssNetwork(db, process.env.DATABASE_URL!, {
+        direct,
+        browser: async () =>
+          assert.fail("Google News must not be queued for a browser"),
+        proxy: (_settings, _password, port) => {
+          ports.push(port);
+          return { agent: proxy, close: async () => proxy.close() };
+        },
+      });
+      const connection = await network.batch((route) => routes.push(route));
+      try {
+        const feed = connection.request({
+          domain: "feeds.example.org",
+          url: null,
+          additionalUrls: [],
+        });
+        const signal = new AbortController().signal;
+        const limited = await feed(google.href, signal);
+        assert.equal(limited.status, 429);
+        assert.ok(limited.retryAt && +limited.retryAt > Date.now());
+        assert.deepEqual(ports, [10000]);
+        assert.deepEqual(routes, ["proxy"]);
+        const redirected = await feed(origin + "/redirect", signal);
+        assert.equal(redirected.status, 200);
+        assert.equal(redirected.url, google.href);
+        assert.deepEqual(routes, ["proxy", "direct", "proxy", "proxy"]);
+        direct.assertNoPendingInterceptors();
+        proxy.assertNoPendingInterceptors();
+      } finally {
+        await connection.close();
+        await direct.close();
+        await db.rssBrowserSettings.deleteMany();
+        await db.rssProxySettings.deleteMany();
+      }
+    },
+  );
+
+  await t.test(
     "RSS falls back through authorized browsers before proxy and isolates manual test traffic",
     async (fixture) => {
       const lookup = dns.lookup;
@@ -4077,6 +4154,19 @@ export async function testCollector(
         );
         assert.equal(cards[1].error, "RSS_BROWSER_DISABLED");
         assert.equal(cards[2].error, "RSS_PROXY_UNAVAILABLE");
+        const googleUrl =
+          "https://news.google.com/rss/search?q=site%3Abdnews24.com&hl=en-US&gl=US&ceid=US%3Aen";
+        for (const route of ["extension", "all"]) {
+          const googleCheck = await probe(googleUrl, route);
+          assert.equal(googleCheck.status, 200);
+          const results = await googleCheck.json();
+          assert.deepEqual(
+            results.map(({ route }: { route: string }) => route),
+            ["proxy"],
+          );
+          assert.equal(results[0].error, "RSS_PROXY_UNAVAILABLE");
+        }
+
         assert.equal(
           (
             await request("admin/rss/browser", "PUT", cookie, {
@@ -4220,80 +4310,28 @@ export async function testCollector(
           assert.deepEqual(parsed.titles, ["Browser RSS preview"]);
           assert.equal(parsed.error, null);
 
-          const googleUrl =
-            "https://news.google.com/rss/search?q=site%3Abdnews24.com&hl=en-US&gl=US&ceid=US%3Aen";
-          const googleFinalUrl =
-            "https://news.google.com/rss/search?q=site%3Abdnews24.com&hl=en-GB&gl=GB&ceid=GB%3Aen";
-          const beforeUpdate = await probe(googleUrl);
+          const obsolete = await db.rssBrowserJob.create({
+            data: {
+              url: googleUrl,
+              maxBytes: 64 * 1024,
+              manualCheck: true,
+              expiresAt: new Date(Date.now() + 10_000),
+            },
+          });
           assert.equal(
-            (await beforeUpdate.json())[0].error,
-            "RSS_BROWSER_UPDATE_REQUIRED",
+            (await pulse(clientId, undefined, requiredReportExtensionVersion))
+              .job,
+            undefined,
           );
-          const googleBrowser = randomUUID();
-          await pulse(googleBrowser, undefined, requiredReportExtensionVersion);
-          async function claimGoogleProbe() {
-            for (let attempt = 0; attempt < 12; attempt++) {
-              assert.equal((await pulse(clientId)).job, undefined);
-              const { job } = await pulse(
-                googleBrowser,
-                undefined,
-                requiredReportExtensionVersion,
-              );
-              if (job) return job;
-              await delay(100);
-            }
-            assert.fail("RSS test was not assigned to the updated browser");
-          }
-          const googleProbe = probe(googleUrl);
-          await delay(2600);
-          const googleJob = await claimGoogleProbe();
-          assert.equal(googleJob.url, googleUrl);
-          assert.equal(googleJob.failureDetails, true);
-          assert.equal(googleJob.reportFinalUrl, true);
-          assert.ok(
-            googleJob.timeoutMs >= 16_000 && googleJob.timeoutMs <= 18_000,
+          assert.equal(
+            (
+              await db.rssBrowserJob.findUniqueOrThrow({
+                where: { id: obsolete.id },
+              })
+            ).leaseId,
+            null,
           );
-          await delay(12_800);
-          await pulse(
-            googleBrowser,
-            {
-              ...result,
-              jobId: googleJob.id,
-              leaseId: googleJob.leaseId,
-              finalUrl: googleFinalUrl,
-              body: Buffer.from(probeXml).toString("base64"),
-            },
-            requiredReportExtensionVersion,
-          );
-          const [googleResult] = await (await googleProbe).json();
-          assert.equal(googleResult.status, 200);
-          assert.equal(googleResult.error, null);
-          assert.equal(googleResult.items, 1);
-          assert.equal(googleResult.finalUrl, googleFinalUrl);
-
-          const failedGoogleProbe = probe(googleUrl);
-          const failedJob = await claimGoogleProbe();
-          const failure = {
-            reason: "network",
-            timeoutMs: failedJob.timeoutMs,
-            networkCode: "net::ERR_CONNECTION_RESET",
-          };
-          await pulse(
-            googleBrowser,
-            {
-              ...result,
-              jobId: failedJob.id,
-              leaseId: failedJob.leaseId,
-              status: null,
-              body: "",
-              failure,
-            },
-            requiredReportExtensionVersion,
-          );
-          const [failedProbe] = await (await failedGoogleProbe).json();
-          assert.equal(failedProbe.status, null);
-          assert.equal(failedProbe.error, "RSS_BROWSER_REQUEST_FAILED");
-          assert.deepEqual(failedProbe.browserFailure, failure);
+          await db.rssBrowserJob.delete({ where: { id: obsolete.id } });
 
           const afterProbe = await (
             await request("admin/rss/traffic", "GET", cookie)

@@ -1,6 +1,7 @@
 import { Socket } from "node:net";
 import { Agent, buildConnector, Client, type Dispatcher } from "undici";
 import { z } from "zod";
+import { isGoogleNewsUrl } from "../../../../browser-extension/rss-url.mjs";
 import type {
   PrismaClient,
   RssProxySettings as Settings,
@@ -206,7 +207,7 @@ export function createRssNetwork(
         timeoutMs: settings?.timeoutMs,
         track,
       });
-      if (settings && useProxy && revision !== settings.revision) {
+      if (settings?.host && revision !== settings.revision) {
         password = await readProxyPassword(settings, databaseUrl).catch(
           () => null,
         );
@@ -219,13 +220,24 @@ export function createRssNetwork(
       const request = (source?: RssBrowserSource): FeedRequest => {
         let sticky: number | undefined;
         return async (url, signal, validators) => {
+          let requiresProxy = isGoogleNewsUrl(url);
           // Browser fallback uses a direct first attempt, even if the proxy alone was previously selected.
-          if (browser.enabled || settings?.mode !== "proxy") {
+          if (
+            !requiresProxy &&
+            (browser.enabled || settings?.mode !== "proxy")
+          ) {
             try {
               return await direct(url, signal, validators);
             } catch (error) {
-              if (signal.aborted || !canFallbackToRssProxy(error)) throw error;
-              if (source && browser.enabled) {
+              requiresProxy =
+                error instanceof RssProxyFailure &&
+                error.code === "RSS_GOOGLE_NEWS_PROXY_ONLY";
+              if (
+                signal.aborted ||
+                (!requiresProxy && !canFallbackToRssProxy(error))
+              )
+                throw error;
+              if (!requiresProxy && source && browser.enabled) {
                 const alternate = await (
                   transport.browser ?? fetchRssInBrowser
                 )(db, browser, source, url, signal, validators).catch(
@@ -234,10 +246,10 @@ export function createRssNetwork(
                 if (alternate) return alternate;
                 signal.throwIfAborted();
               }
-              if (!useProxy) throw error;
+              if (!requiresProxy && !useProxy) throw error;
             }
           }
-          if (!settings || !useProxy)
+          if (!settings?.host || (!requiresProxy && !useProxy))
             throw new RssProxyFailure("RSS_PROXY_UNAVAILABLE");
           if (password === null) throw new RssProxyFailure("RSS_PROXY_AUTH");
           let lastError = new RssProxyFailure("RSS_PROXY_UNAVAILABLE");
@@ -332,6 +344,7 @@ export function singleRssProxy(
     try {
       return await feedTransport({
         dispatcher: transport.agent,
+        route: "proxy",
         timeoutMs: settings.timeoutMs,
       })(url, signal, validators);
     } finally {

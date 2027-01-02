@@ -13,6 +13,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { z } from "zod";
+import { isGoogleNewsUrl } from "../../../browser-extension/rss-url.mjs";
 import { identityLock, recordAudit } from "../../../packages/core/src/access";
 import {
   mediaCountry,
@@ -303,8 +304,10 @@ export class RssController {
     await this.access(request);
     const { url, route, port } = input(feedProbeInput, value);
     const db = this.runtime.database;
-    const routes: ("direct" | "extension" | "proxy")[] =
-      route === "all"
+    const googleNews = isGoogleNewsUrl(url);
+    const routes: ("direct" | "extension" | "proxy")[] = googleNews
+      ? ["proxy"]
+      : route === "all"
         ? ["direct", "extension", "proxy"]
         : route === "both"
           ? ["direct", "proxy"]
@@ -316,7 +319,7 @@ export class RssController {
     const chosen = port ?? proxy?.firstPort;
     if (
       routes.includes("proxy") &&
-      ((route !== "all" && !proxy?.host) ||
+      ((!googleNews && route !== "all" && !proxy?.host) ||
         (port !== undefined &&
           (!proxy?.host || port < proxy.firstPort || port > proxy.lastPort)))
     )
